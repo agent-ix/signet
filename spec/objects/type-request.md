@@ -14,5 +14,5 @@ The exact canonical signed request. Unknown fields refuse. The statement protoco
 |---|---|---|---|
 | version | Integer | 1..1 | min: 1, max: 1 |
 | statement | Statement | 1..1 |  |
-| display | DisplayBinding | 1..1 |  |
+| binding | DisplayBinding | 1..1 |  |
 
