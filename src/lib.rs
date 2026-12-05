@@ -1,18 +1,16 @@
-//! Human-presence signing crate, CLI and platform helpers.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
 
+//! Shared statements, OpenSSH observations and durable signing workflows.
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-/// Placeholder entry point.
-pub fn hello() -> &'static str {
-    "hello from ix_signet"
-}
+pub mod error;
+pub mod identity;
+pub mod openssh;
+pub mod session;
+pub mod statement;
+pub mod tui;
+pub mod workflow;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hello_returns_greeting() {
-        assert!(hello().contains("ix_signet"));
-    }
-}
+pub use error::{Error, ErrorCode, Result};
