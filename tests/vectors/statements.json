@@ -1,0 +1,94 @@
+[
+  {
+    "statement": {
+      "version": 1,
+      "purpose": {
+        "kind": "ea_approval",
+        "repository": "ix/signet",
+        "record_id": "r1"
+      },
+      "audience": "local",
+      "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "principal": "operator",
+      "signer_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "request_id": "req-001",
+      "nonce": "nonce-000000000001",
+      "issued_at": 100,
+      "expires_at": 200
+    },
+    "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"kind\":\"ea_approval\",\"record_id\":\"r1\",\"repository\":\"ix/signet\"},\"request_id\":\"req-001\",\"signer_fingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":1}",
+    "full": "SIGNET / v1\nPurpose: ea_approval\nAction: Approve\nTarget: ix/signet/r1\nAudience: local\nPrincipal: operator\nSigner: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-001\nNonce: nonce-000000000001\nIssued: 100\nExpires: 200\n",
+    "summary": "Approve ix/signet/r1 [546c010e]",
+    "full_digest": "sha256:2e59a0f0876dadb02c8d7a0e4cf9af0a79fba83d64e0f134e2d5e15240c89b80",
+    "summary_digest": "sha256:1c4063eb2cc0e69675ae34ea0604fd4eaf8c354a5ff4d278ecfabfe76b88df33"
+  },
+  {
+    "statement": {
+      "version": 1,
+      "purpose": {
+        "kind": "manual_attestation",
+        "criterion": "FR-1-AC-1",
+        "record_id": "r1"
+      },
+      "audience": "local",
+      "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "principal": "operator",
+      "signer_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "request_id": "req-001",
+      "nonce": "nonce-000000000001",
+      "issued_at": 100,
+      "expires_at": 200
+    },
+    "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"criterion\":\"FR-1-AC-1\",\"kind\":\"manual_attestation\",\"record_id\":\"r1\"},\"request_id\":\"req-001\",\"signer_fingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":1}",
+    "full": "SIGNET / v1\nPurpose: manual_attestation\nAction: Attest\nTarget: FR-1-AC-1/r1\nAudience: local\nPrincipal: operator\nSigner: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-001\nNonce: nonce-000000000001\nIssued: 100\nExpires: 200\n",
+    "summary": "Attest FR-1-AC-1/r1 [c39d3184]",
+    "full_digest": "sha256:82e4df52d4cff7238785fdb83768f1a99fccc48fb8950ceb620c7cbf9be4ea86",
+    "summary_digest": "sha256:2cdffb03f2f7b8bc4d5578d2d8a9791a91c4cad41bcded779ba5d573ec0f445f"
+  },
+  {
+    "statement": {
+      "version": 1,
+      "purpose": {
+        "kind": "relay_instruction",
+        "destination": "draco:EA:core",
+        "instruction": "resume EA-201"
+      },
+      "audience": "local",
+      "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "principal": "operator",
+      "signer_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "request_id": "req-001",
+      "nonce": "nonce-000000000001",
+      "issued_at": 100,
+      "expires_at": 200
+    },
+    "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"destination\":\"draco:EA:core\",\"instruction\":\"resume EA-201\",\"kind\":\"relay_instruction\"},\"request_id\":\"req-001\",\"signer_fingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":1}",
+    "full": "SIGNET / v1\nPurpose: relay_instruction\nAction: Run\nTarget: resume EA-201 on draco:EA:core\nAudience: local\nPrincipal: operator\nSigner: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-001\nNonce: nonce-000000000001\nIssued: 100\nExpires: 200\n",
+    "summary": "Run resume EA-201 on draco:EA:core [41108cbe]",
+    "full_digest": "sha256:55c236f29b39c3d76f8e91155eba8936ca2e84f98d9b5d8756e4d7bb15f89d72",
+    "summary_digest": "sha256:483d182d23803b11be59ac410dc9962d65d4609f26229922ef529807e6303900"
+  },
+  {
+    "statement": {
+      "version": 1,
+      "purpose": {
+        "kind": "cli_approval",
+        "command": "cargo check",
+        "working_directory": "/src"
+      },
+      "audience": "local",
+      "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "principal": "operator",
+      "signer_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "request_id": "req-001",
+      "nonce": "nonce-000000000001",
+      "issued_at": 100,
+      "expires_at": 200
+    },
+    "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"command\":\"cargo check\",\"kind\":\"cli_approval\",\"working_directory\":\"/src\"},\"request_id\":\"req-001\",\"signer_fingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":1}",
+    "full": "SIGNET / v1\nPurpose: cli_approval\nAction: Run\nTarget: cargo check in /src\nAudience: local\nPrincipal: operator\nSigner: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-001\nNonce: nonce-000000000001\nIssued: 100\nExpires: 200\n",
+    "summary": "Run cargo check in /src [ee9a8ee2]",
+    "full_digest": "sha256:011de8e87db07545644f1b0d811495388e3abdd2c838b658f9b071c8c13b52e3",
+    "summary_digest": "sha256:2378acbd9f6c95aecadfab6a519761966917dda75c35fca24d04f285c891245c"
+  }
+]
