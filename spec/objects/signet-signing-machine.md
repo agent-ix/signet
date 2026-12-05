@@ -17,6 +17,7 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 | exact_tool_matches | Boolean | 1..1 | |
 | signature_valid | Boolean | 1..1 | |
 | principal_trusted | Boolean | 1..1 | |
+| render_binding_matches | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -29,7 +30,7 @@ self.exact_request_matches and self.exact_identity_matches and self.exact_tool_m
 ### VerificationGuard
 
 ```quire
-self.signature_valid and self.principal_trusted
+self.exact_request_matches and self.exact_identity_matches and self.exact_tool_matches and self.render_binding_matches and self.signature_valid and self.principal_trusted
 ```
 
 ## Operations

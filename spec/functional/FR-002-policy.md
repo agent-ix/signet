@@ -19,6 +19,7 @@ When a verifier accepts a relay or CLI response, Signet SHALL enforce independen
 | FR-002-AC-1 | Audience mismatch, future issuance, missing/expired expiry, invalid expiry ordering or missing nonce refuses before acceptance. | Test |
 | FR-002-AC-2 | After valid cryptography and identity, relay/CLI verification atomically consumes namespace, audience, principal and nonce; duplicate and concurrent acceptance refuse. | Test |
 | FR-002-AC-3 | Nonconsuming session inspection never marks a request accepted; counters never supply replay state. | Test |
+| FR-002-AC-4 | Replay storage persists receiver-clock high-water and consumed nonce atomically before returning accepted. A later receiver time below high-water refuses, including after expiry pruning. Unsupported versions, malformed entries or more than 8192 live entries refuse; capacity exhaustion never evicts a live nonce. | Test |
 
 ## Dependencies
 

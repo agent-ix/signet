@@ -59,7 +59,7 @@ self.replay_consumed implies self.verification_accepted
 
 ## Specification
 
-FR-004 and FR-005 own stage and reconciliation behavior. A session lock spans a whole operation. Exact request claims prevent a second operation in one local home; they are not a global replay defense. Receiver replay acceptance is separate and occurs only after cryptographic validity and local principal trust. Expired entries may be removed; clock rollback cannot remove entries whose expiry remains in the future. Storage is bounded at 8192 live entries and refuses capacity exhaustion.
+FR-004 and FR-005 own stage and reconciliation behavior. A session lock spans a whole operation. Exact request claims prevent a second operation in one local home; they are not a global replay defense. Receiver replay acceptance is separate and occurs only after cryptographic validity and local principal trust. Consumption and receiver-clock high-water persist atomically before acceptance returns. A receiver time below persisted high-water refuses, including after expiry pruning. Storage is bounded at 8192 live entries and refuses capacity exhaustion.
 
 ## Algorithm
 

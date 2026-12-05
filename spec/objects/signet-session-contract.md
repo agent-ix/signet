@@ -37,6 +37,14 @@ invariants:
   - no secret material enters a serializable type, argv, environment or parent-owned pipe
 ```
 
+## Associated Types
+
+| Type | Multiplicity |
+|---|---|
+| Session | 1..1 |
+| Response | 1..1 |
+| PublicVerification | 1..1 |
+
 ## Operations
 
 ### open
@@ -47,7 +55,7 @@ invariants:
 
 Returns: Session[1..1]
 
-`SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare `request.json` and `request.json.sig`. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publishing adds its policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
+`SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare `request.json` and `request.json.sig`. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
 ### reconcile
 
@@ -69,7 +77,7 @@ Reconciliation uses only fixed owned artifacts or explicitly enrolled exact exte
 
 Returns: PublicVerification[1..1]
 
-File routing is `Request` in, `Response` out. Response cannot choose policy, executable, verifier clock or audience. Strict purpose namespace, canonical statement/render binding, expiry and audience precede acceptance. Relay/CLI requests require a nonce and expiry. Replay entries are independently receiver-owned, locked, bounded and keyed by namespace/audience/principal/nonce; no signature counter is a replay policy. Resume/export inspect without consuming. Public export is a named allowlist, never a directory archive.
+File routing is `Request` in, `Response` out. Response cannot choose policy, executable, verifier clock or audience. Strict purpose namespace, canonical statement/render binding, expiry and audience precede acceptance. Relay/CLI requests require a nonce and expiry. Replay entries are independently receiver-owned, locked, bounded and keyed by namespace/audience/principal/nonce; no signature counter is a replay policy. The receiver-clock high-water and consumed nonce persist together before returning accepted; any later supplied time below high-water refuses, including after pruning expired entries. Resume/export inspect without consuming. Public export is a named allowlist, never a directory archive.
 
 ### handoff
 
