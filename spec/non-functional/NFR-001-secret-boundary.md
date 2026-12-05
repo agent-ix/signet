@@ -30,3 +30,4 @@ Focused filesystem, export and PTY tests inspect permissions, inherited prompt o
 |----|----------|--------------|
 | NFR-001-AC-1 | Private session directories and files are 0700 and 0600 on Unix; insecure existing storage refuses. | Test |
 | NFR-001-AC-2 | Signing/enrollment never capture terminal output, put secrets in argv/env/stdin pipes, or retain transcripts; batch fixture mode cannot invoke an interactive secret prompt. | Test |
+| NFR-001-AC-3 | Every batch software key-generation/signing child has the configured monotonic deadline, null input/output and explicit empty fixture passphrase. Timeout or polling failure kills and reaps the child. Encrypted fixtures fail without prompting; interactive human waits remain cancellable and do not impose the batch deadline. | Test |

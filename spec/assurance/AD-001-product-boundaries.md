@@ -1,0 +1,53 @@
+---
+id: AD-001
+title: Signet product process and protected boundaries
+type: ArchitectureDescription
+status: proposed
+owner: Signet code lead
+system: ix-signet library and signet CLI
+relationships:
+  - {target: 'ix://agent-ix/signet/FR-001', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-002', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-003', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-004', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-005', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-006', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-007', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-008', type: realizes}
+  - {target: 'ix://agent-ix/signet/NFR-001', type: realizes}
+  - {target: 'ix://agent-ix/signet/signet_operation_process', type: references}
+  - {target: 'ix://agent-ix/signet/signet_signing_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+---
+# Signet product process and protected boundaries
+
+## System Boundary
+
+The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper currently establishes trusted display.
+
+## Views
+
+```mermaid
+flowchart LR
+  UI[CLI and TUI] --> Workflow
+  Workflow --> Statement[Statement and renderer]
+  Workflow --> Session[Locked session and transition table]
+  Workflow --> Identity[Local identity policy]
+  Workflow --> SSH[OpenSSH boundary]
+  SSH --> Terminal[Exclusive local terminal and device]
+  Receiver[File response receiver] --> Verify[Independent trust, audience and time]
+  Verify --> Replay[Atomic nonce consumption]
+```
+
+The process, two operation-kind state-machine views and internal contract are discrete catalog artifacts under `spec/objects`. `docs/protocol.md` defines exact signed statement bytes; session records store the same declared `Request`, `Enrollment` and `Provenance` types used by their readers. A fixed `ArtifactManifest` captures expected artifact identities and monotonic observed digests. The session record is publicly read-only; guarded event methods own stage mutation. Workflow validates event evidence before invoking a table row. The table has no retry transition and no cross-kind terminal transition.
+
+## Decisions
+
+Separate `ready_to_publish`/`published` enrollment states from signature `verified`, since a public key is not possession evidence. Preserve observed child exit independently when artifacts later reconcile successfully. Keep operator action as a bounded report with no inferred updates. Use one typed transition table rather than repeated stage assignments; exhaustive negative tests cover every kind/state/event combination against hand-derived allowed rows.
+
+Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Batch children have deadlines and kill/reap cleanup; interactive terminal waits remain deliberate. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
+
+## Risks
+
+The code lead owns EA-201 consumer migration and platform qualification after this delivery. Mac helper owner owns future trusted-display measurement under EA-199; it remains unavailable. The session home protects against accidents/concurrent cooperative processes, not an attacker who can rewrite all private session files and execute arbitrary code as the same account. Existing imported native handle mutation is detected by public identity and actual signature verification, without reading private handle bytes. Review these limits before enabling a new platform/helper/transport, not on an invented calendar deadline.

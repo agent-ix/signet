@@ -20,6 +20,7 @@ When an operator configures a signer, Signet SHALL detect prerequisites and bind
 | FR-005-AC-2 | Software fixture generation and YubiKey touch/UV/no-touch generation use OpenSSH; native imports require exact identity reference, handle and public fingerprint without inventory or creation retries. | Test |
 | FR-005-AC-3 | Enrollment allowed-signers bytes and fingerprint/class metadata are digest-bound; absent or malformed trust refuses, and no label is treated as unique identity. | Test |
 | FR-005-AC-4 | No destructive hardware cleanup is exposed; only session-owned local artifacts may be replaced atomically. | Test |
+| FR-005-AC-5 | Enrollment has separate ready_to_publish and published states. Publishing requires the exact reconciled public identity into an explicitly selected fresh local policy; published identity and policy digest remain immutable on resume, and signing states cannot publish. | Test |
 
 ## Dependencies
 

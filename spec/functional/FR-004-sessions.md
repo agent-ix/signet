@@ -5,6 +5,12 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - target: ix://agent-ix/signet/signet_operation_process
+    type: references
+  - target: ix://agent-ix/signet/signet_signing_machine
+    type: references
+  - target: ix://agent-ix/signet/signet_session_contract
+    type: references
 ---
 # FR-004: Durable operations
 
@@ -22,6 +28,9 @@ When an operation is started or resumed, Signet SHALL reconcile private versione
 | FR-004-AC-4 | Kernel locking excludes simultaneous mutation/resume and releases on process death. | Test |
 | FR-004-AC-5 | Operator action is a bounded enum separate from command outcome; an unknown action stays unknown even after successful verification. | Test |
 | FR-004-AC-6 | Unsupported record versions, unknown fields, symlink artifacts and out-of-session paths refuse. | Test |
+| FR-004-AC-7 | One typed transition definition guards stage changes by operation kind and event. Only not_started can begin; enrollment cannot become signature-verified, signing cannot publish enrollment, and no observed/unknown/terminal state can begin again. Forbidden events leave the checkpoint unchanged. | Test |
+| FR-004-AC-8 | A persisted artifact manifest names only fixed session-relative request, signature, key and public-key artifacts appropriate to the operation. Request digest, selected identity and tool/provider references cannot change after selection; once observed, public-key and signature digests cannot change. Resume refuses removed or changed observed artifacts. | Test |
+| FR-004-AC-9 | Reconciliation preserves command exit and operator report. No-artifact reconciliation leaves a never-started operation not_started, marks an attempted operation unknown_interaction, and refuses disappearance of an observed artifact. Verified signatures are rechecked without nonce consumption; enrollment publication requires a ready_to_publish identity and finishes published. | Test |
 
 ## Dependencies
 
