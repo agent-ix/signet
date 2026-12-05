@@ -1,0 +1,21 @@
+[package]
+name = "ix-signet"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Human-presence signing crate, CLI and platform helpers."
+authors = ["Agent IX <agent@agent-ix.dev>"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/agent-ix/signet"
+
+[lib]
+name = "ix_signet"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
