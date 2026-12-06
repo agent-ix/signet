@@ -11,6 +11,113 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+#[test]
+#[trace("FR-007-AC-1", "FR-007-AC-7")]
+fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back() {
+    let home = tempfile::tempdir().unwrap();
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 32,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
+    command.arg("--home");
+    command.arg(home.path());
+    command.env("TERM", "xterm-256color");
+    command.env("NO_COLOR", "1");
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        while let Ok(n) = reader.read(&mut buffer) {
+            if n == 0 || tx.send(buffer[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    let mut start = 0;
+    // These are actual wizard routes. The sole session is created before its
+    // OpenSSH confirmation, and Esc leaves it not_started without spawning a child.
+    for (marker, keys) in [
+        ("WELCOME ABOARD", "j\r"),
+        ("Choose your signer", "\x1b"),
+        ("WELCOME ABOARD", "\r"),
+        ("Choose your signer", "\r"),
+        ("Principal to authorize", "\x1b"),
+        ("WELCOME ABOARD", "\r"),
+        ("Choose your signer", "\r"),
+        ("Principal to authorize", "\r"),
+        ("Continue to OpenSSH", "\x1b"),
+        ("WELCOME ABOARD", "jjjj\r"),
+        ("Choose a session", "\x1b"),
+        ("WELCOME ABOARD", "\x1b"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !String::from_utf8_lossy(&output[start..]).contains(marker) {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!(
+                    "wizard did not reach {marker}: {}",
+                    String::from_utf8_lossy(&output)
+                );
+            }
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                output.extend(chunk);
+            }
+        }
+        start = output.len();
+        writer.write_all(keys.as_bytes()).unwrap();
+        writer.flush().unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("wizard did not exit after dashboard Esc");
+        }
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+            output.extend(chunk);
+        }
+    };
+    drop(writer);
+    drop(pair.master);
+    reader.join().unwrap();
+    assert!(status.success());
+    let output = String::from_utf8_lossy(&output);
+    assert!(
+        !output.contains("ATTENTION"),
+        "Back produced an error view: {output}"
+    );
+    assert!(!output.contains("Operation needs attention"));
+    let ids = std::fs::read_dir(home.path().join("sessions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids.len(),
+        1,
+        "only the confirmation route should create a checkpoint"
+    );
+    let id = ids[0].to_str().unwrap().parse().unwrap();
+    let session = ix_signet::session::Session::open(&home.path().join("sessions"), id).unwrap();
+    assert_eq!(
+        session.record().stage,
+        ix_signet::session::Stage::NotStarted
+    );
+    assert!(!home.path().join("policy").exists());
+}
+
 #[test]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "NFR-001-M-1")]
 fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel() {

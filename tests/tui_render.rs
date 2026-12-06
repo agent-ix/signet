@@ -81,6 +81,14 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
         for (width, height) in [(100, 32), (48, 12)] {
             for color in [true, false] {
                 let app = Dashboard {
+                    selected: match screen.kind {
+                        ScreenKind::Choice | ScreenKind::Result => 1,
+                        ScreenKind::Form => 2,
+                        ScreenKind::Confirm | ScreenKind::Error => 3,
+                        ScreenKind::Session => 5,
+                        ScreenKind::Evidence => 4,
+                        ScreenKind::Welcome | ScreenKind::Setup | ScreenKind::Progress => 0,
+                    },
                     screen: screen.clone(),
                     color,
                     ..Dashboard::default()
@@ -193,6 +201,27 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
         assert_eq!(app.interact(KeyCode::Enter), Interaction::Submit);
         assert_eq!(app.interact(KeyCode::Esc), Interaction::Back);
     }
+    app.screen = Screen::choice(
+        ScreenKind::Choice,
+        "Long choice",
+        vec![],
+        &[
+            "Short",
+            "A long option that wraps onto another line with END",
+        ],
+    );
+    app.interact(KeyCode::Down);
+    let visible = text(&render(&app, 48, 12));
+    assert!(visible.contains("A long option"));
+    assert!(visible.contains("END"), "selected option was clipped");
+    app.screen = Screen::new(ScreenKind::Welcome, "Start", vec![]);
+    app.selected = 0;
+    assert_eq!(app.key(KeyCode::Down), None);
+    assert_eq!(app.selected, 1);
+    assert!(text(&render(&app, 48, 12)).contains("Enroll a signer"));
+    app.key(KeyCode::Char('k'));
+    assert_eq!(app.selected, 0);
+    assert_eq!(app.key(KeyCode::Enter), Some(0));
     assert_eq!(app.key(KeyCode::Esc), Some(7));
 }
 
@@ -208,12 +237,17 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         ScreenKind::Choice,
         ScreenKind::Confirm,
     ] {
+        let mut screen = match kind {
+            ScreenKind::Form => Screen::form("Public field", "active-value"),
+            ScreenKind::Choice | ScreenKind::Confirm => {
+                Screen::choice(kind, "Exact details", vec![], &["Continue", "Back"])
+            }
+            ScreenKind::Welcome => Screen::new(kind, "Exact details", vec![]),
+            _ => unreachable!("only interactive screen kinds above"),
+        };
+        screen.sections = vec![Section::ExactText(exact.clone())];
         let mut app = Dashboard {
-            screen: Screen::new(
-                kind,
-                "Exact details",
-                vec![Section::ExactText(exact.clone())],
-            ),
+            screen,
             color: true,
             ..Dashboard::default()
         };

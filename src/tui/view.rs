@@ -387,13 +387,13 @@ fn help(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palett
             ("Enter", "Continue"),
             ("⌫", "Edit"),
             ("PgUp/Dn", "Details"),
-            ("Esc", "Cancel"),
+            ("Esc", "Back"),
         ],
         Controls::Choices { .. } => vec![
             ("↑↓/jk", "Select"),
             ("Enter", "Choose"),
             ("PgUp/Dn", "Details"),
-            ("Esc", "Cancel"),
+            ("Esc", "Back"),
         ],
         Controls::Wait => vec![("…", "Working · please wait")],
     };
@@ -414,7 +414,13 @@ fn help(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palett
     frame.render_widget(Paragraph::new(lines).style(palette.base()), area);
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
-fn draw_controls(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palette) {
+fn draw_controls(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    controls: &Controls,
+    palette: &Palette,
+    title: &str,
+) {
     match controls {
         Controls::Input { value } => {
             // Keep the insertion end visible without changing the actual public input.
@@ -436,9 +442,17 @@ fn draw_controls(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette
             );
         }
         Controls::Choices { options, selected } => {
+            let width = usize::from(area.width.saturating_sub(4)).max(1);
             let items: Vec<_> = options
                 .iter()
-                .map(|s| ListItem::new(safe_text(s)))
+                .map(|s| {
+                    let chars: Vec<_> = safe_text(s).chars().collect();
+                    let lines: Vec<_> = chars
+                        .chunks(width)
+                        .map(|chunk| Line::raw(chunk.iter().collect::<String>()))
+                        .collect();
+                    ListItem::new(lines)
+                })
                 .collect();
             let mut state = ListState::default();
             state.select(
@@ -448,7 +462,7 @@ fn draw_controls(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette
                 List::new(items)
                     .highlight_symbol("› ")
                     .highlight_style(palette.selected())
-                    .block(palette.block(" CHOOSE ".into())),
+                    .block(palette.block(format!(" {} ", safe_text(title)))),
                 area,
                 &mut state,
             );
@@ -519,6 +533,17 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     } else {
         regions[1]
     };
+    if app.screen.sections.is_empty() && matches!(app.screen.controls, Controls::Choices { .. }) {
+        draw_controls(
+            frame,
+            detail,
+            &app.screen.controls,
+            &palette,
+            &app.screen.title,
+        );
+        help(frame, regions[2], &app.screen.controls, &palette);
+        return;
+    }
     let controls_height = match &app.screen.controls {
         Controls::Input { .. } => 3,
         Controls::Choices { options, .. } => u16::try_from(options.len())
@@ -533,7 +558,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         Layout::vertical([Constraint::Min(0), Constraint::Length(controls_height)]).split(detail);
     let mut block = palette.block(format!(" {} ", safe_text(&app.screen.title)));
     if app.screen.kind == ScreenKind::Error {
-        block = block.border_style(palette.ink(Color::Indexed(167)));
+        block = block.border_style(palette.tone(Tone::Negative).1);
     }
     let inner = block.inner(panels[0]);
     let paragraph =
@@ -552,6 +577,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         paragraph.scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         inner,
     );
-    draw_controls(frame, panels[1], &app.screen.controls, &palette);
+    draw_controls(frame, panels[1], &app.screen.controls, &palette, "CHOOSE");
     help(frame, regions[2], &app.screen.controls, &palette);
 }
