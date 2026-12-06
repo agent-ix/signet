@@ -16,6 +16,7 @@ Run these commands from the repository root with FFmpeg and Rust installed. The 
 
 ```bash
 ffmpeg -hide_banner -loglevel error -i assets/signet/reference.png -f rawvideo -pix_fmt rgb24 -frames:v 1 /private/tmp/signet-reference.rgb
+mkdir -p target
 ix-build run --owner peter@draco:signet-build --ticket EA-201 --class point --memory 4GiB -- rustc --edition 2021 tools/encode_signet.rs -o target/encode-signet
 target/encode-signet /private/tmp/signet-reference.rgb assets/signet/points.rs --check
 ```

@@ -171,7 +171,10 @@ mod tests {
             lower_band >= 30,
             "metal band below the face missing: {lower_band}"
         );
-        assert!(opening <= 3, "dark ring opening filled: {opening}");
+        // The supplied opening contains a few faint gray dots; it is sparse,
+        // not an invented solid-black cutout or a filled spherical surface.
+        assert!(opening <= 10, "dark ring opening filled: {opening}");
+        assert!(!data::POINTS.iter().any(|p| p.x>=230 && p.x<335 && p.y>=320 && p.y<370 && p.palette>=9));
         if let Some(directory) = std::env::var_os("SIGNET_TUI_PREVIEW_DIR") {
             let mut terminal = Terminal::new(TestBackend::new(56, 28)).unwrap();
             terminal
