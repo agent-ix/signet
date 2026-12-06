@@ -2,6 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Shared statements, OpenSSH observations and durable signing workflows.
+//!
+//! The baseline exposes pure `openssh` observations and `authenticator` metadata.
+//! Enable `runtime` for statements, processes and durable operations; `cli` adds
+//! the terminal product and is enabled by default.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

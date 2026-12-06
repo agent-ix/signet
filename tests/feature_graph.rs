@@ -22,7 +22,7 @@ fn consumer_metadata(selection: &str) -> Value {
     std::fs::write(directory.path().join("Cargo.toml"), manifest).unwrap();
     std::fs::write(
         directory.path().join("consumer.rs"),
-        "// Metadata-only consumer fixture.\n",
+        "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (C) 2026 Agent-IX\n// Metadata-only consumer fixture.\n",
     )
     .unwrap();
     let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
