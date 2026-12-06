@@ -180,23 +180,20 @@ fn artifact_identity_and_version_mismatches_refuse() {
     let mut pending = rewrite_checkpoint(pending, |r| {
         r.enrollment.as_mut().unwrap().handle = other.enrollment.handle.clone()
     });
-    workflow::sign(
-        &mut pending,
-        &fixture.tool,
-        &fixture.policy,
-        PromptMode::BatchFixture,
-        OperatorAction::Unknown,
-    )
-    .unwrap();
-    assert_eq!(pending.record().stage, Stage::ObservedFailure);
-    assert!(
-        !pending
-            .record()
-            .verification
-            .as_ref()
-            .unwrap()
-            .principal_trusted
+    assert_eq!(
+        workflow::sign(
+            &mut pending,
+            &fixture.tool,
+            &fixture.policy,
+            PromptMode::BatchFixture,
+            OperatorAction::Unknown,
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Identity
     );
+    assert_eq!(pending.record().stage, Stage::NotStarted);
+    assert!(!pending.signature_path().exists());
     let session = fixture.request();
     let id = session.record().session_id;
     let path = session.directory().join("session.json");
@@ -255,7 +252,7 @@ fn locks_exclude_parallel_resume_and_nonce_acceptance() {
         .all(|e| matches!(e.code, ErrorCode::Locked | ErrorCode::Replay)));
 }
 #[test]
-#[trace("FR-008-AC-1", "FR-008-AC-2", "NFR-001-AC-1", "FR-005-AC-4")]
+#[trace("FR-008-AC-1", "FR-008-AC-2", "NFR-001-AC-1", "NFR-001-M-1", "NFR-001-M-2", "FR-005-AC-4")]
 fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
     let fixture = Fixture::new();
     let mut signed = fixture.signed();

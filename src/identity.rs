@@ -62,7 +62,11 @@ impl Enrollment {
         }
         let handle = std::fs::symlink_metadata(&self.handle)?;
         let public = std::fs::symlink_metadata(&self.public_key)?;
-        if handle.file_type().is_symlink() || !handle.is_file() || public.file_type().is_symlink() || !public.is_file() {
+        if handle.file_type().is_symlink()
+            || !handle.is_file()
+            || public.file_type().is_symlink()
+            || !public.is_file()
+        {
             return Err(Error::new(
                 ErrorCode::Artifact,
                 "identity reference must not be a symlink",
@@ -173,7 +177,9 @@ impl LocalPolicy {
             }
         }
         if write_missing {
-            for (path, expected) in &missing { crate::session::write_new(path, expected)?; }
+            for (path, expected) in &missing {
+                crate::session::write_new(path, expected)?;
+            }
             #[cfg(unix)]
             std::fs::File::open(&self.directory)?.sync_all()?;
         }

@@ -93,7 +93,10 @@ pub fn begin_enrollment(
 ) -> Result<Session> {
     validate_atom(principal)?;
     if mode == SignerMode::MacosNative && !cfg!(target_os = "macos") {
-        return Err(Error::new(ErrorCode::Unqualified,"native provider requires the measured macOS route"));
+        return Err(Error::new(
+            ErrorCode::Unqualified,
+            "native provider requires the measured macOS route",
+        ));
     }
     Session::create(
         root,
@@ -132,7 +135,12 @@ pub fn run_enrollment(
         validate_atom(native.identity_reference)?;
         for path in [native.handle, native.public_key] {
             let metadata = std::fs::symlink_metadata(path)?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() { return Err(Error::new(ErrorCode::Artifact,"native identity reference must be a regular nonsymlink file")); }
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    "native identity reference must be a regular nonsymlink file",
+                ));
+            }
         }
         let handle = std::fs::canonicalize(native.handle)?;
         let public_key = std::fs::canonicalize(native.public_key)?;
@@ -335,7 +343,7 @@ pub fn begin_request(
         "request-{}",
         request_digest.trim_start_matches("sha256:")
     ));
-    if claim.exists() {
+    if std::fs::symlink_metadata(&claim).is_ok() {
         return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
     }
     record.request_digest = Some(digest(&bytes));
@@ -521,7 +529,10 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
     seal_owned(session)?;
     session.check_artifacts()?;
     if session.record().enrollment.as_ref() != Some(&policy.snapshot()?.enrollment) {
-        return Err(Error::new(ErrorCode::Identity,"current policy differs from immutable session identity"));
+        return Err(Error::new(
+            ErrorCode::Identity,
+            "current policy differs from immutable session identity",
+        ));
     }
     if !session.signature_path().exists() {
         session.transition(Transition::SignatureAbsent)?;

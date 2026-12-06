@@ -62,7 +62,14 @@ fn every_purpose_matches_literal_canonical_rendering_and_digest_vectors() {
 #[test]
 #[trace("FR-001-AC-2")]
 fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
-    let values = [333333333.33333329_f64, 1e30, 4.50, 2e-3, 1e-27, -0.0];
+    let values = [
+        "333333333.33333329".parse::<f64>().unwrap(),
+        1e30,
+        4.50,
+        2e-3,
+        1e-27,
+        -0.0,
+    ];
     assert_eq!(
         String::from_utf8(statement::canonical(&values).unwrap()).unwrap(),
         "[333333333.3333333,1e+30,4.5,0.002,1e-27,0]"

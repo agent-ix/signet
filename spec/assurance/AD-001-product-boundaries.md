@@ -2,7 +2,7 @@
 id: AD-001
 title: Signet product process and protected boundaries
 type: ArchitectureDescription
-status: proposed
+status: accepted
 owner: Signet code lead
 system: ix-signet library and signet CLI
 relationships:

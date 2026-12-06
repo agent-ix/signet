@@ -417,7 +417,12 @@ impl Session {
     pub fn check_artifacts(&self) -> Result<()> {
         if let Some(request) = &self.record.request {
             let expected = request.signing_bytes()?;
-            let actual = read_private(&self.payload_path())?;
+            let actual = read_private(&self.payload_path()).map_err(|_| {
+                Error::new(
+                    ErrorCode::Artifact,
+                    "immutable request artifact disappeared or is inaccessible",
+                )
+            })?;
             if actual != expected
                 || self.record.request_digest.as_deref() != Some(digest(&actual).as_str())
             {

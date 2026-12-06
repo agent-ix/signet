@@ -56,37 +56,48 @@ fn navigation_semantic_color_and_progress_render_consistently() {
     );
 }
 #[test]
-#[trace("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2")]
+#[trace("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "NFR-001-M-1")]
 fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel() {
     if let Ok(mode) = std::env::var("SIGNET_PTY_TEST_MODE") {
         let directory = std::env::var("SIGNET_PTY_TEST_DIRECTORY").unwrap();
         let mut owner = TerminalOwner::enter().unwrap();
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());
-        let tool = OpenSsh::new(Path::new(if mode == "failure" {
-            "/usr/bin/false"
+        let missing = Path::new(&directory).join("removed-tool");
+        if mode == "spawn_failure" {
+            std::fs::copy("/usr/bin/false", &missing).unwrap();
+        }
+        let tool = if mode == "spawn_failure" {
+            OpenSsh::new(&missing).unwrap()
         } else {
-            "/usr/bin/ssh-keygen"
-        }))
-        .unwrap();
+            OpenSsh::new(Path::new(if mode == "failure" {
+                "/usr/bin/false"
+            } else {
+                "/usr/bin/ssh-keygen"
+            }))
+            .unwrap()
+        };
+        if mode == "spawn_failure" {
+            std::fs::remove_file(&missing).unwrap();
+        }
         let key = Path::new(&directory).join("key");
-        let result = owner
-            .with_child(|| {
-                assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
-                tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
-            })
-            .unwrap();
+        let result = owner.with_child(|| {
+            assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
+            tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
+        });
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());
-        if mode == "success" {
-            assert_eq!(result, Some(0));
+        if mode == "spawn_failure" {
+            assert_eq!(result.unwrap_err().code, ix_signet::ErrorCode::Unavailable);
+        } else if mode == "success" {
+            assert_eq!(result.unwrap(), Some(0));
         } else {
-            assert_ne!(result, Some(0));
+            assert_ne!(result.unwrap(), Some(0));
         }
         drop(owner);
         assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
         println!("SIGNET_TERMINAL_RESTORED");
         return;
     }
-    for mode in ["success", "failure", "cancel"] {
+    for mode in ["success", "failure", "cancel", "spawn_failure"] {
         let directory = tempfile::tempdir().unwrap();
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
