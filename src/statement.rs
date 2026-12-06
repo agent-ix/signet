@@ -200,7 +200,8 @@ impl Statement {
 }
 
 /// Deterministic rendering profile, never a caller-supplied string.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     /// Every field with unambiguous labels.
@@ -348,18 +349,8 @@ pub fn is_digest(text: &str) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
-/// Whether a fingerprint has canonical OpenSSH SHA256 spelling.
-#[implements("FR-003-AC-2")]
-pub fn is_fingerprint(text: &str) -> bool {
-    text.strip_prefix("SHA256:").is_some_and(|v| {
-        v.len() == 43
-            && v.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
-            && v.as_bytes()
-                .last()
-                .is_some_and(|b| b"AEIMQUYcgkosw048".contains(b))
-    })
-}
+/// Canonical OpenSSH SHA256 predicate, owned by the shared pure enrollment model.
+pub use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
 /// Validate every user-visible string before terminal rendering.
 #[implements("FR-001-AC-1")]
 pub fn validate_text(text: &str) -> Result<()> {

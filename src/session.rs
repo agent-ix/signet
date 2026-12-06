@@ -201,7 +201,8 @@ pub struct PublicationIntent {
     pub allowed_signers_digest: String,
 }
 /// Operator report, separate from a command's result; no free-form secret field.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum OperatorAction {
     /// No interaction has been established.

@@ -3,20 +3,28 @@
 
 //! OpenSSH owns keys, SSHSIG and certificates. Observation algorithm extracted
 //! from EA signature_verify / signature_verify_host; consumer migration is separate.
-use std::fs::File;
-use std::io::{IsTerminal, Read, Seek};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(feature = "runtime")]
+use std::{
+    fs::File,
+    io::{IsTerminal, Read, Seek},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use crate::statement::{is_fingerprint, validate_atom};
+use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
+#[cfg(feature = "runtime")]
+use crate::statement::validate_atom;
+#[cfg(feature = "runtime")]
 use crate::{Error, ErrorCode, Result};
 
 /// Available OpenSSH signing routes; these are declarations, not attestations.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[cfg(feature = "runtime")]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum SignerMode {
     /// Disposable software Ed25519 fixture.
@@ -31,6 +39,7 @@ pub enum SignerMode {
     MacosNative,
 }
 /// How a command may interact with a local operator.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PromptMode {
     /// Exclusive inherited local terminal; no transcript or secret collection.
@@ -38,19 +47,8 @@ pub enum PromptMode {
     /// Explicit unencrypted software fixtures only; never a device prompt.
     BatchFixture,
 }
-/// Declared class, kept separate from signature observations.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthenticatorClass {
-    /// Software key, no hardware claim.
-    Software,
-    /// Operator-declared YubiKey FIDO2.
-    YubikeyFido2,
-    /// Operator-declared native macOS Secure Enclave route.
-    MacosSeBiometric,
-    /// Declared Windows Hello TPM class; platform support remains unqualified.
-    WindowsHelloTpm,
-}
+pub use crate::authenticator::AuthenticatorClass;
+#[cfg(feature = "runtime")]
 impl SignerMode {
     /// Enrollment declaration; never derived from flags.
     pub const fn declared_class(self) -> AuthenticatorClass {
@@ -239,11 +237,13 @@ impl Verification {
 }
 /// Pinned executable and bounded noninteractive process policy.
 #[derive(Clone, Debug)]
+#[cfg(feature = "runtime")]
 pub struct OpenSsh {
     path: PathBuf,
     timeout: Duration,
     output_limit: u64,
 }
+#[cfg(feature = "runtime")]
 impl OpenSsh {
     /// Resolve one explicitly selected OpenSSH binary to an absolute path.
     #[implements("FR-005-AC-1")]
@@ -624,7 +624,9 @@ impl OpenSsh {
     }
 }
 /// Every error path terminates and reaps a live child before returning.
+#[cfg(feature = "runtime")]
 struct ReapedChild(Child);
+#[cfg(feature = "runtime")]
 impl Drop for ReapedChild {
     #[implements("NFR-001-AC-3", "FR-003-AC-5")]
     fn drop(&mut self) {
@@ -635,7 +637,7 @@ impl Drop for ReapedChild {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "runtime"))]
 mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -726,6 +728,7 @@ mod tests {
     }
 }
 /// Filename OpenSSH uses for a signature, without guessing a replacement suffix.
+#[cfg(feature = "runtime")]
 pub fn signature_path(payload: &Path) -> PathBuf {
     let mut value = payload.as_os_str().to_owned();
     value.push(".sig");

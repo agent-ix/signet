@@ -5,9 +5,32 @@
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-pub use crate::openssh::AuthenticatorClass;
-/// Canonical legacy fingerprint predicate shared with the statement model.
-pub use crate::statement::is_fingerprint as is_ssh_sha256_fingerprint;
+/// Declared class, kept separate from signature observations and qualification.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthenticatorClass {
+    /// Software key, no hardware claim.
+    Software,
+    /// Operator-declared YubiKey FIDO2.
+    YubikeyFido2,
+    /// Operator-declared native macOS Secure Enclave route.
+    MacosSeBiometric,
+    /// Declared Windows Hello TPM class; platform support remains unqualified.
+    WindowsHelloTpm,
+}
+
+/// Canonical textual OpenSSH SHA256 fingerprint; shared with the statement model.
+#[implements("FR-003-AC-2", "FR-003-AC-9", "FR-009-AC-4")]
+pub fn is_ssh_sha256_fingerprint(text: &str) -> bool {
+    text.strip_prefix("SHA256:").is_some_and(|v| {
+        v.len() == 43
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+            && v.as_bytes()
+                .last()
+                .is_some_and(|b| b"AEIMQUYcgkosw048".contains(b))
+    })
+}
 
 /// Existing EA adjacent-metadata protocol; this is declaration, not attestation.
 pub const AUTHENTICATOR_ENROLLMENT_PROTOCOL: &str =
@@ -35,14 +58,14 @@ pub struct AuthenticatorEnrollment {
 }
 impl AuthenticatorEnrollment {
     /// Validate legacy protocol, exact digest binding, bound and unique canonical keys.
-    #[implements("FR-003-AC-9")]
+    #[implements("FR-003-AC-9", "FR-009-AC-4")]
     pub fn is_valid_for(&self, allowed_signers_sha256: &str) -> bool {
         let mut fingerprints = std::collections::BTreeSet::new();
         self.protocol == AUTHENTICATOR_ENROLLMENT_PROTOCOL
             && self.allowed_signers_sha256 == allowed_signers_sha256
             && self.entries.len() <= 4096
             && self.entries.iter().all(|entry| {
-                crate::statement::is_fingerprint(&entry.key_fingerprint)
+                is_ssh_sha256_fingerprint(&entry.key_fingerprint)
                     && fingerprints.insert(&entry.key_fingerprint)
             })
     }

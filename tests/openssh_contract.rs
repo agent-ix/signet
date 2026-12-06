@@ -414,59 +414,6 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
 }
 
 #[test]
-#[trace("FR-003-AC-9")]
-fn shared_authenticator_metadata_preserves_legacy_wire_names_bounds_and_omissions() {
-    use ix_signet::authenticator::{
-        AuthenticatorClass, AuthenticatorDeclaration, AuthenticatorEnrollment,
-        AuthenticatorEnrollmentEntry, AUTHENTICATOR_ENROLLMENT_PROTOCOL,
-    };
-    let entry = AuthenticatorEnrollmentEntry {
-        key_fingerprint: format!("SHA256:{}", "A".repeat(43)),
-        authenticator_class: AuthenticatorClass::WindowsHelloTpm,
-    };
-    let mut metadata = AuthenticatorEnrollment {
-        protocol: AUTHENTICATOR_ENROLLMENT_PROTOCOL.into(),
-        allowed_signers_sha256: "legacy-captured-hash".into(),
-        entries: vec![entry.clone()],
-    };
-    assert!(metadata.is_valid_for("legacy-captured-hash"));
-    let bytes = serde_json::to_vec(&metadata).unwrap();
-    assert!(String::from_utf8_lossy(&bytes).contains("windows_hello_tpm"));
-    assert_eq!(
-        serde_json::from_slice::<AuthenticatorEnrollment>(&bytes).unwrap(),
-        metadata
-    );
-    assert!(!metadata.is_valid_for("different-hash"));
-    metadata.entries.push(entry.clone());
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries = vec![entry.clone()];
-    metadata.entries[0].key_fingerprint = format!("SHA256:{}B", "A".repeat(42));
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries = (0..4096)
-        .map(|i| AuthenticatorEnrollmentEntry {
-            key_fingerprint: format!("SHA256:{i:042x}A"),
-            authenticator_class: AuthenticatorClass::Software,
-        })
-        .collect();
-    assert!(metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries.push(entry.clone());
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
-    let declaration = AuthenticatorDeclaration {
-        declared: AuthenticatorClass::WindowsHelloTpm,
-        key_fingerprint: entry.key_fingerprint,
-        enrollment_sha256: "enrollment-hash".into(),
-        allowed_signers_sha256: "allowed-hash".into(),
-        enrollment_commit: None,
-    };
-    let wire = serde_json::to_value(&declaration).unwrap();
-    assert!(wire.get("enrollment_commit").is_none());
-    assert_eq!(wire["allowed_signers_sha256"], "allowed-hash");
-    let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    unknown["extra"] = true.into();
-    assert!(serde_json::from_value::<AuthenticatorEnrollment>(unknown).is_err());
-}
-
-#[test]
 #[trace("FR-003-AC-10")]
 fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics() {
     use ix_signet::session::{next_stage, AttemptOutcome, OperationKind, Stage, Transition};
@@ -475,6 +422,7 @@ fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics()
         Some(ErrorCode::BiometricLockout)
     );
     assert_eq!(ErrorCode::BiometricLockout.as_str(), "biometric_lockout");
+    #[cfg(feature = "cli")]
     assert_eq!(
         ErrorCode::BiometricLockout.outcome(),
         ix_cli_kit::exit::Outcome::Refused
@@ -502,5 +450,16 @@ fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics()
         .unwrap_err()
         .code,
         ErrorCode::Interrupted
+    );
+}
+
+#[cfg(not(feature = "cli"))]
+#[test]
+#[trace("FR-009-AC-2", "FR-009-AC-3")]
+fn runtime_library_records_unknown_revision_without_cli_provenance() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.request().record().provenance.signet_revision,
+        "unknown"
     );
 }

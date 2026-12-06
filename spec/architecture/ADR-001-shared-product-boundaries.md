@@ -12,6 +12,7 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-007', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-008', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/NFR-001', type: realizes_requirement}
+  - {target: 'ix://agent-ix/signet/FR-009', type: realizes_requirement}
 ---
 # ADR-001: Shared semantic and operation boundaries
 
@@ -32,6 +33,8 @@ EA, future relay/CLI consumers, the terminal product and later native helpers mu
 The discrete process, state machines and session contract under `spec/objects` define guards and crash boundaries. AD-001 records their runtime/data views. Technical protocol bytes and vectors remain source-owned; reader guides and diagrams live in filament-docs.
 
 ## Consequences
+
+The observation/enrollment model is the always-available library baseline. Optional `runtime` enables statement/process/storage/workflow APIs; optional `cli` implies runtime and adds the CLI/TUI, argument parsing and shared CLI kit. Defaults select cli. Build provenance uses the kit only with cli; runtime-only provenance is explicitly unknown. This allows EA's own process host to consume shared pure observations without changing its Clap feature graph (FR-009).
 
 No resume route generates/signs again. Publication interruption retains one exact target and reconciles without writes; an explicit continuation creates only absent matching files. A lost native result remains OutcomeUnknown. Diagnostic gesture, declared class, bound renderer and trusted display remain independent; unqualified helper/display capabilities refuse.
 
