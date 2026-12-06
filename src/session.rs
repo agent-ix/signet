@@ -455,8 +455,15 @@ impl Session {
             let enrollment = self.record.enrollment.as_ref().ok_or_else(|| {
                 Error::new(ErrorCode::Identity, "observed public identity missing")
             })?;
-            let metadata = fs::symlink_metadata(&enrollment.public_key).map_err(|_| Error::new(ErrorCode::Artifact,"observed public identity disappeared"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() { return Err(Error::new(ErrorCode::Artifact,"observed public identity must remain a regular nonsymlink file")); }
+            let metadata = fs::symlink_metadata(&enrollment.public_key).map_err(|_| {
+                Error::new(ErrorCode::Artifact, "observed public identity disappeared")
+            })?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    "observed public identity must remain a regular nonsymlink file",
+                ));
+            }
             if digest(&read_bounded(&enrollment.public_key).map_err(|_| {
                 Error::new(ErrorCode::Artifact, "observed public identity disappeared")
             })?) != *expected
