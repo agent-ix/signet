@@ -207,6 +207,11 @@ fn cancelled_before_work_has_no_signature_or_local_key_fallback() {
 fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
     let mut fixture = Fixture::new();
     let checkpoint = fixture.session.directory().join("session.json");
+    let payload = fixture
+        .session
+        .payload_path()
+        .to_string_lossy()
+        .into_owned();
     let (started, observed) = oneshot::channel();
     let (_release, released) = oneshot::channel();
     fixture.key.gate = Some(PortGate {
@@ -230,11 +235,35 @@ fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
         let record: session::SessionRecord =
             serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
         assert_eq!(record.stage, Stage::AwaitingHuman);
+        let processes = std::process::Command::new("/bin/ps")
+            .args(["-axo", "pid=,command="])
+            .output()
+            .unwrap();
+        assert!(processes.status.success());
+        let processes = String::from_utf8(processes.stdout).unwrap();
+        let child = processes
+            .lines()
+            .find(|line| line.contains(&payload) && line.contains("ssh-keygen"))
+            .unwrap();
+        let mut fields = child.split_whitespace();
+        let pid = fields.next().unwrap().parse::<u32>().unwrap();
+        let public = fields
+            .find(|field| field.ends_with("/selected.pub"))
+            .unwrap();
+        let endpoint = Path::new(public).parent().unwrap().to_owned();
+        assert!(endpoint.join("agent.sock").exists());
+        assert!(!endpoint.join("selected").exists());
         external.cancel();
         assert_eq!(
             operation.join().unwrap().unwrap_err().code,
             ErrorCode::Cancelled
         );
+        let reaped = std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .unwrap();
+        assert!(!reaped.status.success());
+        assert!(!endpoint.exists());
     });
     assert_eq!(fixture.session.record().stage, Stage::UnknownInteraction);
     assert_eq!(
@@ -243,6 +272,39 @@ fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
     );
     assert!(fixture.session.record().verification.is_none());
     assert!(!fixture.session.signature_path().exists());
+}
+
+#[test]
+#[trace("FR-011-AC-5", "FR-011-AC-6")]
+fn real_child_cannot_fall_back_to_a_secret_when_the_only_port_refuses() {
+    let mut fixture = Fixture::new();
+    let (started, mut observed) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    drop(release);
+    fixture.key.gate = Some(PortGate {
+        started,
+        release: released,
+    });
+    assert_eq!(
+        qualify(
+            &mut fixture.session,
+            &fixture.tool,
+            &fixture.policy,
+            fixture.key,
+            CancellationToken::new(),
+            Limits::default()
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Interrupted
+    );
+    assert!(observed.try_recv().is_ok());
+    assert!(!fixture.session.signature_path().exists());
+    assert_eq!(fixture.session.record().stage, Stage::UnknownInteraction);
+    assert_eq!(
+        fixture.session.record().operator_action,
+        OperatorAction::Unknown
+    );
 }
 
 fn runtime() -> tokio::runtime::Runtime {
