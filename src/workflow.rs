@@ -48,14 +48,16 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
 }
 #[implements("FR-004-AC-1", "FR-009-AC-2", "FR-009-AC-3")]
 fn provenance(tool: &OpenSsh, mode: SignerMode) -> Provenance {
+    #[cfg(feature = "cli")]
+    let signet_revision = env!("SIGNET_SOURCE_REVISION");
+    #[cfg(not(feature = "cli"))]
+    let signet_revision = "unknown";
     Provenance {
         keygen: tool.path().to_owned(),
         version: tool.version().unwrap_or_else(|_| "unknown".into()),
         provider: (mode == SignerMode::MacosNative)
             .then(|| PathBuf::from("/usr/lib/ssh-keychain.dylib")),
-        signet_revision: option_env!("SIGNET_SOURCE_REVISION")
-            .unwrap_or("unknown")
-            .to_owned(),
+        signet_revision: signet_revision.to_owned(),
     }
 }
 fn new_record(

@@ -28,10 +28,27 @@ fn pure_consumer_imports_preserve_independent_legacy_observations() {
         assert_eq!(observation.fingerprint, None);
         assert_eq!(observation.gesture, EvidencedGesture::DeviceTouchAndPin);
     }
-    assert_eq!(
-        successful_fingerprint(stdout.as_bytes(), principal, "git"),
-        Some(fingerprint)
-    );
+    for algorithm in [
+        "RSA",
+        "DSA",
+        "ECDSA",
+        "ED25519",
+        "ED25519-SK",
+        "ECDSA-SK",
+        "RSA-CERT",
+        "DSA-CERT",
+        "ECDSA-CERT",
+        "ED25519-CERT",
+        "ED25519-SK-CERT",
+        "ECDSA-SK-CERT",
+    ] {
+        let record =
+            format!("Good \"git\" signature for {principal} with {algorithm} key {fingerprint}\n");
+        assert_eq!(
+            successful_fingerprint(record.as_bytes(), principal, "git"),
+            Some(fingerprint.clone())
+        );
+    }
     for exit in [None, Some(1)] {
         let observation = SshVerificationObservation::from_auxiliary_output(
             exit,
