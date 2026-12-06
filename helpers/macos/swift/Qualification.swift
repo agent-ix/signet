@@ -31,7 +31,7 @@ func errorCode(_ result: SignetHelperResult) -> String {
 final class PreparedOperation {
     private var handle: UInt64
 
-    // Trace: FR-009-AC-1, FR-009-AC-2, FR-009-AC-3
+    /// Implements: FR-009-AC-1, FR-009-AC-2, FR-009-AC-3
     init(request: Data, expectedFingerprint: String) throws {
         let abi = try unsignedConstant(SIGNET_HELPER_ABI_VERSION)
         let version = signet_helper_v1_check_version(abi)
@@ -55,7 +55,7 @@ final class PreparedOperation {
 
     deinit { _ = signet_helper_v1_release(handle) }
 
-    // Trace: FR-009-AC-1, FR-009-AC-3
+    /// Implements: FR-009-AC-1, FR-009-AC-3
     func view(_ selector: UInt32) throws -> Data {
         let size = signet_helper_v1_copy_view(handle, selector, nil, 0)
         guard size.required > 0 else { throw HelperFailure(code: errorCode(size)) }
@@ -70,20 +70,20 @@ final class PreparedOperation {
         return Data(output)
     }
 
-    // Trace: FR-009-AC-4
+    /// Implements: FR-009-AC-4
     func cancel() throws {
         let result = signet_helper_v1_cancel(handle)
         guard result.ok else { throw HelperFailure(code: errorCode(result)) }
     }
 
-    // Trace: FR-009-AC-5
+    /// Implements: FR-009-AC-5
     func sign() throws {
         let result = signet_helper_v1_sign(handle)
         guard result.ok else { throw HelperFailure(code: errorCode(result)) }
     }
 }
 
-// Trace: FR-009-AC-6
+/// Implements: FR-009-AC-6
 func classifyNativeFailure(_ error: NSError) throws -> String {
     guard let domainLength = UInt32(exactly: error.domain.utf8.count) else {
         throw QualificationInputFailure.unrepresentableLength
