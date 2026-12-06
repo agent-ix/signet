@@ -32,7 +32,10 @@ begin_sign_work<'s>(
     &'s mut Session, &OpenSsh, &dyn IdentityPolicy,
     &SignSelection, OperatorAction,
 ) -> Result<WorkTicket<'s>>
-WorkTicket::complete(self, &OpenSsh, &dyn IdentityPolicy, AttemptOutcome) -> Result<()>
+CompletionEvidence::observed(command_exit: Option<i32>) -> CompletionEvidence
+CompletionEvidence::unknown(command_exit: Option<i32>, failure: Error) -> CompletionEvidence
+CompletionEvidence::with_operator_action(self, OperatorAction) -> CompletionEvidence
+WorkTicket::complete(self, &OpenSsh, &dyn IdentityPolicy, CompletionEvidence) -> Result<()>
 ```
 
 `SignSelection` contains a validated immutable snapshot: session and operation UUIDs, Request digest and canonical bytes, namespace, selected public identity bytes/digest, fingerprint, mode and tool provenance. It is preparation, not permission to sign. Its construction uses the strict common Request and canonicalization/rendering owner; there is no SSH parser or renderer in core. The public identity read uses the existing private-file bounds and nonsymlink checks.
@@ -41,7 +44,13 @@ WorkTicket::complete(self, &OpenSsh, &dyn IdentityPolicy, AttemptOutcome) -> Res
 
 `WorkTicket` exclusively borrows its owning Session, has no public constructor, Clone or serialization, and retains the private selection witness. Completion accepts no caller-selected Session. The exclusive borrow and consuming completion prevent cross-session, duplicate and simultaneous completion; current stage and witness checks remain defense in depth. No generation token from the preparation C ABI can construct this ticket.
 
-Completion records the common AttemptOutcome through the existing transition/save machinery, then uses common `resume` for artifact and policy checks and cryptographic verification. Completed child exit is an observation, not acceptance. An error after possible signing records OutcomeUnknown before reconciliation where storage permits; the wrapper preserves the original operation error. Passing NotStarted after ticket issuance refuses and conservatively records unknown rather than restoring NotStarted. Artifact/policy drift cannot yield Verified. If storage itself fails, the already durable AwaitingHuman checkpoint remains the recovery boundary and the error is returned.
+`CompletionEvidence` is a core-owned transient evidence value with private fields. It stores the observed child exit once as `Option<i32>` and separately records either an observed completion or an unknown outcome carrying the original common Error. It contains no durable stage and does not duplicate an exit inside AttemptOutcome. The two constructors cannot represent NotStarted after ticket issuance. The optional with_operator_action builder carries an actual new operator report for persistence in the existing operator_action field, including CancelAttempted; omission preserves the existing report. An operator report is neither inferred from nor replaced by an exit code or native failure classification. This permits reporting cancellation while the ticket exclusively borrows Session without exposing record mutation.
+
+Consuming completion writes the evidence's exit into existing SessionRecord.command_exit and projects its certainty to the existing AttemptOutcome: observed completion becomes Completed(command_exit), while unknown becomes OutcomeUnknown regardless of exit. The existing transition/save machinery owns the resulting stage. For an observed completion, normal common `resume` may check artifacts/policy and cryptographically reconcile the signature. An exit is an observation, not acceptance; artifact/policy drift cannot yield Verified.
+
+For cancellation, interruption or another error after ticket issuance, completion saves UnknownInteraction together with any independently known exit and returns the original failure. It MUST NOT automatically invoke `resume`, construct a response, publish success or accept a late artifact. In particular, an observed child exit 0 followed by cancellation before completion remains command_exit = 0 and stage = UnknownInteraction; exit 0 cannot override uncertainty. Only a later explicit reconciliation action may verify a signature left by that attempted operation, without signing again. The coordinator collects the reaped child's observed exit before constructing this evidence, including cancellation races, and does not invent an exit when none is known.
+
+If saving the unknown checkpoint itself fails, return the storage failure rather than claiming the outcome was durably recorded; preserve the original operation failure's stable code in safe error context. The prior durable AwaitingHuman checkpoint still forbids another Begin. Existing OpenSSH error semantics remain: save OutcomeUnknown and return the original tool error when saving succeeds, without automatically reconciling; a storage error takes precedence when saving fails. The success path retains its existing reconciliation. No completion path resets an attempted session to NotStarted.
 
 The current `workflow::sign` delegates to these primitives while retaining its current command/prompt behavior. SessionRecord v1, request claims, fixed artifact names, AttemptOutcome and next_stage remain the only durable lifecycle. The ticket has no Drop implementation that performs I/O; abandonment leaves the durable attempted checkpoint. Resume may verify an existing signature or classify the missing result as unknown, but never invokes a signer.
 
@@ -49,7 +58,7 @@ The current `workflow::sign` delegates to these primitives while retaining its c
 NotStarted -- exact match + common preflight + durable Begin --> AwaitingHuman
      |                                                           |
      +-- cancellation: no ticket                                 +-- completion --> existing observed stages
-                                                                 +-- uncertainty --> UnknownInteraction
+                                                                 +-- uncertainty --> UnknownInteraction + failure, no auto-resume
                                                                  +-- process death: resume only, never Begin again
 ```
 
@@ -85,7 +94,7 @@ Use a shared monotonic overall deadline of 180 seconds, with phase deadlines cla
 
 Extend OpenSsh with an optional absolute deadline, used to clamp its existing per-command timeout for the qualification operation; default callers retain current behavior. Check the deadline between synchronous preflight operations as well. These are userspace wait budgets: kernel filesystem stalls cannot be preempted, and this design does not promise to cancel an in-progress fsync. After ticket issuance, any such error still forbids replay.
 
-Drain stdout/stderr concurrently, retaining at most 64 KiB each and terminating on excess. Maintain one owned child guard. Every exit path closes the listener and connection, cancels port work, kills/reaps an unfinished child, and joins all tasks and the scoped runtime thread before removing the private endpoint. No detached tasks, orphan child or automatic signing retry remains. Cancellation before ticket issuance leaves NotStarted; after issuance it completes OutcomeUnknown even if a callback may not have reached key use. This deliberately avoids treating uncertain cancellation as proven denial.
+Drain stdout/stderr concurrently, retaining at most 64 KiB each and terminating on excess. Maintain one owned child guard. Every exit path closes the listener and connection, cancels port work, kills/reaps an unfinished child, and joins all tasks and the scoped runtime thread before removing the private endpoint. No detached tasks, orphan child or automatic signing retry remains. Cancellation before ticket issuance leaves NotStarted; after issuance it completes OutcomeUnknown even if a callback may not have reached key use. The completion retains any observed child exit and existing operator report, and returns cancellation without automatic reconciliation. This deliberately avoids treating uncertain cancellation as proven denial or promoting a late signature to success during cancellation.
 
 ### Software proof and claim boundaries
 
@@ -98,10 +107,10 @@ Keep Request/Response v1, the 1 MiB decoder/response bound and 64 KiB signature 
 | Criterion | Implementation boundary | Planned focused proof |
 |---|---|---|
 | FR-011-AC-1 | Factor workflow preflight and durable Begin into private-field selection/ticket APIs. | Existing sign tests plus save-before-grant failure, changed policy/tool/artifacts and claim mismatch cases. |
-| FR-011-AC-2 | Exclusive Session borrow, consuming completion and existing AttemptOutcome/next_stage/resume. | Ticket abandonment/process recovery, duplicate/stale misuse refusal, cross-session identity checks, unknown outcome and no replay; compile-time ownership examples where appropriate. |
+| FR-011-AC-2 | Exclusive Session borrow, consuming CompletionEvidence, command_exit and existing AttemptOutcome/next_stage; explicit later reconciliation for unknown outcomes. | Ticket abandonment/process recovery, duplicate/stale misuse refusal, cross-session identity checks and no replay; unknown completion with a valid late artifact returns the original failure and remains UnknownInteraction with no response; observed exit 0 plus cancellation preserves exit 0 and operator report while remaining unknown. A later explicit resume may verify that artifact. Storage failure is reported with the original failure code, and the old OpenSSH error path retains its refusal semantics. Compile-time ownership examples where appropriate. |
 | FR-011-AC-3 | Typed credential/data/flag equality before the grant channel. | Real typed adverse requests for wrong key/data/flags/extensions/certificates and a second sign; zero ticket/callback count on pre-work refusals. |
 | FR-011-AC-4 | Maintained bounded framing, library-encoded exact admission and full typed Decode/finish. | Outer oversize, truncation, trailing bytes, nested malicious lengths and connection/frame budgets; malformed input never reaches speculative typed allocation. |
-| FR-011-AC-5 | Coordinator ownership, cancel/deadline selection, bounded output and joined child/tasks. | Barrier-controlled cancellation before/after grant, accept/read/reply/child timeouts, output excess, late reply and endpoint/child cleanup assertions. |
+| FR-011-AC-5 | Coordinator ownership, cancel/deadline selection, bounded output and joined child/tasks. | Barrier-controlled cancellation before/after grant, including exit 0 already observed before cancellation wins; accept/read/reply/child timeouts, output excess, late reply and endpoint/child cleanup assertions. Assert no automatic resume, response or late success on the failing invocation. |
 | FR-011-AC-6 | Isolated software port and stock ssh-keygen child; common final verifier. | End-to-end software P256 SSHSIG, one grant/one callback assertion, no-sibling-secret control, unchanged Request and honest evidence fields. |
 | FR-011-AC-7 | Existing generated C ABI refusal remains separate from qualification target. | Focused existing sign-refusal regression and source inspection of the absent native backend. |
 
