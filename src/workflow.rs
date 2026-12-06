@@ -352,7 +352,7 @@ pub fn begin_request(
     if std::fs::symlink_metadata(&claim).is_ok() {
         return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
     }
-    record.request_digest = Some(digest(&bytes));
+    record.request_digest = Some(request_digest);
     record.request = Some(request);
     record.enrollment = Some(snapshot.enrollment);
     record.public_key_digest = Some(digest(&session::read_bounded(

@@ -15,6 +15,11 @@ use crate::openssh::{SignerMode, Verification};
 use crate::statement::{decode, digest, Request, MAX_INPUT};
 use crate::{Error, ErrorCode, Result};
 
+const REQUEST_ARTIFACT: &str = "request.json";
+const SIGNATURE_ARTIFACT: &str = "request.json.sig";
+const KEY_ARTIFACT: &str = "key";
+const PUBLIC_KEY_ARTIFACT: &str = "key.pub";
+
 /// A durable operation's kind.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,12 +178,12 @@ impl ArtifactManifest {
             OperationKind::Enroll => Self {
                 request: None,
                 signature: None,
-                key: Some("key".into()),
-                public_key: Some("key.pub".into()),
+                key: Some(KEY_ARTIFACT.into()),
+                public_key: Some(PUBLIC_KEY_ARTIFACT.into()),
             },
             OperationKind::Sign => Self {
-                request: Some("request.json".into()),
-                signature: Some("request.json.sig".into()),
+                request: Some(REQUEST_ARTIFACT.into()),
+                signature: Some(SIGNATURE_ARTIFACT.into()),
                 key: None,
                 public_key: None,
             },
@@ -291,7 +296,7 @@ impl Session {
     }
     /// Create a new unique directory and its checkpoint under a private root.
     #[implements("FR-004-AC-1", "FR-004-AC-4", "NFR-001-AC-1")]
-    pub fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
+    pub(crate) fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
         private_dir(root)?;
         record.session_id = Uuid::new_v4();
         let directory = root.join(record.session_id.to_string());
@@ -341,23 +346,23 @@ impl Session {
     }
     /// Fixed payload artifact, never deserialized from an external path.
     pub fn payload_path(&self) -> PathBuf {
-        self.directory.join("request.json")
+        self.directory.join(REQUEST_ARTIFACT)
     }
     /// Fixed public key artifact, distinct from the private handle.
     pub fn public_path(&self) -> PathBuf {
-        self.directory.join("key.pub")
+        self.directory.join(PUBLIC_KEY_ARTIFACT)
     }
     /// Fixed session-owned key artifact; Signet never reads its bytes.
     pub fn key_path(&self) -> PathBuf {
-        self.directory.join("key")
+        self.directory.join(KEY_ARTIFACT)
     }
     /// Fixed signature artifact selected by OpenSSH.
     pub fn signature_path(&self) -> PathBuf {
-        self.directory.join("request.json.sig")
+        self.directory.join(SIGNATURE_ARTIFACT)
     }
     /// Atomically persist the checkpoint and sync its directory.
     #[implements("FR-004-AC-1", "FR-004-AC-8")]
-    pub fn save(&mut self) -> Result<()> {
+    pub(crate) fn save(&mut self) -> Result<()> {
         validate_record(&self.record)?;
         let old = &self.persisted;
         let new = &self.record;
@@ -450,6 +455,8 @@ impl Session {
             let enrollment = self.record.enrollment.as_ref().ok_or_else(|| {
                 Error::new(ErrorCode::Identity, "observed public identity missing")
             })?;
+            let metadata = fs::symlink_metadata(&enrollment.public_key).map_err(|_| Error::new(ErrorCode::Artifact,"observed public identity disappeared"))?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() { return Err(Error::new(ErrorCode::Artifact,"observed public identity must remain a regular nonsymlink file")); }
             if digest(&read_bounded(&enrollment.public_key).map_err(|_| {
                 Error::new(ErrorCode::Artifact, "observed public identity disappeared")
             })?) != *expected
@@ -655,7 +662,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::new(ErrorCode::Storage, "artifact needs a parent directory"))?;
-    if path.exists() {
+    if fs::symlink_metadata(path).is_ok() {
         check_private(path, false)?;
     }
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -671,7 +678,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Kernel lock with no stale PID guessing; released automatically on process exit.
 #[implements("FR-004-AC-4", "FR-002-AC-2")]
 pub fn lock_file(path: &Path) -> Result<File> {
-    if path.exists() {
+    if fs::symlink_metadata(path).is_ok() {
         check_private(path, false)?;
     }
     let file = options().create(true).truncate(false).open(path)?;

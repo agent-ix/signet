@@ -530,6 +530,24 @@ fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
     session::atomic_write(&public, &original).unwrap();
     workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(pending.record().stage, Stage::NotStarted);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let backup=fixture.directory.path().join("public-backup");
+        std::fs::rename(&public,&backup).unwrap();
+        symlink(&backup,&public).unwrap();
+        assert_eq!(workflow::resume(&mut pending,&fixture.tool,&fixture.policy).unwrap_err().code,ErrorCode::Artifact);
+        std::fs::remove_file(&public).unwrap();
+        std::fs::rename(&backup,&public).unwrap();
+        let outside=fixture.directory.path().join("outside-must-not-be-created");
+        let lock=fixture.directory.path().join("dangling-lock");
+        symlink(&outside,&lock).unwrap();
+        assert_eq!(session::lock_file(&lock).unwrap_err().code,ErrorCode::Artifact);
+        let checkpoint=fixture.directory.path().join("dangling-checkpoint");
+        symlink(&outside,&checkpoint).unwrap();
+        assert_eq!(session::atomic_write(&checkpoint,b"must not write").unwrap_err().code,ErrorCode::Artifact);
+        assert!(!outside.exists());
+    }
 }
 
 #[test]
