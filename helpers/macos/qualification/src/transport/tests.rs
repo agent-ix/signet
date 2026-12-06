@@ -632,6 +632,19 @@ struct BarrierPolicy<'a> {
     entered: std::sync::mpsc::SyncSender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
+struct BarrierRelease(Option<std::sync::mpsc::SyncSender<()>>);
+impl BarrierRelease {
+    fn release(&mut self) {
+        self.0.take().unwrap().send(()).unwrap();
+    }
+}
+impl Drop for BarrierRelease {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.try_send(());
+        }
+    }
+}
 impl IdentityPolicy for BarrierPolicy<'_> {
     fn snapshot(&self) -> Result<IdentitySnapshot> {
         if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.pause_at {
@@ -665,6 +678,7 @@ fn cancellation_inside_repeated_preflight_never_begins_or_grants_work() {
     let cancel = CancellationToken::new();
     let external = cancel.clone();
     std::thread::scope(|scope| {
+        let mut release = BarrierRelease(Some(release));
         let operation = scope.spawn(|| {
             qualify(
                 &mut fixture.session,
@@ -677,7 +691,7 @@ fn cancellation_inside_repeated_preflight_never_begins_or_grants_work() {
         });
         observed.recv_timeout(Duration::from_secs(5)).unwrap();
         external.cancel();
-        release.send(()).unwrap();
+        release.release();
         assert_eq!(
             operation.join().unwrap().unwrap_err().code,
             ErrorCode::Cancelled
@@ -709,6 +723,7 @@ fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explici
     let cancel = CancellationToken::new();
     let external = cancel.clone();
     std::thread::scope(|scope| {
+        let mut release = BarrierRelease(Some(release));
         let operation = scope.spawn(|| {
             qualify(
                 &mut fixture.session,
@@ -726,7 +741,7 @@ fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explici
         assert_eq!(persisted.stage, Stage::AwaitingHuman);
         assert!(persisted.verification.is_none());
         external.cancel();
-        release.send(()).unwrap();
+        release.release();
         assert_eq!(
             operation.join().unwrap().unwrap_err().code,
             ErrorCode::Cancelled
