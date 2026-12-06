@@ -54,6 +54,8 @@ pub struct Dashboard {
     pub tick: usize,
     /// Whether a noninteractive task is running.
     pub busy: bool,
+    /// Vertical detail offset, controlled by Page Up/Down.
+    pub scroll: u16,
 }
 impl Dashboard {
     /// Apply menu navigation; returns the selected action on Enter.
@@ -66,6 +68,8 @@ impl Dashboard {
             KeyCode::Up | KeyCode::Char('k') => {
                 self.selected = (self.selected + ACTIONS.len() - 1) % ACTIONS.len()
             }
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
             KeyCode::Enter => return Some(self.selected),
             KeyCode::Esc | KeyCode::Char('q') => return Some(7),
             _ => {}
@@ -84,7 +88,8 @@ fn accent(color: bool) -> Style {
 pub fn safe_text(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
-            if c == '\n' || (' '..='~').contains(&c) {
+            if c == '\n' || (' '..='~').contains(&c) || matches!(c, '↑' | '↓' | '›' | '…' | '·')
+            {
                 c.to_string().chars().collect::<Vec<_>>()
             } else {
                 c.escape_default().collect()
@@ -139,6 +144,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     };
     frame.render_widget(
         Paragraph::new(safe_text(&app.detail))
+            .scroll((app.scroll, 0))
             .wrap(Wrap { trim: false })
             .block(
                 Block::default()
@@ -148,7 +154,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             ),
         columns[1],
     );
-    frame.render_widget(Paragraph::new(" ↑↓ / j k  Navigate     Enter  Continue     Esc / q  Exit\n Secrets stay in OpenSSH. A valid signature does not prove trusted display.").style(accent(app.color)), outer[2]);
+    frame.render_widget(Paragraph::new(" ↑↓ / j k  Navigate     Enter Continue   PgUp/PgDn Details   Esc/q Exit\n Secrets stay in OpenSSH. A valid signature does not prove trusted display.").style(accent(app.color)), outer[2]);
 }
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
 pub struct TerminalOwner {
@@ -217,7 +223,15 @@ impl TerminalOwner {
             cursor::Hide
         )
         .map_err(terminal_error)?;
-        self.terminal.clear().map_err(terminal_error)
+        execute!(
+            self.terminal.backend_mut(),
+            terminal::Clear(terminal::ClearType::All),
+            cursor::MoveTo(0, 0)
+        )
+        .map_err(terminal_error)?;
+        self.terminal =
+            Terminal::new(CrosstermBackend::new(io::stdout())).map_err(terminal_error)?;
+        Ok(())
     }
     fn render(&mut self, app: &Dashboard) -> Result<()> {
         self.terminal
@@ -256,6 +270,7 @@ impl TerminalOwner {
         result
     }
     fn ask(&mut self, app: &mut Dashboard, label: &str, default: &str) -> Result<String> {
+        app.scroll = 0;
         let mut value = default.to_owned();
         loop {
             app.detail = format!("{label}\n\n> {value}\n\nEnter  Continue     Esc  Cancel\nPublic fields only. Never enter a PIN or passphrase here.");
@@ -285,9 +300,10 @@ impl TerminalOwner {
     }
     fn choose(&mut self, app: &mut Dashboard, title: &str, options: &[&str]) -> Result<usize> {
         let mut selected = 0;
+        app.scroll = 0;
         loop {
             app.detail = format!(
-                "{title}\n\n{}\n\n↑↓ Select   Enter Continue   Esc Cancel",
+                "{title}\n\n{}\n\n↑↓ Select   PgUp/PgDn Details   Enter Continue   Esc Cancel",
                 options
                     .iter()
                     .enumerate()
@@ -305,7 +321,12 @@ impl TerminalOwner {
                     KeyCode::Up | KeyCode::Char('k') => {
                         selected = (selected + options.len() - 1) % options.len()
                     }
-                    KeyCode::Enter => return Ok(selected),
+                    KeyCode::PageDown => app.scroll = app.scroll.saturating_add(8),
+                    KeyCode::PageUp => app.scroll = app.scroll.saturating_sub(8),
+                    KeyCode::Enter => {
+                        app.scroll = 0;
+                        return Ok(selected);
+                    }
                     KeyCode::Esc => {
                         return Err(Error::new(ErrorCode::Cancelled, "selection cancelled"))
                     }
@@ -384,7 +405,9 @@ pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
                 if action == 7 {
                     break;
                 }
+                app.scroll = 0;
                 let result = action_flow(&mut owner, &mut app, action, home, tool);
+                app.scroll = 0;
                 app.detail = match result { Ok(detail) => detail, Err(error) => format!("{}\n\nYour existing operation is retained. Choose Status & resume to inspect it.", error) };
             }
         }
@@ -528,7 +551,7 @@ fn action_flow(
             Ok(format!(
                 "REQUEST READY\n\n{}\nSession: {}\n\nNext: Sign a request.",
                 workflow::signing_text(&session)?,
-                session.record.session_id
+                session.record().session_id
             ))
         }
         3 | 5 | 6 => {
@@ -546,18 +569,31 @@ fn action_flow(
                     }
                     owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) })?;
                     let report = owner.choose(app, "What interaction do you report? This never changes cryptographic evidence.", &["Unknown / do not record a claim", "I completed the requested interaction", "I attempted cancellation"])?;
-                    session.record.operator_action = [
+                    session.report_action([
                         OperatorAction::Unknown,
                         OperatorAction::Confirmed,
                         OperatorAction::CancelAttempted,
-                    ][report];
-                    session.save()?;
+                    ][report])?;
                 }
-                5 => owner.progress(
-                    app,
-                    "Reconciling exact existing artifacts; no signing or creation…",
-                    || workflow::resume(&mut session, tool, &policy),
-                )?,
+                5 => {
+                    owner.progress(
+                        app,
+                        "Reconciling exact existing artifacts; no signing or creation…",
+                        || workflow::resume(&mut session, tool, &policy),
+                    )?;
+                    if session.record().kind == session::OperationKind::Enroll
+                        && session
+                            .record()
+                            .enrollment
+                            .as_ref()
+                            .is_some_and(|e| e.allowed_signers_digest.is_empty())
+                    {
+                        let selected = owner.choose(app, "An exact public identity was recovered. Publishing it updates the selected fresh local trust policy; key creation is never repeated.", &["Publish this exact identity", "Leave it for later"])?;
+                        if selected == 0 {
+                            workflow::publish_enrollment(&mut session, tool, &policy)?;
+                        }
+                    }
+                }
                 6 => {
                     let path = owner.ask(app, "Fresh public evidence output path", "")?;
                     let evidence = owner.progress(
@@ -573,9 +609,9 @@ fn action_flow(
             Ok(format!(
                 "SESSION {}\n\nStage: {:?}\nHuman report: {:?}\n\n{}",
                 id,
-                session.record.stage,
-                session.record.operator_action,
-                session.record.pending_action
+                session.record().stage,
+                session.record().operator_action,
+                session.record().pending_action
             ))
         }
         4 => {

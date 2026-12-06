@@ -40,6 +40,101 @@ pub enum Stage {
     UnknownInteraction,
     /// Exact artifacts and identity have been verified.
     Verified,
+    /// Enrollment public identity checked; possession is not asserted.
+    ReadyToPublish,
+    /// Exact publication intent checkpointed before policy writes.
+    Publishing,
+    /// Enrollment published into its exact digest-bound policy.
+    Published,
+}
+/// Events admitted by the operation-kind transition table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Transition {
+    /// Begin exactly one child/import attempt.
+    Begin,
+    /// Child returned zero.
+    ChildSuccess,
+    /// Child returned nonzero or signal.
+    ChildFailure,
+    /// Child outcome cannot be established.
+    Interrupted,
+    /// No signature artifact exists and none has been observed before.
+    SignatureAbsent,
+    /// Exact signature, request, identity, tool and render binding verified.
+    SignatureVerified,
+    /// Exact artifact was inspected and did not verify.
+    SignatureRejected,
+    /// Exact enrollment identity validated.
+    IdentityObserved,
+    /// No enrollment identity exists and none has been observed before.
+    IdentityAbsent,
+    /// Persist publication intent before writing any policy bytes.
+    BeginPublish,
+    /// Only some or none of the exact intended policy files exist.
+    PublishIncomplete,
+    /// Both exact intended policy files are present.
+    PublishComplete,
+    /// Published identity and policy still match.
+    RevalidatePublished,
+}
+/// The single transition definition used by every workflow route.
+///
+/// Evidence-specific guards are checked by the workflow before emitting an event.
+#[implements("FR-004-AC-7", "FR-004-AC-9", "FR-005-AC-5", "FR-004-AC-10")]
+pub fn next_stage(kind: OperationKind, from: Stage, event: Transition) -> Result<Stage> {
+    use OperationKind::{Enroll, Sign};
+    use Stage::*;
+    use Transition::*;
+    let next = match (kind, from, event) {
+        (_, NotStarted, Begin) => AwaitingHuman,
+        (_, AwaitingHuman, ChildSuccess) => ObservedSuccess,
+        (_, AwaitingHuman, ChildFailure) => ObservedFailure,
+        (_, AwaitingHuman, Interrupted) => UnknownInteraction,
+        (Sign, NotStarted, SignatureAbsent) | (Enroll, NotStarted, IdentityAbsent) => NotStarted,
+        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction, SignatureAbsent)
+        | (Enroll, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction, IdentityAbsent) => UnknownInteraction,
+        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified, SignatureVerified) => Verified,
+        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified, SignatureRejected) => ObservedFailure,
+        (Enroll, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | ReadyToPublish, IdentityObserved) => ReadyToPublish,
+        (Enroll, ReadyToPublish, BeginPublish) => Publishing,
+        (Enroll, Publishing, PublishIncomplete) => Publishing,
+        (Enroll, Publishing, PublishComplete) | (Enroll, Published, RevalidatePublished) => Published,
+        _ => return Err(Error::new(ErrorCode::Interrupted, "event is forbidden in this operation state")),
+    };
+    Ok(next)
+}
+
+/// Fixed relative artifact identities; a record cannot route outside its session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactManifest {
+    /// Canonical request artifact, for signing only.
+    pub request: Option<String>,
+    /// OpenSSH signature output, for signing only.
+    pub signature: Option<String>,
+    /// Session-owned key handle, for enrollment only; never read.
+    pub key: Option<String>,
+    /// Session-owned public identity, for enrollment only.
+    pub public_key: Option<String>,
+}
+impl ArtifactManifest {
+    /// Exact names for one operation kind; external native references live in enrollment.
+    pub fn for_kind(kind: OperationKind) -> Self {
+        match kind {
+            OperationKind::Enroll => Self { request: None, signature: None, key: Some("key".into()), public_key: Some("key.pub".into()) },
+            OperationKind::Sign => Self { request: Some("request.json".into()), signature: Some("request.json.sig".into()), key: None, public_key: None },
+        }
+    }
+}
+
+/// Immutable selected policy target and exact expected public trust content.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationIntent {
+    /// Canonical receiver-owned local policy directory.
+    pub directory: PathBuf,
+    /// Expected digest bound into the published enrollment metadata.
+    pub allowed_signers_digest: String,
 }
 /// Operator report, separate from a command's result; no free-form secret field.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
@@ -92,6 +187,12 @@ pub struct SessionRecord {
     pub request_digest: Option<String>,
     /// Digest once signature has been observed.
     pub signature_digest: Option<String>,
+    /// Digest of the selected public identity bytes once observed.
+    pub public_key_digest: Option<String>,
+    /// Fixed expected artifact identities.
+    pub artifacts: ArtifactManifest,
+    /// Selected policy publication target, persisted before any policy bytes.
+    pub publication: Option<PublicationIntent>,
     /// OpenSSH process exit; null on interruption or signal.
     pub command_exit: Option<i32>,
     /// Independent private verifier outputs.
@@ -108,9 +209,23 @@ pub struct Session {
     directory: PathBuf,
     _lock: File,
     /// Current strict checkpoint, persisted explicitly by save.
-    pub record: SessionRecord,
+    record: SessionRecord,
+    persisted: SessionRecord,
 }
 impl Session {
+    /// Immutable view shared by CLI, TUI and library consumers.
+    pub fn record(&self) -> &SessionRecord { &self.record }
+    pub(crate) fn record_mut(&mut self) -> &mut SessionRecord { &mut self.record }
+    pub(crate) fn transition(&mut self, event: Transition) -> Result<()> {
+        self.record.stage = next_stage(self.record.kind, self.record.stage, event)?;
+        Ok(())
+    }
+    /// Record a bounded operator report without changing observed command/artifact evidence.
+    #[implements("FR-004-AC-5")]
+    pub fn report_action(&mut self, action: OperatorAction) -> Result<()> {
+        self.record.operator_action = action;
+        self.save()
+    }
     /// Create a new unique directory and its checkpoint under a private root.
     #[implements("FR-004-AC-1", "FR-004-AC-4", "NFR-001-AC-1")]
     pub fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
@@ -119,9 +234,14 @@ impl Session {
         let directory = root.join(record.session_id.to_string());
         private_dir(&directory)?;
         let lock = lock_file(&directory.join("lock"))?;
-        let session = Self {
+        if record.stage != Stage::NotStarted {
+            return Err(Error::new(ErrorCode::Invalid, "new sessions must be not_started"));
+        }
+        validate_record(&record)?;
+        let mut session = Self {
             directory,
             _lock: lock,
+            persisted: record.clone(),
             record,
         };
         session.save()?;
@@ -141,13 +261,11 @@ impl Session {
                 "unsupported or mismatched session identity",
             ));
         }
-        crate::statement::validate_atom(&record.principal)?;
-        if let Some(request) = &record.request {
-            request.validate()?;
-        }
+        validate_record(&record)?;
         Ok(Self {
             directory,
             _lock: lock,
+            persisted: record.clone(),
             record,
         })
     }
@@ -173,11 +291,34 @@ impl Session {
     }
     /// Atomically persist the checkpoint and sync its directory.
     #[implements("FR-004-AC-1")]
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
+        validate_record(&self.record)?;
+        let old = &self.persisted;
+        let new = &self.record;
+        if old.version != new.version || old.session_id != new.session_id || old.operation_id != new.operation_id
+            || old.kind != new.kind || old.mode != new.mode || old.principal != new.principal
+            || old.request != new.request || old.request_digest != new.request_digest
+            || old.artifacts != new.artifacts || old.provenance != new.provenance
+            || old.publication.as_ref().is_some_and(|p| Some(p) != new.publication.as_ref())
+            || old.public_key_digest.as_ref().is_some_and(|d| Some(d) != new.public_key_digest.as_ref())
+            || old.signature_digest.as_ref().is_some_and(|d| Some(d) != new.signature_digest.as_ref()) {
+            return Err(Error::new(ErrorCode::Artifact, "selected session references or observed artifacts changed"));
+        }
+        if let Some(previous) = &old.enrollment {
+            let mut expected = previous.clone();
+            if expected.allowed_signers_digest.is_empty() && old.publication.is_some() {
+                if let Some(publication) = &old.publication { expected.allowed_signers_digest = publication.allowed_signers_digest.clone(); }
+            }
+            if new.enrollment.as_ref() != Some(previous) && new.enrollment.as_ref() != Some(&expected) {
+                return Err(Error::new(ErrorCode::Identity, "selected enrollment identity changed"));
+            }
+        }
         atomic_write(
             &self.directory.join("session.json"),
             &serde_json::to_vec_pretty(&self.record)?,
-        )
+        )?;
+        self.persisted = self.record.clone();
+        Ok(())
     }
     /// Refuse modified immutable request/signature artifacts.
     #[implements("FR-004-AC-3", "FR-004-AC-6")]
@@ -195,15 +336,67 @@ impl Session {
             }
         }
         if let Some(expected) = &self.record.signature_digest {
-            if digest(&read_private(&self.signature_path())?) != *expected {
+            if digest(&read_private(&self.signature_path()).map_err(|_| Error::new(ErrorCode::Artifact, "observed signature disappeared or is inaccessible"))?) != *expected {
                 return Err(Error::new(
                     ErrorCode::Artifact,
                     "observed signature artifact differs",
                 ));
             }
         }
+        if let Some(expected) = &self.record.public_key_digest {
+            let enrollment = self.record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "observed public identity missing"))?;
+            if digest(&read_bounded(&enrollment.public_key).map_err(|_| Error::new(ErrorCode::Artifact, "observed public identity disappeared"))?) != *expected {
+                return Err(Error::new(ErrorCode::Artifact, "observed public identity bytes changed"));
+            }
+        }
         Ok(())
     }
+}
+
+#[implements("FR-004-AC-6", "FR-004-AC-8")]
+fn validate_record(record: &SessionRecord) -> Result<()> {
+    crate::statement::validate_atom(&record.principal)?;
+    if record.version != 1 || record.operation_id.is_nil() || record.artifacts != ArtifactManifest::for_kind(record.kind)
+        || !record.provenance.keygen.is_absolute() || record.provenance.provider.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err(Error::new(ErrorCode::Invalid, "session version, identity, provenance or artifact manifest invalid"));
+    }
+    if let Some(enrollment) = &record.enrollment {
+        if enrollment.version != 1 || enrollment.principal != record.principal || enrollment.mode != record.mode
+            || enrollment.declared_class != record.mode.declared_class() || !enrollment.handle.is_absolute() || !enrollment.public_key.is_absolute()
+            || !crate::statement::is_fingerprint(&enrollment.fingerprint) {
+            return Err(Error::new(ErrorCode::Identity, "session enrollment identity mismatch"));
+        }
+    }
+    match record.kind {
+        OperationKind::Enroll => {
+            if record.request.is_some() || record.request_digest.is_some() || record.signature_digest.is_some() || record.verification.is_some()
+                || record.stage == Stage::Verified {
+                return Err(Error::new(ErrorCode::Invalid, "enrollment has signing-only fields or state"));
+            }
+            if matches!(record.stage, Stage::ReadyToPublish | Stage::Publishing | Stage::Published) && record.enrollment.is_none() {
+                return Err(Error::new(ErrorCode::Identity, "enrollment state requires exact identity"));
+            }
+            if matches!(record.stage, Stage::Publishing | Stage::Published) != record.publication.is_some() {
+                return Err(Error::new(ErrorCode::Invalid, "publication intent/state mismatch"));
+            }
+        }
+        OperationKind::Sign => {
+            let request = record.request.as_ref().ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request missing"))?;
+            request.validate()?;
+            let enrollment = record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "signing identity missing"))?;
+            if record.request_digest.as_deref() != Some(digest(&request.signing_bytes()?).as_str())
+                || enrollment.fingerprint != request.statement.signer_fingerprint || record.principal != request.statement.principal
+                || record.publication.is_some() || matches!(record.stage, Stage::ReadyToPublish | Stage::Publishing | Stage::Published) {
+                return Err(Error::new(ErrorCode::Invalid, "signing fields, identity or stage mismatch"));
+            }
+        }
+    }
+    if let Some(publication) = &record.publication {
+        if !publication.directory.is_absolute() || !crate::statement::is_digest(&publication.allowed_signers_digest) {
+            return Err(Error::new(ErrorCode::Invalid, "publication reference invalid"));
+        }
+    }
+    Ok(())
 }
 /// Create/check a private directory without relaxing existing permissions.
 #[implements("NFR-001-AC-1")]
@@ -331,6 +524,7 @@ struct ReplayEntry {
 #[serde(deny_unknown_fields)]
 struct ReplayRecord {
     version: u32,
+    high_water: u64,
     entries: Vec<ReplayEntry>,
 }
 /// Durable local replay store; verifier-owned path, never chosen by a request.
@@ -360,14 +554,18 @@ impl ReplayStore {
         } else {
             ReplayRecord {
                 version: 1,
+                high_water: 0,
                 entries: Vec::new(),
             }
         };
-        if record.version != 1 || record.entries.len() > 16384 {
+        if record.version != 1 || record.entries.len() > 8192 {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 "replay store version or bound invalid",
             ));
+        }
+        if now < record.high_water {
+            return Err(Error::new(ErrorCode::Policy, "receiver clock precedes replay high-water"));
         }
         record.entries.retain(|entry| entry.expires_at > now);
         let s = &request.statement;
@@ -383,7 +581,7 @@ impl ReplayStore {
                 "nonce has already been accepted",
             ));
         }
-        if record.entries.len() >= 16384 {
+        if record.entries.len() >= 8192 {
             return Err(Error::new(
                 ErrorCode::Oversized,
                 "replay store full; wait for expiry",
@@ -395,6 +593,7 @@ impl ReplayStore {
                 .expires_at
                 .ok_or_else(|| Error::new(ErrorCode::Policy, "single-use expiry missing"))?,
         });
+        record.high_water = now;
         atomic_write(&path, &serde_json::to_vec(&record)?)
     }
 }

@@ -4,7 +4,7 @@ mod common;
 use common::Fixture;
 use ix_signet::{
     identity::IdentityPolicy,
-    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode},
+    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode, SignerMode},
     session,
     statement::digest,
     workflow, ErrorCode,
@@ -23,7 +23,7 @@ use std::time::Duration;
 fn real_software_roundtrip_separates_validity_from_local_trust() {
     let fixture = Fixture::new();
     let signed = fixture.signed();
-    assert_eq!(signed.record.stage, session::Stage::Verified);
+    assert_eq!(signed.record().stage, session::Stage::Verified);
     let response = workflow::response(&signed).unwrap();
     let snapshot = fixture.policy.snapshot().unwrap();
     let s = &response.request.statement;
@@ -222,4 +222,33 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
             .code,
         ErrorCode::Oversized
     );
+}
+
+#[test]
+#[trace("NFR-001-AC-3", "NFR-001-AC-2")]
+fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
+    let fixture = Fixture::new();
+    let bounded = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
+    let key = fixture.directory.path().join("bounded-key");
+    assert_eq!(bounded.generate(SignerMode::Software, &key, PromptMode::BatchFixture).unwrap_err().code, ErrorCode::Timeout);
+    let payload = fixture.directory.path().join("bounded-message");
+    session::write_new(&payload, b"exact payload").unwrap();
+    assert_eq!(bounded.sign(SignerMode::Software, &fixture.enrollment.handle, &payload, "git", PromptMode::BatchFixture).unwrap_err().code, ErrorCode::Timeout);
+    let encrypted = fixture.directory.path().join("synthetic-encrypted-key");
+    let status = std::process::Command::new(fixture.tool.path())
+        .args(["-q", "-t", "ed25519", "-N", "SYNTHETIC_TEST_PASSPHRASE_ONLY", "-f"])
+        .arg(&encrypted)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status().unwrap();
+    assert!(status.success());
+    let encrypted_payload = fixture.directory.path().join("encrypted-message");
+    session::write_new(&encrypted_payload, b"exact payload").unwrap();
+    let result = fixture.tool.sign(SignerMode::Software, &encrypted, &encrypted_payload, "git", PromptMode::BatchFixture).unwrap();
+    assert_ne!(result, Some(0));
+    assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
+    assert_eq!(fixture.tool.sign(SignerMode::YubikeyTouch, &encrypted, &encrypted_payload, "git", PromptMode::BatchFixture).unwrap_err().code, ErrorCode::Unqualified);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(fixture.tool.sign(SignerMode::MacosNative, &encrypted, &encrypted_payload, "git", PromptMode::BatchFixture).unwrap_err().code, ErrorCode::Unqualified);
 }

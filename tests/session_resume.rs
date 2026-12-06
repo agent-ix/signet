@@ -11,6 +11,16 @@ use ix_signet::{
 };
 use ix_trace_rs::trace;
 use std::sync::{Arc, Barrier};
+fn rewrite_checkpoint(session: Session, change: impl FnOnce(&mut session::SessionRecord)) -> Session {
+    let id = session.record().session_id;
+    let root = session.directory().parent().unwrap().to_owned();
+    let path = session.directory().join("session.json");
+    let mut record = session.record().clone();
+    change(&mut record);
+    drop(session);
+    session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    Session::open(&root, id).unwrap()
+}
 #[test]
 #[trace("FR-004-AC-1", "FR-004-AC-2", "FR-004-AC-5")]
 fn interrupted_create_never_retries_with_or_without_artifacts() {
@@ -22,13 +32,12 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
         "operator",
     )
     .unwrap();
-    session.record.stage = Stage::AwaitingHuman;
-    session.save().unwrap();
-    let id = session.record.session_id;
+    let session = rewrite_checkpoint(session, |r| r.stage = Stage::AwaitingHuman);
+    let id = session.record().session_id;
     drop(session);
     let mut session = Session::open(&fixture.root, id).unwrap();
     workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(session.record.stage, Stage::UnknownInteraction);
+    assert_eq!(session.record().stage, Stage::UnknownInteraction);
     assert!(!session.key_path().exists());
     assert_eq!(
         workflow::run_enrollment(&mut session, &fixture.tool, PromptMode::BatchFixture, None)
@@ -44,8 +53,7 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
         "operator",
     )
     .unwrap();
-    existing.record.stage = Stage::AwaitingHuman;
-    existing.save().unwrap();
+    let existing = rewrite_checkpoint(existing, |r| r.stage = Stage::AwaitingHuman);
     assert_eq!(
         fixture
             .tool
@@ -58,12 +66,12 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
         Some(0)
     );
     let key_metadata = std::fs::metadata(existing.key_path()).unwrap();
-    let id = existing.record.session_id;
+    let id = existing.record().session_id;
     drop(existing);
     let mut existing = Session::open(&fixture.root, id).unwrap();
     workflow::resume(&mut existing, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(existing.record.stage, Stage::ObservedSuccess);
-    assert_eq!(existing.record.operator_action, OperatorAction::Unknown);
+    assert_eq!(existing.record().stage, Stage::ReadyToPublish);
+    assert_eq!(existing.record().operator_action, OperatorAction::Unknown);
     assert_eq!(
         std::fs::metadata(existing.key_path())
             .unwrap()
@@ -71,18 +79,16 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
             .unwrap(),
         key_metadata.modified().unwrap()
     );
-    assert!(existing.record.enrollment.is_some());
+    assert!(existing.record().enrollment.is_some());
 }
 #[test]
 #[trace("FR-004-AC-2", "FR-004-AC-3", "FR-004-AC-5", "FR-002-AC-3")]
 fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     let fixture = Fixture::new();
     let mut session = fixture.request();
-    session.record.stage = Stage::AwaitingHuman;
-    session.record.operator_action = OperatorAction::CancelAttempted;
-    session.save().unwrap();
+    let mut session = rewrite_checkpoint(session, |r| {r.stage = Stage::AwaitingHuman; r.operator_action = OperatorAction::CancelAttempted;});
     workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(session.record.stage, Stage::UnknownInteraction);
+    assert_eq!(session.record().stage, Stage::UnknownInteraction);
     assert!(!session.signature_path().exists());
     assert_eq!(
         workflow::sign(
@@ -97,9 +103,8 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
         ErrorCode::Interrupted
     );
     let mut signed = fixture.request();
-    signed.record.stage = Stage::AwaitingHuman;
-    signed.save().unwrap();
-    let request = signed.record.request.as_ref().unwrap();
+    let mut signed = rewrite_checkpoint(signed, |r| r.stage = Stage::AwaitingHuman);
+    let request = signed.record().request.as_ref().unwrap();
     fixture
         .tool
         .sign(
@@ -111,11 +116,11 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
         )
         .unwrap();
     workflow::resume(&mut signed, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(signed.record.stage, Stage::Verified);
-    assert_eq!(signed.record.operator_action, OperatorAction::Unknown);
-    let digest = signed.record.signature_digest.clone();
+    assert_eq!(signed.record().stage, Stage::Verified);
+    assert_eq!(signed.record().operator_action, OperatorAction::Unknown);
+    let digest = signed.record().signature_digest.clone();
     workflow::resume(&mut signed, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(signed.record.signature_digest, digest);
+    assert_eq!(signed.record().signature_digest, digest);
     let response = workflow::response(&signed).unwrap();
     let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
     assert!(
@@ -166,7 +171,7 @@ fn artifact_identity_and_version_mismatches_refuse() {
     );
     let mut pending = fixture.request();
     let other = Fixture::new();
-    pending.record.enrollment.as_mut().unwrap().handle = other.enrollment.handle.clone();
+    let mut pending = rewrite_checkpoint(pending, |r| r.enrollment.as_mut().unwrap().handle = other.enrollment.handle.clone());
     workflow::sign(
         &mut pending,
         &fixture.tool,
@@ -175,19 +180,19 @@ fn artifact_identity_and_version_mismatches_refuse() {
         OperatorAction::Unknown,
     )
     .unwrap();
-    assert_eq!(pending.record.stage, Stage::ObservedFailure);
+    assert_eq!(pending.record().stage, Stage::ObservedFailure);
     assert!(
         !pending
-            .record
+            .record()
             .verification
             .as_ref()
             .unwrap()
             .principal_trusted
     );
     let session = fixture.request();
-    let id = session.record.session_id;
+    let id = session.record().session_id;
     let path = session.directory().join("session.json");
-    let mut record = session.record.clone();
+    let mut record = session.record().clone();
     record.version = 2;
     drop(session);
     session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -207,14 +212,14 @@ fn artifact_identity_and_version_mismatches_refuse() {
 fn locks_exclude_parallel_resume_and_nonce_acceptance() {
     let fixture = Fixture::new();
     let session = fixture.request();
-    let id = session.record.session_id;
+    let id = session.record().session_id;
     assert!(matches!(Session::open(&fixture.root,id),Err(error) if error.code==ErrorCode::Locked));
     drop(session);
     assert_eq!(
-        Session::open(&fixture.root, id).unwrap().record.kind,
+        Session::open(&fixture.root, id).unwrap().record().kind,
         OperationKind::Sign
     );
-    let request = Arc::new(fixture.request().record.request.clone().unwrap());
+    let request = Arc::new(fixture.request().record().request.clone().unwrap());
     let barrier = Arc::new(Barrier::new(2));
     let directory = fixture.directory.path().join("replay");
     session::private_dir(&directory).unwrap();
@@ -302,4 +307,48 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
             .code,
         ErrorCode::Interrupted
     );
+}
+
+#[test]
+#[trace("FR-004-AC-2", "FR-004-AC-6")]
+fn duplicate_file_requests_cannot_create_a_second_signing_operation() {
+    let fixture = Fixture::new();
+    let statement = fixture.statement();
+    let first = workflow::begin_request(
+        &fixture.root,
+        &fixture.tool,
+        &fixture.policy,
+        statement.clone(),
+        Profile::FullV1,
+    )
+    .unwrap();
+    assert!(
+        matches!(workflow::begin_request(&fixture.root,&fixture.tool,&fixture.policy,statement,Profile::FullV1),Err(error) if error.code==ErrorCode::Interrupted)
+    );
+    assert!(!first.signature_path().exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let payload = first.directory().join("other.json");
+        session::write_new(&payload, b"message").unwrap();
+        symlink(
+            "/nonexistent/outside-signet",
+            ix_signet::openssh::signature_path(&payload),
+        )
+        .unwrap();
+        assert_eq!(
+            fixture
+                .tool
+                .sign(
+                    SignerMode::Software,
+                    &fixture.enrollment.handle,
+                    &payload,
+                    "git",
+                    PromptMode::BatchFixture
+                )
+                .unwrap_err()
+                .code,
+            ErrorCode::Artifact
+        );
+    }
 }

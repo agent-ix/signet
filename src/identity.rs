@@ -8,7 +8,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::openssh::{AuthenticatorClass, OpenSsh, SignerMode};
-use crate::session::{atomic_write, private_dir, read_bounded, read_private};
+use crate::session::{private_dir, read_bounded, read_private, PublicationIntent};
 use crate::statement::{decode, digest, is_fingerprint, validate_atom, validate_text};
 use crate::{Error, ErrorCode, Result};
 
@@ -105,19 +105,54 @@ impl LocalPolicy {
             directory: directory.to_owned(),
         }
     }
-    /// Create a complete snapshot for one explicitly selected public identity.
-    #[implements("FR-005-AC-2", "FR-005-AC-3")]
-    pub fn enroll(&self, tool: &OpenSsh, mut enrollment: Enrollment) -> Result<Enrollment> {
+    /// Exact configured policy location; public requests cannot choose it.
+    pub fn directory(&self) -> &Path { &self.directory }
+    #[implements("FR-004-AC-10", "FR-005-AC-5")]
+    pub(crate) fn prepare(&self, tool: &OpenSsh, enrollment: &Enrollment) -> Result<PublicationIntent> {
         private_dir(&self.directory)?;
         let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
-        if self.directory.join("enrollment.json").exists()
-            || self.directory.join("allowed-signers").exists()
+        if std::fs::symlink_metadata(self.directory.join("enrollment.json")).is_ok()
+            || std::fs::symlink_metadata(self.directory.join("allowed-signers")).is_ok()
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
                 "policy exists; select a new policy directory to enroll another identity",
             ));
         }
+        let (allowed, _) = policy_bytes(tool, enrollment)?;
+        Ok(PublicationIntent { directory: std::fs::canonicalize(&self.directory)?, allowed_signers_digest: digest(&allowed) })
+    }
+    #[implements("FR-004-AC-10", "FR-005-AC-3", "FR-005-AC-5")]
+    pub(crate) fn publication(&self, tool: &OpenSsh, enrollment: &Enrollment, intent: &PublicationIntent, write_missing: bool) -> Result<Option<Enrollment>> {
+        crate::session::check_private(&self.directory, true)?;
+        if std::fs::canonicalize(&self.directory)? != intent.directory {
+            return Err(Error::new(ErrorCode::Identity, "publication destination differs from durable intent"));
+        }
+        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+        let (allowed, published) = policy_bytes(tool, enrollment)?;
+        if digest(&allowed) != intent.allowed_signers_digest {
+            return Err(Error::new(ErrorCode::Identity, "publication identity differs from durable intent"));
+        }
+        let metadata = serde_json::to_vec_pretty(&published)?;
+        let mut complete = true;
+        for (name, expected) in [("allowed-signers", allowed.as_slice()), ("enrollment.json", metadata.as_slice())] {
+            let path = self.directory.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => if read_private(&path)? != expected { return Err(Error::new(ErrorCode::Artifact, "publication artifact differs; refusing overwrite")); },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if write_missing { crate::session::write_new(&path, expected)?; } else { complete = false; }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if write_missing {
+            #[cfg(unix)]
+            std::fs::File::open(&self.directory)?.sync_all()?;
+        }
+        Ok(complete.then_some(published))
+    }
+}
+fn policy_bytes(tool: &OpenSsh, enrollment: &Enrollment) -> Result<(Vec<u8>, Enrollment)> {
         enrollment.validate(tool)?;
         let public = String::from_utf8(read_bounded(&enrollment.public_key)?)
             .map_err(|_| Error::new(ErrorCode::Identity, "public identity is not text"))?;
@@ -134,22 +169,18 @@ impl LocalPolicy {
             enrollment.principal
         )
         .into_bytes();
+        let mut enrollment = enrollment.clone();
         enrollment.allowed_signers_digest = digest(&allowed);
-        atomic_write(&self.directory.join("allowed-signers"), &allowed)?;
-        atomic_write(
-            &self.directory.join("enrollment.json"),
-            &serde_json::to_vec_pretty(&enrollment)?,
-        )?;
-        Ok(enrollment)
-    }
+        Ok((allowed, enrollment))
 }
 impl IdentityPolicy for LocalPolicy {
     #[implements("FR-005-AC-3")]
     fn snapshot(&self) -> Result<IdentitySnapshot> {
+        let refusal = || Error::new(ErrorCode::Identity, "local trust policy is absent, malformed or inaccessible");
+        crate::session::check_private(&self.directory, true).map_err(|_| refusal())?;
         let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
-        let allowed_signers = read_private(&self.directory.join("allowed-signers"))?;
-        let enrollment: Enrollment =
-            decode(&read_private(&self.directory.join("enrollment.json"))?)?;
+        let allowed_signers = read_private(&self.directory.join("allowed-signers")).map_err(|_| refusal())?;
+        let enrollment: Enrollment = decode(&read_private(&self.directory.join("enrollment.json")).map_err(|_| refusal())?).map_err(|_| refusal())?;
         validate_atom(&enrollment.principal)?;
         validate_text(&enrollment.allowed_signers_digest)?;
         if enrollment.version != 1

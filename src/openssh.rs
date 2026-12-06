@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::io::{IsTerminal, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
@@ -164,7 +164,7 @@ impl OpenSsh {
             output_limit: 1_048_576,
         })
     }
-    /// Constrain verification for an embedding consumer or deterministic test.
+    /// Constrain noninteractive children for an embedding consumer or deterministic test.
     pub fn with_limits(mut self, timeout: Duration, output_limit: u64) -> Self {
         self.timeout = timeout;
         self.output_limit = output_limit;
@@ -239,7 +239,9 @@ impl OpenSsh {
                 "native identity creation is unavailable; import an exact existing identity",
             ));
         }
-        if key.exists() || key.with_extension("pub").exists() {
+        if std::fs::symlink_metadata(key).is_ok()
+            || std::fs::symlink_metadata(key.with_extension("pub")).is_ok()
+        {
             return Err(Error::new(
                 ErrorCode::Artifact,
                 "key artifacts already exist; generation will not overwrite",
@@ -283,7 +285,7 @@ impl OpenSsh {
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
         validate_atom(namespace)?;
-        if signature_path(payload).exists() {
+        if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
             return Err(Error::new(
                 ErrorCode::Artifact,
                 "signature already exists; signing will not replay",
@@ -344,12 +346,26 @@ impl OpenSsh {
                     .stderr(Stdio::null());
             }
         }
-        let status = command.status().map_err(|_| {
+        let mut child = ReapedChild(command.spawn().map_err(|_| {
             Error::new(
                 ErrorCode::Unavailable,
                 "OpenSSH signing command could not start",
             )
-        })?;
+        })?);
+        let status = if prompt == PromptMode::BatchFixture {
+            let started = Instant::now();
+            loop {
+                if started.elapsed() >= self.timeout {
+                    return Err(Error::new(ErrorCode::Timeout, "OpenSSH batch operation exceeded its deadline"));
+                }
+                if let Some(status) = child.0.try_wait()? {
+                    break status;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            child.0.wait()?
+        };
         Ok(status.code())
     }
     /// Raw reusable EA migration seam; no SSH key/signature/certificate parser.
@@ -431,16 +447,14 @@ impl OpenSsh {
         command
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?);
-        let mut child = command
+        let mut child = ReapedChild(command
             .spawn()
-            .map_err(|_| Error::new(ErrorCode::Unavailable, "OpenSSH command could not start"))?;
-        let deadline = Instant::now() + self.timeout;
+            .map_err(|_| Error::new(ErrorCode::Unavailable, "OpenSSH command could not start"))?);
+        let started = Instant::now();
         let status = loop {
             let oversized = stdout.metadata()?.len() > self.output_limit
                 || stderr.metadata()?.len() > self.output_limit;
-            if oversized || Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+            if oversized || started.elapsed() >= self.timeout {
                 return Err(Error::new(
                     if oversized {
                         ErrorCode::Oversized
@@ -450,7 +464,7 @@ impl OpenSsh {
                     "OpenSSH verification exceeded its bound",
                 ));
             }
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = child.0.try_wait()? {
                 break status;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -472,6 +486,16 @@ impl OpenSsh {
         Ok((status.code(), out, err))
     }
 }
+/// Every error path terminates and reaps a live child before returning.
+struct ReapedChild(Child);
+impl Drop for ReapedChild {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
 /// Filename OpenSSH uses for a signature, without guessing a replacement suffix.
 pub fn signature_path(payload: &Path) -> PathBuf {
     let mut value = payload.as_os_str().to_owned();
@@ -491,7 +515,18 @@ pub fn successful_fingerprint(stdout: &[u8], principal: &str, namespace: &str) -
     let (algorithm, fingerprint) = record.strip_prefix(&prefix)?.split_once(" key ")?;
     if !matches!(
         algorithm,
-        "RSA" | "DSA" | "ECDSA" | "ED25519" | "ED25519-SK" | "ECDSA-SK"
+        "RSA"
+            | "DSA"
+            | "ECDSA"
+            | "ED25519"
+            | "ED25519-SK"
+            | "ECDSA-SK"
+            | "RSA-CERT"
+            | "DSA-CERT"
+            | "ECDSA-CERT"
+            | "ED25519-CERT"
+            | "ED25519-SK-CERT"
+            | "ECDSA-SK-CERT"
     ) || !is_fingerprint(fingerprint)
     {
         return None;

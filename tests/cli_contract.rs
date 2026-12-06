@@ -123,13 +123,17 @@ fn file_routed_software_workflow_accepts_once_and_refuses_replay() {
         .output()
         .unwrap();
     assert!(created.status.success(), "request failed");
+    let receiver_home = fixture.directory.path().join("receiver");
+    let policy_path = fixture.directory.path().join("policy");
     let response = fixture.directory.path().join("response.json");
-    let signed = command(fixture.directory.path())
+    let signed = command(&receiver_home)
         .args([
             "--json",
             "sign",
             "--request",
             request.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
             "--batch-fixture",
             "--output",
             response.to_str().unwrap(),
@@ -167,4 +171,52 @@ fn file_routed_software_workflow_accepts_once_and_refuses_replay() {
         .unwrap();
     assert_eq!(replay.status.code(), Some(2));
     assert!(replay.stdout.is_empty());
+}
+
+#[test]
+#[trace("FR-006-AC-1", "FR-004-AC-2", "FR-005-AC-3")]
+fn recovered_enrollment_can_publish_without_creating_another_key() {
+    let fixture = common::Fixture::new();
+    let mut enrollment = ix_signet::workflow::begin_enrollment(
+        &fixture.root,
+        &fixture.tool,
+        ix_signet::openssh::SignerMode::Software,
+        "operator",
+    )
+    .unwrap();
+    ix_signet::workflow::run_enrollment(
+        &mut enrollment,
+        &fixture.tool,
+        ix_signet::openssh::PromptMode::BatchFixture,
+        None,
+    )
+    .unwrap();
+    let id = enrollment.record().session_id.to_string();
+    drop(enrollment);
+    let new_policy = fixture.directory.path().join("recovered-policy");
+    let output = command(fixture.directory.path())
+        .args([
+            "--json",
+            "enroll",
+            "--session",
+            &id,
+            "--policy",
+            new_policy.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "publishing a recovered enrollment failed"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["session_id"], id);
+    assert!(new_policy.join("allowed-signers").exists());
+    let no_command = command(fixture.directory.path())
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(no_command.status.code(), Some(3));
+    assert!(no_command.stdout.is_empty());
+    assert!(serde_json::from_slice::<serde_json::Value>(&no_command.stderr).is_ok());
 }

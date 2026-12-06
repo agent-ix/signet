@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
 use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, SignerMode, Verification};
 use crate::session::{
-    self, OperationKind, OperatorAction, Provenance, ReplayStore, Session, SessionRecord, Stage,
+    self, ArtifactManifest, OperationKind, OperatorAction, Provenance, ReplayStore, Session, SessionRecord, Stage, Transition,
 };
 use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
 use crate::{Error, ErrorCode, Result};
@@ -72,6 +72,9 @@ fn new_record(
         request: None,
         request_digest: None,
         signature_digest: None,
+        public_key_digest: None,
+        artifacts: ArtifactManifest::for_kind(kind),
+        publication: None,
         command_exit: None,
         verification: None,
         operator_action: OperatorAction::Unknown,
@@ -112,18 +115,14 @@ pub fn run_enrollment(
     prompt: PromptMode,
     native: Option<NativeImport<'_>>,
 ) -> Result<()> {
-    if session.record.kind != OperationKind::Enroll || session.record.stage != Stage::NotStarted {
+    if session.record().kind != OperationKind::Enroll || session.record().stage != Stage::NotStarted {
         return Err(Error::new(
             ErrorCode::Interrupted,
             "enrollment has already been attempted; resume only inspects artifacts",
         ));
     }
     ensure_tool(session, tool)?;
-    session.record.stage = Stage::AwaitingHuman;
-    session.record.pending_action =
-        "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
-    session.save()?;
-    if session.record.mode == SignerMode::MacosNative {
+    if session.record().mode == SignerMode::MacosNative {
         let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
         validate_atom(native.identity_reference)?;
         let handle = std::fs::canonicalize(native.handle)?;
@@ -137,65 +136,79 @@ pub fn run_enrollment(
         let enrollment = Enrollment {
             version: 1,
             fingerprint: native.expected_fingerprint.to_owned(),
-            principal: session.record.principal.clone(),
+            principal: session.record().principal.clone(),
             handle,
             public_key,
             native_identity: Some(native.identity_reference.to_owned()),
-            mode: session.record.mode,
-            declared_class: session.record.mode.declared_class(),
+            mode: session.record().mode,
+            declared_class: session.record().mode.declared_class(),
             allowed_signers_digest: String::new(),
         };
         enrollment.validate(tool)?;
-        session.record.enrollment = Some(enrollment);
-        session.record.command_exit = Some(0);
+        session.record_mut().enrollment = Some(enrollment);
+        session.save()?;
+    }
+    session.transition(Transition::Begin)?;
+    session.record_mut().pending_action = "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
+    session.save()?;
+    if session.record().mode == SignerMode::MacosNative {
+        session.record_mut().command_exit = Some(0);
     } else {
-        let result = tool.generate(session.record.mode, &session.key_path(), prompt);
+        let result = tool.generate(session.record().mode, &session.key_path(), prompt);
         seal_owned(session)?;
         match result {
             Ok(exit) => {
-                session.record.command_exit = exit;
+                session.record_mut().command_exit = exit;
             }
             Err(error) => {
-                session.record.stage = Stage::UnknownInteraction;
+                session.transition(Transition::Interrupted)?;
                 session.save()?;
                 return Err(error);
             }
         }
     }
-    session.record.stage = if session.record.command_exit == Some(0) {
-        Stage::ObservedSuccess
+    session.transition(if session.record().command_exit == Some(0) {
+        Transition::ChildSuccess
     } else {
-        Stage::ObservedFailure
-    };
+        Transition::ChildFailure
+    })?;
     session.save()?;
     reconcile_enrollment(session, tool)
 }
+#[implements("FR-004-AC-2", "FR-004-AC-5")]
 fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     seal_owned(session)?;
-    if session.record.enrollment.is_none()
+    session.check_artifacts()?;
+    if matches!(session.record().stage, Stage::Publishing | Stage::Published) {
+        return reconcile_publication(session, tool, false);
+    }
+    if session.record().enrollment.is_none()
         && session.key_path().is_file()
         && session.public_path().is_file()
     {
         let fingerprint = tool.fingerprint(&session.public_path())?;
-        session.record.enrollment = Some(Enrollment {
+        let enrollment = Enrollment {
             version: 1,
             fingerprint,
-            principal: session.record.principal.clone(),
+            principal: session.record().principal.clone(),
             handle: std::fs::canonicalize(session.key_path())?,
             public_key: std::fs::canonicalize(session.public_path())?,
             native_identity: None,
-            mode: session.record.mode,
-            declared_class: session.record.mode.declared_class(),
+            mode: session.record().mode,
+            declared_class: session.record().mode.declared_class(),
             allowed_signers_digest: String::new(),
-        });
+        };
+        session.record_mut().enrollment = Some(enrollment);
     }
-    if let Some(enrollment) = &session.record.enrollment {
+    if let Some(enrollment) = &session.record().enrollment {
         enrollment.validate(tool)?;
-        session.record.stage = Stage::ObservedSuccess;
-        session.record.pending_action = "Public identity found. Publish into an explicitly selected fresh local policy; key possession is checked at first signature.".into();
+        let public_digest = digest(&session::read_bounded(&enrollment.public_key)?);
+        session.record_mut().public_key_digest = Some(public_digest);
+        session.transition(Transition::IdentityObserved)?;
+        session.record_mut().pending_action = "Public identity found. Publish into an explicitly selected fresh local policy; key possession is checked at first signature.".into();
     } else {
-        session.record.stage = Stage::UnknownInteraction;
-        session.record.pending_action = "Inspect the interrupted enrollment. Do not retry creation; start a new explicit operation only after resolving possible hardware identity creation.".into();
+        session.transition(Transition::IdentityAbsent)?;
+        session.record_mut().pending_action = "Inspect the interrupted enrollment. Do not retry creation; start a new explicit operation only after resolving possible hardware identity creation.".into();
     }
     session.save()
 }
@@ -206,21 +219,46 @@ pub fn publish_enrollment(
     tool: &OpenSsh,
     policy: &LocalPolicy,
 ) -> Result<Enrollment> {
-    if session.record.kind != OperationKind::Enroll {
+    if session.record().kind != OperationKind::Enroll {
         return Err(Error::new(ErrorCode::Invalid, "session is not enrollment"));
     }
     reconcile_enrollment(session, tool)?;
-    let enrollment = session.record.enrollment.clone().ok_or_else(|| {
+    let enrollment = session.record().enrollment.clone().ok_or_else(|| {
         Error::new(
             ErrorCode::Interrupted,
             "no exact public identity is available",
         )
     })?;
-    let enrolled = policy.enroll(tool, enrollment)?;
-    session.record.enrollment = Some(enrolled.clone());
-    session.record.pending_action = "Enrollment published. Create a request using this exact fingerprint; class remains operator-declared.".into();
-    session.save()?;
-    Ok(enrolled)
+    if session.record().stage == Stage::Published { return Err(Error::new(ErrorCode::Interrupted, "enrollment already published")); }
+    if let Some(intent) = &session.record().publication {
+        if std::fs::canonicalize(policy.directory())? != intent.directory { return Err(Error::new(ErrorCode::Identity, "publication target cannot change")); }
+    } else {
+        let intent = policy.prepare(tool, &enrollment)?;
+        session.transition(Transition::BeginPublish)?;
+        session.record_mut().publication = Some(intent);
+        session.save()?;
+    }
+    reconcile_publication(session, tool, true)?;
+    session.record().enrollment.clone().ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))
+}
+
+#[implements("FR-004-AC-10", "FR-005-AC-5")]
+fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: bool) -> Result<()> {
+    session.check_artifacts()?;
+    let enrollment = session.record().enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))?;
+    let intent = session.record().publication.as_ref().ok_or_else(|| Error::new(ErrorCode::Invalid, "publication intent missing"))?;
+    let result = LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
+    if let Some(enrollment) = result {
+        session.record_mut().enrollment = Some(enrollment);
+        let event = if session.record().stage == Stage::Published { Transition::RevalidatePublished } else { Transition::PublishComplete };
+        session.transition(event)?;
+        session.record_mut().pending_action = "Enrollment published. Create a request using this exact fingerprint; class remains operator-declared.".into();
+    } else {
+        if session.record().stage == Stage::Published { return Err(Error::new(ErrorCode::Artifact, "published policy artifact disappeared")); }
+        session.transition(Transition::PublishIncomplete)?;
+        session.record_mut().pending_action = "Policy publication was interrupted. Explicitly continue enrollment publication using this same selected policy destination; resume never writes missing policy files.".into();
+    }
+    session.save()
 }
 /// Make a typed file request and immutable session before signing.
 #[implements("FR-001-AC-5", "FR-004-AC-1", "FR-006-AC-5")]
@@ -249,15 +287,29 @@ pub fn begin_request(
         &snapshot.enrollment.principal,
     );
     let bytes = request.signing_bytes()?;
+    session::private_dir(root)?;
+    let _request_lock = session::lock_file(&root.join("requests.lock"))?;
+    let request_digest = digest(&bytes);
+    let claim = root.join(format!(
+        "request-{}",
+        request_digest.trim_start_matches("sha256:")
+    ));
+    if claim.exists() {
+        return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
+    }
     record.request_digest = Some(digest(&bytes));
     record.request = Some(request);
     record.enrollment = Some(snapshot.enrollment);
+    record.public_key_digest = Some(digest(&session::read_bounded(&record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?.public_key)?));
     let session = Session::create(root, record)?;
     session::write_new(&session.payload_path(), &bytes)?;
+    session::write_new(&claim, session.record().session_id.to_string().as_bytes())?;
     Ok(session)
 }
 fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
-    if session.record.provenance.keygen != tool.path() {
+    let selected = &session.record().provenance;
+    let actual = provenance(tool, session.record().mode);
+    if selected.keygen != actual.keygen || selected.version != actual.version || selected.provider != actual.provider {
         return Err(Error::new(
             ErrorCode::Identity,
             "selected tool differs from session provenance",
@@ -274,7 +326,7 @@ pub fn sign(
     prompt: PromptMode,
     action: OperatorAction,
 ) -> Result<()> {
-    if session.record.kind != OperationKind::Sign || session.record.stage != Stage::NotStarted {
+    if session.record().kind != OperationKind::Sign || session.record().stage != Stage::NotStarted {
         return Err(Error::new(
             ErrorCode::Interrupted,
             "sign was already attempted; resume verifies existing artifacts without replay",
@@ -283,13 +335,13 @@ pub fn sign(
     ensure_tool(session, tool)?;
     session.check_artifacts()?;
     let enrollment = session
-        .record
+        .record()
         .enrollment
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
     enrollment.validate(tool)?;
     let request = session
-        .record
+        .record()
         .request
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
@@ -305,23 +357,23 @@ pub fn sign(
     let mode = enrollment.mode;
     let key = enrollment.handle.clone();
     let namespace = request.statement.purpose.namespace();
-    session.record.stage = Stage::AwaitingHuman;
-    session.record.operator_action = action;
-    session.record.pending_action = "OpenSSH: enter the local file passphrase, then FIDO PIN/biometric if requested, then touch. Never paste secrets into Signet.".into();
+    session.transition(Transition::Begin)?;
+    session.record_mut().operator_action = action;
+    session.record_mut().pending_action = "OpenSSH: enter the local file passphrase, then FIDO PIN/biometric if requested, then touch. Never paste secrets into Signet.".into();
     session.save()?;
     let result = tool.sign(mode, &key, &session.payload_path(), namespace, prompt);
     seal_owned(session)?;
     match result {
         Ok(exit) => {
-            session.record.command_exit = exit;
-            session.record.stage = if exit == Some(0) {
-                Stage::ObservedSuccess
+            session.record_mut().command_exit = exit;
+            session.transition(if exit == Some(0) {
+                Transition::ChildSuccess
             } else {
-                Stage::ObservedFailure
-            };
+                Transition::ChildFailure
+            })?;
         }
         Err(error) => {
-            session.record.stage = Stage::UnknownInteraction;
+            session.transition(Transition::Interrupted)?;
             session.save()?;
             return Err(error);
         }
@@ -356,6 +408,7 @@ pub struct PublicVerification {
     /// Policy and replay consumption actually accepted this request.
     pub accepted: bool,
 }
+#[implements("FR-003-AC-4", "FR-001-AC-5")]
 fn inspect(
     response: &Response,
     tool: &OpenSsh,
@@ -412,28 +465,26 @@ pub fn verify(
 #[implements("FR-004-AC-2", "FR-004-AC-3", "FR-004-AC-5", "FR-002-AC-3")]
 pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
     ensure_tool(session, tool)?;
-    if session.record.kind == OperationKind::Enroll {
+    if session.record().kind == OperationKind::Enroll {
         return reconcile_enrollment(session, tool);
     }
     seal_owned(session)?;
     session.check_artifacts()?;
     if !session.signature_path().exists() {
-        if session.record.stage != Stage::NotStarted {
-            session.record.stage = Stage::UnknownInteraction;
-        }
-        session.record.pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
+        session.transition(Transition::SignatureAbsent)?;
+        session.record_mut().pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
         return session.save();
     }
     let response = response(session)?;
     let (report, observation) = inspect(&response, tool, policy)?;
-    session.record.signature_digest = Some(digest(response.signature.as_bytes()));
-    session.record.verification = Some(observation);
-    session.record.stage = if report.signature_valid && report.principal_trusted {
-        Stage::Verified
+    session.record_mut().signature_digest = Some(digest(response.signature.as_bytes()));
+    session.record_mut().verification = Some(observation);
+    session.transition(if report.signature_valid && report.principal_trusted {
+        Transition::SignatureVerified
     } else {
-        Stage::ObservedFailure
-    };
-    session.record.pending_action = if session.record.stage == Stage::Verified { "Signature verified. Human prompt action remains separately reported; export evidence or return the response." } else { "Verification failed; inspect identity and artifacts. No automatic retry is permitted." }.into();
+        Transition::SignatureRejected
+    })?;
+    session.record_mut().pending_action = if session.record().stage == Stage::Verified { "Signature verified. Human prompt action remains separately reported; export evidence or return the response." } else { "Verification failed; inspect identity and artifacts. No automatic retry is permitted." }.into();
     session.save()
 }
 /// Read an exact session-owned response without parsing the SSHSIG.
@@ -441,7 +492,7 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
 pub fn response(session: &Session) -> Result<Response> {
     session.check_artifacts()?;
     let request = session
-        .record
+        .record()
         .request
         .clone()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "session has no signing request"))?;
@@ -506,7 +557,7 @@ pub fn export(
     policy: &dyn IdentityPolicy,
 ) -> Result<EvidenceExport> {
     resume(session, tool, policy)?;
-    if session.record.stage != Stage::Verified {
+    if session.record().stage != Stage::Verified {
         return Err(Error::new(
             ErrorCode::Interrupted,
             "only verified signatures can export public evidence",
@@ -516,19 +567,19 @@ pub fn export(
     let (verification, _) = inspect(&response, tool, policy)?;
     Ok(EvidenceExport {
         version: 1,
-        session_id: session.record.session_id,
-        operation_id: session.record.operation_id,
+        session_id: session.record().session_id,
+        operation_id: session.record().operation_id,
         request_digest: digest(&response.request.signing_bytes()?),
         signature_digest: digest(response.signature.as_bytes()),
         response,
         verification,
-        operator_action: session.record.operator_action,
+        operator_action: session.record().operator_action,
     })
 }
 /// Full safe renderer used before handing a local terminal to OpenSSH.
 pub fn signing_text(session: &Session) -> Result<String> {
     let request = session
-        .record
+        .record()
         .request
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "no request to display"))?;

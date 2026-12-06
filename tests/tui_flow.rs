@@ -164,7 +164,12 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
         drop(writer);
         drop(pair.master);
         reader.join().unwrap();
-        assert!(status.success(), "terminal probe failed in {mode}");
+        assert!(
+            status.success(),
+            "terminal probe failed in {mode}: {}",
+            String::from_utf8_lossy(&output)
+                .replace("SYNTHETIC_TEST_PASSPHRASE_ONLY", "<synthetic-redacted>")
+        );
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("SIGNET_TERMINAL_RESTORED"),

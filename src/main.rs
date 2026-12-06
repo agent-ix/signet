@@ -61,8 +61,11 @@ enum Commands {
     Enroll {
         #[arg(long, value_enum, default_value = "software")]
         mode: SignerMode,
-        #[arg(long)]
-        principal: String,
+        #[arg(long, required_unless_present = "session")]
+        principal: Option<String>,
+        /// Reconcile/publish an existing enrollment without recreating a key.
+        #[arg(long, conflicts_with = "principal")]
+        session: Option<Uuid>,
         /// Fresh policy directory; defaults to the selected home/policy.
         #[arg(long)]
         policy: Option<PathBuf>,
@@ -289,6 +292,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
         Commands::Enroll {
             mode,
             principal,
+            session: enrollment_session,
             policy: selected,
             batch_fixture,
             handle,
@@ -296,9 +300,15 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             identity,
             fingerprint,
         } => {
-            let prompt = prompt(cli, *batch_fixture)?;
             let policy = policy(&settings.home, selected);
-            let mut session = workflow::begin_enrollment(&root, &tool, *mode, principal)?;
+            let mut session = if let Some(id) = enrollment_session {
+                Session::open(&root, *id)?
+            } else {
+                let principal = principal.as_deref().ok_or_else(|| {
+                    Error::new(ErrorCode::Invalid, "enrollment principal missing")
+                })?;
+                workflow::begin_enrollment(&root, &tool, *mode, principal)?
+            };
             let native = match (handle, public_key, identity, fingerprint) {
                 (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
                     Some(workflow::NativeImport {
@@ -316,11 +326,20 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                     ))
                 }
             };
-            workflow::run_enrollment(&mut session, &tool, prompt, native)?;
+            if enrollment_session.is_some() {
+                workflow::resume(&mut session, &tool, &policy)?;
+            } else {
+                workflow::run_enrollment(
+                    &mut session,
+                    &tool,
+                    prompt(cli, *batch_fixture)?,
+                    native,
+                )?;
+            }
             let enrolled: Enrollment = workflow::publish_enrollment(&mut session, &tool, &policy)?;
             Ok((
                 Output::Enrollment(EnrollmentResult {
-                    session_id: session.record.session_id,
+                    session_id: session.record().session_id,
                     fingerprint: enrolled.fingerprint,
                     principal: enrolled.principal,
                     declared_class: enrolled.declared_class,
@@ -343,14 +362,14 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 *profile,
             )?;
             let request = session
-                .record
+                .record()
                 .request
                 .clone()
                 .ok_or_else(|| Error::new(ErrorCode::Invalid, "request checkpoint missing"))?;
             write_output(output, &request)?;
             Ok((
                 Output::Request(RequestResult {
-                    session_id: session.record.session_id,
+                    session_id: session.record().session_id,
                     request,
                 }),
                 Outcome::Ok,
@@ -388,7 +407,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
             let response = workflow::response(&session)?;
             write_output(output, &response)?;
-            let outcome = if session.record.stage == session::Stage::Verified {
+            let outcome = if session.record().stage == session::Stage::Verified {
                 Outcome::Ok
             } else {
                 Outcome::Partial
@@ -425,7 +444,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             if let Some(id) = id {
                 let session = Session::open(&root, *id)?;
                 Ok((
-                    Output::Session(SessionSummary::from(&session.record)),
+                    Output::Session(SessionSummary::from(session.record())),
                     Outcome::Ok,
                 ))
             } else {
@@ -439,7 +458,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                             .and_then(|v| Uuid::parse_str(v).ok())
                         {
                             let session = Session::open(&root, id)?;
-                            records.push(SessionSummary::from(&session.record));
+                            records.push(SessionSummary::from(session.record()));
                         }
                     }
                 }
@@ -454,7 +473,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             let mut session = Session::open(&root, *id)?;
             workflow::resume(&mut session, &tool, &policy(&settings.home, selected))?;
             let outcome = if matches!(
-                session.record.stage,
+                session.record().stage,
                 session::Stage::UnknownInteraction | session::Stage::ObservedFailure
             ) {
                 Outcome::Partial
@@ -462,7 +481,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 Outcome::Ok
             };
             Ok((
-                Output::Session(SessionSummary::from(&session.record)),
+                Output::Session(SessionSummary::from(session.record())),
                 outcome,
             ))
         }
@@ -495,7 +514,14 @@ fn main() -> std::process::ExitCode {
                 Outcome::Ok
             } else {
                 Record::error("invalid", "invalid command arguments; run signet --help").emit(
-                    Diagnostics::resolved(DiagnosticsFormat::Human, ColorChoice::Never),
+                    Diagnostics::resolved(
+                        if std::env::args_os().any(|arg| arg == "--json") {
+                            DiagnosticsFormat::Json
+                        } else {
+                            DiagnosticsFormat::Human
+                        },
+                        ColorChoice::Never,
+                    ),
                 );
                 Outcome::Invalid
             };
@@ -512,6 +538,12 @@ fn main() -> std::process::ExitCode {
     );
     let result = settings(&cli).and_then(|settings| {
         if cli.command.is_none() {
+            if cli.json {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    "JSON mode requires a command",
+                ));
+            }
             if !cli.json
                 && !cli.plain
                 && std::io::stdin().is_terminal()
