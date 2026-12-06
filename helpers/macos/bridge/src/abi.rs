@@ -62,7 +62,7 @@ impl SignetHelperResult {
         let bytes = if bytes.len() <= result.code.len() {
             bytes
         } else {
-            b"storage"
+            ErrorCode::Storage.as_str().as_bytes()
         };
         result.code[..bytes.len()].copy_from_slice(bytes);
         result.code_len = u32::try_from(bytes.len()).unwrap_or(0);
