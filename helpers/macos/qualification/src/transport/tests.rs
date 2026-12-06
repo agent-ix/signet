@@ -764,8 +764,10 @@ fn teardown_output_uses_one_deadline_clamped_to_remaining_overall_budget() {
         let pending = tokio::spawn(finish_output(drain(reader), end));
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pending.await.unwrap().unwrap_err().code, ErrorCode::Timeout);
-        assert_eq!(tokio::time::Instant::now(), overall);
+        // Tokio's timer wheel resolves deadlines to a millisecond.
+        assert!(tokio::time::Instant::now() <= overall + Duration::from_millis(1));
         let expired = teardown_deadline(overall, Duration::from_secs(5));
+        let before = tokio::time::Instant::now();
         assert_eq!(
             finish_output(std::future::pending(), expired)
                 .await
@@ -773,6 +775,6 @@ fn teardown_output_uses_one_deadline_clamped_to_remaining_overall_budget() {
                 .code,
             ErrorCode::Timeout
         );
-        assert_eq!(tokio::time::Instant::now(), overall);
+        assert_eq!(tokio::time::Instant::now(), before);
     });
 }

@@ -50,6 +50,9 @@ async fn finish_output<F>(output: F, end: tokio::time::Instant) -> Result<()>
 where
     F: std::future::Future<Output = Result<()>>,
 {
+    if tokio::time::Instant::now() >= end {
+        return Err(failure(ErrorCode::Timeout));
+    }
     tokio::time::timeout_at(end, output)
         .await
         .map_err(|_| failure(ErrorCode::Timeout))?
@@ -346,6 +349,7 @@ pub fn qualify(
             }
         });
         let grant = receive.blocking_recv();
+        let mut admission_failure = None;
         let admission = match grant {
             Some(grant) => {
                 if cancel.is_cancelled() {
@@ -364,7 +368,10 @@ pub fn qualify(
                         &check,
                     )
                     .inspect(|_| {
-                        if grant.send(()).is_err() {
+                        if let Err(error) = check() {
+                            admission_failure = Some(error);
+                            shutdown.cancel();
+                        } else if grant.send(()).is_err() {
                             shutdown.cancel();
                         }
                     })
@@ -383,6 +390,10 @@ pub fn qualify(
             exit: None,
             result: Err(failure(ErrorCode::Interrupted)),
         });
+        let result = match admission_failure {
+            Some(error) => Err(error),
+            None => result,
+        };
         match admission {
             Ok(ticket) => {
                 let evidence = match &result {

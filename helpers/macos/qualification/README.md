@@ -32,6 +32,10 @@ exact approved frame -> common preflight -> durable Begin -> one grant
 
 Unknown completion retains an observed child exit independently from uncertainty and operator report. It returns the failure without automatically accepting a late signature.
 
+Common admission checks cancellation after repeated preflight, immediately before Begin. Common completion checks again after blocking verification, before saving success. A cancellation winning either check prevents that commit.
+
+Cancellation after Begin records an uncertain attempt, including when it arrives during durable admission. Cancellation after the completion commit check is ordered after completion. Filesystem persistence cannot be preempted.
+
 The coordinator closes the endpoint, cancels pending work and joins the child and tasks before return. Internal shutdown does not fabricate an operator cancellation report.
 
 ## Bounds
@@ -43,6 +47,8 @@ Each complete body must equal one of two library-encoded approved messages befor
 The admission and decoder byte-buffer allowance is 128 KiB. This is separate from runtime allocations, common document storage and the serialized frame limit.
 
 The overall deadline is 180 seconds. Phase limits are 15 seconds for preparation/admission, 120 seconds for signing reply, 15 seconds for verification and 5 seconds for teardown. Kernel filesystem stalls remain nonpreemptible.
+
+Teardown captures its deadline before kill/reap/join and clamps it to overall expiry. Output cleanup uses the remaining budget. Mandatory OS reaping and task joins still finish if nonpreemptible cleanup crosses that deadline.
 
 Stdout and stderr are drained concurrently and discarded; each stream has a 64 KiB limit. Common document and signature bounds remain unchanged.
 

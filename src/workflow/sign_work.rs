@@ -129,7 +129,8 @@ pub fn begin_sign_work<'s>(
 
 /// Admit work with an embedding consumer's nonblocking cancellation/deadline check.
 /// The final check after preflight is the admission linearization point. A
-/// cancellation observed after durable Begin becomes unknown and grants no work.
+/// caller must recheck before using authority and complete unknown on refusal,
+/// retaining any independently observed child exit during cleanup.
 #[implements(
     "FR-011-AC-1",
     "FR-011-AC-2",
@@ -159,18 +160,10 @@ pub fn begin_sign_work_guarded<'s>(
         "One signing attempt admitted; uncertainty requires explicit reconciliation, never replay."
             .into();
     session.save()?;
-    let ticket = WorkTicket {
+    Ok(WorkTicket {
         session,
         selection: actual,
-    };
-    if let Err(error) = check() {
-        let evidence = guarded_failure(None, error);
-        return ticket.complete(tool, policy, evidence).and(Err(Error::new(
-            ErrorCode::Interrupted,
-            "admission guard refused work",
-        )));
-    }
-    Ok(ticket)
+    })
 }
 
 #[implements("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5")]
