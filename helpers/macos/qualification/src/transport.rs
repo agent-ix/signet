@@ -336,11 +336,10 @@ pub fn qualify(
                         &selection,
                         OperatorAction::Unknown,
                     )
-                    .map(|ticket| {
+                    .inspect(|_| {
                         if grant.send(()).is_err() {
                             shutdown.cancel();
                         }
-                        ticket
                     })
                 }
             }
