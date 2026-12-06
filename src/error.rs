@@ -94,7 +94,7 @@ impl ErrorCode {
     }
     /// Shared CLI exit classification.
     #[cfg(feature = "cli")]
-    #[implements("FR-006-AC-2", "FR-009-AC-3")]
+    #[implements("FR-006-AC-2", "FR-010-AC-3")]
     pub const fn outcome(self) -> ix_cli_kit::exit::Outcome {
         use ix_cli_kit::exit::Outcome;
         match self {
