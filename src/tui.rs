@@ -222,6 +222,7 @@ impl TerminalOwner {
             }
         }
     }
+    #[implements("FR-007-AC-5", "FR-007-AC-7")]
     fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> FlowResult<Uuid> {
         let mut ids = Vec::new();
         if root.exists() {

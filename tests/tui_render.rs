@@ -171,6 +171,14 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
         }
     );
     assert!(text(&render(&app, 48, 12)).contains("operatoX"));
+    let wide = render(&app, 100, 32);
+    let input_row = (0..32)
+        .find(|y| (0..100).any(|x| wide[(x, *y)].symbol() == "▏"))
+        .unwrap();
+    assert!(
+        input_row < 12,
+        "form input is separated from its prompt by blank space"
+    );
     assert_eq!(app.interact(KeyCode::Esc), Interaction::Back);
     app.screen = Screen::form("Long public path", &"directory/".repeat(80));
     app.interact(KeyCode::Char('Z'));

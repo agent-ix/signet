@@ -50,6 +50,7 @@ pub enum ScreenKind {
     Evidence,
 }
 impl ScreenKind {
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn label(self) -> &'static str {
         match self {
             Self::Welcome => "NEXT ACTION",
@@ -163,8 +164,11 @@ impl Screen {
     pub fn form(label: &str, value: &str) -> Self {
         Self {
             kind: ScreenKind::Form,
-            title: label.into(),
-            sections: vec![Section::Text("Enter a public value, then continue.".into())],
+            title: "Public field".into(),
+            sections: vec![
+                Section::Heading(label.into()),
+                Section::Text("Enter a public value, then continue.".into()),
+            ],
             controls: Controls::Input {
                 value: value.into(),
             },
@@ -265,12 +269,15 @@ struct Palette {
     color: bool,
 }
 impl Palette {
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn base(&self) -> Style {
         self.pair(Color::Rgb(221, 231, 246), Color::Rgb(10, 16, 28))
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn panel(&self) -> Style {
         self.pair(Color::Rgb(221, 231, 246), Color::Rgb(17, 27, 43))
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn pair(&self, fg: Color, bg: Color) -> Style {
         if self.color {
             Style::default().fg(fg).bg(bg)
@@ -278,6 +285,7 @@ impl Palette {
             Style::default()
         }
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn ink(&self, fg: Color) -> Style {
         if self.color {
             Style::default().fg(fg)
@@ -285,12 +293,15 @@ impl Palette {
             Style::default()
         }
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn heading(&self) -> Style {
         self.ink(Color::Indexed(117)).add_modifier(Modifier::BOLD)
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn label(&self) -> Style {
         self.ink(Color::Indexed(67))
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn selected(&self) -> Style {
         if self.color {
             self.pair(Color::Rgb(10, 16, 28), Color::Indexed(75))
@@ -299,6 +310,7 @@ impl Palette {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
         }
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn keycap(&self) -> Style {
         if self.color {
             self.pair(Color::Rgb(10, 16, 28), Color::Indexed(117))
@@ -307,6 +319,7 @@ impl Palette {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
         }
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn tone(&self, tone: Tone) -> (&'static str, Style) {
         let (glyph, color) = match tone {
             Tone::Neutral => ("·", Color::Indexed(67)),
@@ -316,6 +329,7 @@ impl Palette {
         };
         (glyph, self.ink(color).add_modifier(Modifier::BOLD))
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn block(&self, title: String) -> Block<'static> {
         Block::default()
             .title(Line::styled(title, self.heading()))
@@ -471,14 +485,25 @@ fn draw_controls(
     }
 }
 /// Render all workflow screens through one backend-independent palette and layout.
-#[implements("FR-007-AC-1", "FR-007-AC-2", "FR-007-AC-5", "FR-007-AC-6")]
+#[implements(
+    "FR-007-AC-1",
+    "FR-007-AC-2",
+    "FR-007-AC-5",
+    "FR-007-AC-6",
+    "FR-007-AC-7"
+)]
 pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     let palette = Palette { color: app.color };
     let area = frame.area();
     frame.render_widget(Block::default().style(palette.base()), area);
     if area.width < 20 || area.height < 7 {
+        let hint = match app.screen.controls {
+            Controls::Menu => "Esc exits",
+            Controls::Input { .. } | Controls::Choices { .. } => "Esc goes back",
+            Controls::Wait => "Working",
+        };
         frame.render_widget(
-            Paragraph::new("SIGNET\nEnlarge terminal\nEsc cancels").style(palette.heading()),
+            Paragraph::new(format!("SIGNET\nEnlarge terminal\n{hint}")).style(palette.heading()),
             area,
         );
         return;
@@ -554,15 +579,29 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         Controls::Menu | Controls::Wait => 0,
     }
     .min(detail.height);
-    let panels =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(controls_height)]).split(detail);
+    let paragraph =
+        Paragraph::new(section_lines(&app.screen.sections, &palette)).wrap(Wrap { trim: false });
+    let panels = if matches!(app.screen.controls, Controls::Input { .. }) {
+        let natural_height = paragraph
+            .line_count(detail.width.saturating_sub(2))
+            .saturating_add(2);
+        let body_height = u16::try_from(natural_height)
+            .unwrap_or(u16::MAX)
+            .min(detail.height.saturating_sub(controls_height));
+        Layout::vertical([
+            Constraint::Length(body_height),
+            Constraint::Length(controls_height),
+            Constraint::Min(0),
+        ])
+        .split(detail)
+    } else {
+        Layout::vertical([Constraint::Min(0), Constraint::Length(controls_height)]).split(detail)
+    };
     let mut block = palette.block(format!(" {} ", safe_text(&app.screen.title)));
     if app.screen.kind == ScreenKind::Error {
         block = block.border_style(palette.tone(Tone::Negative).1);
     }
     let inner = block.inner(panels[0]);
-    let paragraph =
-        Paragraph::new(section_lines(&app.screen.sections, &palette)).wrap(Wrap { trim: false });
     let count = paragraph.line_count(inner.width);
     let max_scroll = count.saturating_sub(usize::from(inner.height));
     let scroll = usize::from(app.scroll).min(max_scroll);

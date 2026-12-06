@@ -43,7 +43,6 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         }
     });
     let mut output = Vec::new();
-    let mut start = 0;
     // These are actual wizard routes. The sole session is created before its
     // OpenSSH confirmation, and Esc leaves it not_started without spawning a child.
     for (marker, keys) in [
@@ -61,7 +60,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("WELCOME ABOARD", "\x1b"),
     ] {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !String::from_utf8_lossy(&output[start..]).contains(marker) {
+        while !terminal_screen(&output).contains(marker) {
             if Instant::now() >= deadline {
                 child.kill().unwrap();
                 panic!(
@@ -73,7 +72,6 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                 output.extend(chunk);
             }
         }
-        start = output.len();
         writer.write_all(keys.as_bytes()).unwrap();
         writer.flush().unwrap();
     }
@@ -116,6 +114,50 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ix_signet::session::Stage::NotStarted
     );
     assert!(!home.path().join("policy").exists());
+}
+
+// Crossterm renders cell differences with absolute cursor moves and SGR. Read
+// those cells rather than searching raw chunks, which can omit unchanged letters.
+fn terminal_screen(output: &[u8]) -> String {
+    let mut cells = vec![vec![' '; 100]; 32];
+    let (mut row, mut column) = (0usize, 0usize);
+    let text = String::from_utf8_lossy(output);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next() == Some('[') {
+                let mut parameters = String::new();
+                for code in chars.by_ref() {
+                    if ('@'..='~').contains(&code) {
+                        if code == 'H' {
+                            let mut positions = parameters.split(';');
+                            row = positions
+                                .next()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .saturating_sub(1);
+                            column = positions
+                                .next()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .saturating_sub(1);
+                        }
+                        break;
+                    }
+                    parameters.push(code);
+                }
+            }
+        } else if c >= ' ' && !c.is_control() {
+            if let Some(cell) = cells.get_mut(row).and_then(|line| line.get_mut(column)) {
+                *cell = c;
+            }
+            column = column.saturating_add(1);
+        }
+    }
+    cells
+        .into_iter()
+        .flat_map(|row| row.into_iter().chain(['\n']))
+        .collect()
 }
 
 #[test]
