@@ -27,7 +27,7 @@ The same executable refuses malformed requests, changed bindings, mismatched fin
 
 ## Preparation
 
-The client sends bounded Request bytes and an independently selected expected fingerprint through the generated ABI. Rust uses the common strict types and recomputes the display binding.
+The client sends bounded Request bytes and an independently selected expected fingerprint through the generated application binary interface (ABI). Rust uses the common strict types and recomputes the display binding.
 
 Prepared operations expose five byte views: rendered text, canonical Request, canonical Statement, display digest and standalone namespace. The Request bytes are the future signing payload. The Statement bytes explain the renderer's short request code.
 
@@ -51,7 +51,7 @@ The translation classifies a failure reason. A future native signer must use the
 
 ## Signing qualification
 
-Signing remains unavailable until key isolation, prompt text, cancellation and fallback behavior have been measured. A successful rendering check establishes byte parity, not a trusted display.
+Signing remains unavailable until key isolation, prompt text, cancellation and fallback behavior have been measured. A successful rendering check establishes byte parity. Trusted-display capability requires platform qualification.
 
 Enrollment declares trust in code authorized for the key's access group. An unchanged signature does not attest the executing build or enforce refusal of a particular authorized build.
 
@@ -61,7 +61,7 @@ The separate bridge manifest builds a panic-abort static artifact. The portable 
 
 cbindgen generates the C declarations and Swift module map into the Cargo output directory. Its exact build-only version has optional CLI features disabled.
 
-The helper-local license policy permits MPL-2.0 only for that generator version. The generator's published source declares that license; its code is not linked into the helper static library. The portable dependency policy is unchanged.
+The helper-local policy permits the Mozilla Public License, version 2.0, only for that generator version. The generator's published source declares that license; its code is not linked into the helper static library. The portable dependency policy is unchanged.
 
 ```sh
 make dependency-check
@@ -70,4 +70,4 @@ make figures-check
 
 ## License
 
-AGPL-3.0-or-later; see the repository license.
+GNU Affero General Public License, version 3 or later; see the repository license.
