@@ -368,7 +368,9 @@ fn section_lines(sections: &[Section], palette: &Palette) -> Vec<Line<'static>> 
                 ]));
             }
         }
-        lines.push(Line::raw(""));
+        if !matches!(section, Section::Heading(_)) {
+            lines.push(Line::raw(""));
+        }
     }
     lines
 }
@@ -484,7 +486,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     frame.render_widget(
         Paragraph::new(vec![
             header,
-            Line::styled("   Human presence · exact meaning", palette.label()),
+            if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
+                Line::styled(
+                    format!(" › {}", ACTIONS[app.selected.min(ACTIONS.len() - 1)]),
+                    palette.heading(),
+                )
+            } else {
+                Line::styled("   Human presence · exact meaning", palette.label())
+            },
         ]),
         regions[0],
     );
