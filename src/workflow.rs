@@ -18,7 +18,10 @@ use crate::statement::{digest, render, validate_atom, Profile, Request, Response
 use crate::{Error, ErrorCode, Result};
 
 mod sign_work;
-pub use sign_work::{begin_sign_work, prepare_sign, CompletionEvidence, SignSelection, WorkTicket};
+pub use sign_work::{
+    begin_sign_work, begin_sign_work_guarded, prepare_sign, CompletionEvidence, SignSelection,
+    WorkTicket,
+};
 
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
@@ -522,10 +525,33 @@ pub fn verify(
     "FR-002-AC-3"
 )]
 pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
-    ensure_tool(session, tool)?;
     if session.record().kind == OperationKind::Enroll {
+        ensure_tool(session, tool)?;
         return reconcile_enrollment(session, tool);
     }
+    let observation = inspect_sign_session(session, tool, policy)?;
+    apply_sign_observation(session, observation)
+}
+
+struct SignObservation {
+    signature_digest: String,
+    report: PublicVerification,
+    verification: Verification,
+}
+
+#[implements(
+    "FR-004-AC-2",
+    "FR-004-AC-3",
+    "FR-004-AC-8",
+    "FR-011-AC-2",
+    "FR-011-AC-5"
+)]
+fn inspect_sign_session(
+    session: &Session,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+) -> Result<Option<SignObservation>> {
+    ensure_tool(session, tool)?;
     seal_owned(session)?;
     session.check_artifacts()?;
     if session.record().enrollment.as_ref() != Some(&policy.snapshot()?.enrollment) {
@@ -535,14 +561,40 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
         ));
     }
     if !session.signature_path().exists() {
+        return Ok(None);
+    }
+    let response = response(session)?;
+    let (report, verification) = inspect(&response, tool, policy)?;
+    Ok(Some(SignObservation {
+        signature_digest: digest(response.signature.as_bytes()),
+        report,
+        verification,
+    }))
+}
+
+#[implements(
+    "FR-004-AC-2",
+    "FR-004-AC-3",
+    "FR-004-AC-9",
+    "FR-011-AC-2",
+    "FR-011-AC-5"
+)]
+fn apply_sign_observation(
+    session: &mut Session,
+    observation: Option<SignObservation>,
+) -> Result<()> {
+    let Some(SignObservation {
+        signature_digest,
+        report,
+        verification,
+    }) = observation
+    else {
         session.transition(Transition::SignatureAbsent)?;
         session.record_mut().pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
         return session.save();
-    }
-    let response = response(session)?;
-    let (report, observation) = inspect(&response, tool, policy)?;
-    session.record_mut().signature_digest = Some(digest(response.signature.as_bytes()));
-    session.record_mut().verification = Some(observation);
+    };
+    session.record_mut().signature_digest = Some(signature_digest);
+    session.record_mut().verification = Some(verification);
     session.transition(if report.signature_valid && report.principal_trusted {
         Transition::SignatureVerified
     } else {

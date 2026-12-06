@@ -34,6 +34,32 @@ fn failure(code: ErrorCode) -> Error {
     Error::new(code, "software agent qualification refused or interrupted")
 }
 
+#[implements("FR-011-AC-5")]
+fn check_phase(cancel: &CancellationToken, end: Instant) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err(failure(ErrorCode::Cancelled))
+    } else if Instant::now() >= end {
+        Err(failure(ErrorCode::Timeout))
+    } else {
+        Ok(())
+    }
+}
+
+#[implements("FR-011-AC-5")]
+async fn finish_output<F>(output: F, end: tokio::time::Instant) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    tokio::time::timeout_at(end, output)
+        .await
+        .map_err(|_| failure(ErrorCode::Timeout))?
+}
+
+#[implements("FR-011-AC-5")]
+fn teardown_deadline(overall: tokio::time::Instant, budget: Duration) -> tokio::time::Instant {
+    overall.min(tokio::time::Instant::now() + budget)
+}
+
 /// Fresh in-memory software P256 fixture; never a keychain/native key.
 pub struct SoftwareKey {
     key: Arc<PrivateKey>,
@@ -327,14 +353,15 @@ pub fn qualify(
                 } else if Instant::now() >= overall {
                     Err(failure(ErrorCode::Timeout))
                 } else {
-                    workflow::begin_sign_work(
+                    let admission_end = overall.min(Instant::now() + limits.preparation);
+                    let check = || check_phase(&cancel, admission_end);
+                    workflow::begin_sign_work_guarded(
                         session,
-                        &tool
-                            .clone()
-                            .with_deadline(overall.min(Instant::now() + limits.preparation)),
+                        &tool.clone().with_deadline(admission_end),
                         policy,
                         &selection,
                         OperatorAction::Unknown,
+                        &check,
                     )
                     .inspect(|_| {
                         if grant.send(()).is_err() {
@@ -375,12 +402,12 @@ pub fn qualify(
                             .and(Err(failure(ErrorCode::Interrupted)));
                     }
                 };
-                ticket.complete(
-                    &tool
-                        .clone()
-                        .with_deadline(overall.min(Instant::now() + limits.verification)),
+                let verification_end = overall.min(Instant::now() + limits.verification);
+                ticket.complete_guarded(
+                    &tool.clone().with_deadline(verification_end),
                     policy,
                     evidence,
+                    &|| check_phase(&cancel, verification_end),
                 )?;
                 let mut report = result?;
                 report.tickets = 1;
@@ -585,6 +612,7 @@ async fn run(
                 result = &mut server => { server_done = Some(result); break Ok(()); },
             }
         };
+        let teardown_end = teardown_deadline(tokio::time::Instant::from_std(overall), limits.teardown);
         stop.cancel();
         let reaped = async {
             if child.try_wait()?.is_none() { child.start_kill()?; }
@@ -593,7 +621,7 @@ async fn run(
             Ok::<_, Error>(())
         }.await;
         let stats = match server_done { Some(result) => result, None => server.await }.map_err(|_| failure(ErrorCode::Interrupted))?;
-        let drained = if io_done { Ok(()) } else { match tokio::time::timeout(limits.teardown, &mut io).await { Ok(result) => result.map(|_| ()), Err(_) => Err(failure(ErrorCode::Timeout)) } };
+        let drained = if io_done { Ok(()) } else { finish_output(async { (&mut io).await.map(|_| ()) }, teardown_end).await };
         outcome?;
         reaped?;
         drained?;

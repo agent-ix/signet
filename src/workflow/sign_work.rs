@@ -124,6 +124,27 @@ pub fn begin_sign_work<'s>(
     selection: &SignSelection,
     action: OperatorAction,
 ) -> Result<WorkTicket<'s>> {
+    begin_sign_work_guarded(session, tool, policy, selection, action, &|| Ok(()))
+}
+
+/// Admit work with an embedding consumer's nonblocking cancellation/deadline check.
+/// The final check after preflight is the admission linearization point. A
+/// cancellation observed after durable Begin becomes unknown and grants no work.
+#[implements(
+    "FR-011-AC-1",
+    "FR-011-AC-2",
+    "FR-011-AC-5",
+    "FR-004-AC-1",
+    "FR-004-AC-7"
+)]
+pub fn begin_sign_work_guarded<'s>(
+    session: &'s mut Session,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+    selection: &SignSelection,
+    action: OperatorAction,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<WorkTicket<'s>> {
     let actual = prepare_sign(session, tool, policy)?;
     if actual != *selection {
         return Err(Error::new(
@@ -131,16 +152,36 @@ pub fn begin_sign_work<'s>(
             "prepared selection differs from this operation",
         ));
     }
+    check()?;
     session.transition(Transition::Begin)?;
     session.record_mut().operator_action = action;
     session.record_mut().pending_action =
         "One signing attempt admitted; uncertainty requires explicit reconciliation, never replay."
             .into();
     session.save()?;
-    Ok(WorkTicket {
+    let ticket = WorkTicket {
         session,
         selection: actual,
-    })
+    };
+    if let Err(error) = check() {
+        let evidence = guarded_failure(None, error);
+        return ticket.complete(tool, policy, evidence).and(Err(Error::new(
+            ErrorCode::Interrupted,
+            "admission guard refused work",
+        )));
+    }
+    Ok(ticket)
+}
+
+#[implements("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5")]
+fn guarded_failure(exit: Option<i32>, error: Error) -> CompletionEvidence {
+    let cancelled = error.code == ErrorCode::Cancelled;
+    let evidence = CompletionEvidence::unknown(exit, error);
+    if cancelled {
+        evidence.with_operator_action(OperatorAction::CancelAttempted)
+    } else {
+        evidence
+    }
 }
 
 /// Child observation and attempt certainty, with one independently stored exit.
@@ -176,6 +217,43 @@ impl CompletionEvidence {
     }
 }
 impl WorkTicket<'_> {
+    /// Reconcile an observed completion only if cancellation/deadline still allows
+    /// commit after all blocking inspection. Unknown completion never reconciles.
+    /// The post-inspection check linearizes success; persistence is nonpreemptible.
+    #[implements(
+        "FR-011-AC-2",
+        "FR-011-AC-5",
+        "FR-004-AC-1",
+        "FR-004-AC-5",
+        "FR-004-AC-9"
+    )]
+    pub fn complete_guarded(
+        mut self,
+        tool: &OpenSsh,
+        policy: &dyn IdentityPolicy,
+        evidence: CompletionEvidence,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        if evidence.failure.is_some() {
+            return self.complete(tool, policy, evidence);
+        }
+        if let Err(error) = check() {
+            return self.complete(tool, policy, guarded_failure(evidence.command_exit, error));
+        }
+        let observed = inspect_sign_session(self.session, tool, policy);
+        if let Err(error) = check() {
+            return self.complete(tool, policy, guarded_failure(evidence.command_exit, error));
+        }
+        let observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => {
+                return self.complete(tool, policy, guarded_failure(evidence.command_exit, error))
+            }
+        };
+        self.persist_completion(evidence)?;
+        apply_sign_observation(self.session, observed)
+    }
+
     /// Consume one completion. Unknown outcomes never automatically reconcile.
     #[implements(
         "FR-011-AC-2",
@@ -186,12 +264,25 @@ impl WorkTicket<'_> {
         "FR-004-AC-9"
     )]
     pub fn complete(
-        self,
+        mut self,
         tool: &OpenSsh,
         policy: &dyn IdentityPolicy,
         evidence: CompletionEvidence,
     ) -> Result<()> {
-        let session = self.session;
+        self.persist_completion(evidence)?;
+        seal_owned(self.session)?;
+        resume(self.session, tool, policy)
+    }
+
+    #[implements(
+        "FR-011-AC-2",
+        "FR-011-AC-5",
+        "FR-004-AC-1",
+        "FR-004-AC-5",
+        "FR-004-AC-9"
+    )]
+    fn persist_completion(&mut self, evidence: CompletionEvidence) -> Result<()> {
+        let session = &mut *self.session;
         let record = session.record();
         if record.stage != Stage::AwaitingHuman
             || record.session_id != self.selection.session_id
@@ -223,8 +314,6 @@ impl WorkTicket<'_> {
             }
             return Err(original);
         }
-        saved?;
-        seal_owned(session)?;
-        resume(session, tool, policy)
+        saved
     }
 }

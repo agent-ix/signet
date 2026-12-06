@@ -624,3 +624,155 @@ fn concurrent_output_drain_refuses_excess_without_retaining_unbounded_output() {
         writer_err.await.unwrap();
     });
 }
+
+struct BarrierPolicy<'a> {
+    policy: &'a Policy,
+    pause_at: usize,
+    calls: std::sync::atomic::AtomicUsize,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+impl IdentityPolicy for BarrierPolicy<'_> {
+    fn snapshot(&self) -> Result<IdentitySnapshot> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.pause_at {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+        }
+        self.policy.snapshot()
+    }
+}
+
+#[test]
+#[trace("FR-011-AC-1", "FR-011-AC-2", "FR-011-AC-5")]
+fn cancellation_inside_repeated_preflight_never_begins_or_grants_work() {
+    let mut fixture = Fixture::new();
+    let (entered, observed) = std::sync::mpsc::sync_channel(1);
+    let (release, released) = std::sync::mpsc::sync_channel(1);
+    let policy = BarrierPolicy {
+        policy: &fixture.policy,
+        pause_at: 2,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        entered,
+        release: std::sync::Mutex::new(released),
+    };
+    let checkpoint = fixture.session.directory().join("session.json");
+    let (started, callback) = oneshot::channel();
+    let (_release_port, released_port) = oneshot::channel();
+    fixture.key.gate = Some(PortGate {
+        started,
+        release: released_port,
+    });
+    let cancel = CancellationToken::new();
+    let external = cancel.clone();
+    std::thread::scope(|scope| {
+        let operation = scope.spawn(|| {
+            qualify(
+                &mut fixture.session,
+                &fixture.tool,
+                &policy,
+                fixture.key,
+                cancel,
+                Limits::default(),
+            )
+        });
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        external.cancel();
+        release.send(()).unwrap();
+        assert_eq!(
+            operation.join().unwrap().unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+    });
+    assert!(callback.blocking_recv().is_err());
+    let persisted: session::SessionRecord =
+        serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+    assert_eq!(persisted.stage, Stage::NotStarted);
+    assert_eq!(fixture.session.record().stage, Stage::NotStarted);
+    assert!(!fixture.session.signature_path().exists());
+}
+
+#[test]
+#[trace("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5", "FR-004-AC-9")]
+fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explicit_resume() {
+    let mut fixture = Fixture::new();
+    let (entered, observed) = std::sync::mpsc::sync_channel(1);
+    let (release, released) = std::sync::mpsc::sync_channel(1);
+    let policy = BarrierPolicy {
+        policy: &fixture.policy,
+        pause_at: 4,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        entered,
+        release: std::sync::Mutex::new(released),
+    };
+    let checkpoint = fixture.session.directory().join("session.json");
+    let signature = fixture.session.signature_path();
+    let cancel = CancellationToken::new();
+    let external = cancel.clone();
+    std::thread::scope(|scope| {
+        let operation = scope.spawn(|| {
+            qualify(
+                &mut fixture.session,
+                &fixture.tool,
+                &policy,
+                fixture.key,
+                cancel,
+                Limits::default(),
+            )
+        });
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(signature.exists());
+        let persisted: session::SessionRecord =
+            serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+        assert_eq!(persisted.stage, Stage::AwaitingHuman);
+        assert!(persisted.verification.is_none());
+        external.cancel();
+        release.send(()).unwrap();
+        assert_eq!(
+            operation.join().unwrap().unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+    });
+    let persisted: session::SessionRecord =
+        serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+    assert_eq!(persisted.stage, Stage::UnknownInteraction);
+    assert_eq!(persisted.command_exit, Some(0));
+    assert_eq!(persisted.operator_action, OperatorAction::CancelAttempted);
+    assert!(persisted.verification.is_none());
+    let bytes = std::fs::read(&signature).unwrap();
+    workflow::resume(&mut fixture.session, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(fixture.session.record().stage, Stage::Verified);
+    assert_eq!(fixture.session.record().command_exit, Some(0));
+    assert_eq!(
+        fixture.session.record().operator_action,
+        OperatorAction::CancelAttempted
+    );
+    assert_eq!(std::fs::read(signature).unwrap(), bytes);
+}
+
+#[test]
+#[trace("FR-011-AC-5")]
+fn teardown_output_uses_one_deadline_clamped_to_remaining_overall_budget() {
+    runtime().block_on(async {
+        tokio::time::pause();
+        let entry = tokio::time::Instant::now();
+        let overall = entry + Duration::from_secs(2);
+        let end = teardown_deadline(overall, Duration::from_secs(5));
+        assert_eq!(end, overall);
+        // Account for time already spent joining before output drain starts.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let (_writer, reader) = tokio::io::duplex(64);
+        let pending = tokio::spawn(finish_output(drain(reader), end));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(pending.await.unwrap().unwrap_err().code, ErrorCode::Timeout);
+        assert_eq!(tokio::time::Instant::now(), overall);
+        let expired = teardown_deadline(overall, Duration::from_secs(5));
+        assert_eq!(
+            finish_output(std::future::pending(), expired)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Timeout
+        );
+        assert_eq!(tokio::time::Instant::now(), overall);
+    });
+}
