@@ -18,38 +18,75 @@ pub struct SignSelection {
 }
 impl SignSelection {
     /// Exact common canonical Request bytes.
-    pub fn signing_bytes(&self) -> &[u8] { &self.bytes }
+    pub fn signing_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
     /// Selected public OpenSSH record; this is not a private key handle.
-    pub fn public_key(&self) -> &[u8] { &self.public_key }
+    pub fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
     /// Exact independently enrolled fingerprint.
-    pub fn fingerprint(&self) -> &str { &self.enrollment.fingerprint }
+    pub fn fingerprint(&self) -> &str {
+        &self.enrollment.fingerprint
+    }
     /// Common namespace selected by the request purpose.
-    pub fn namespace(&self) -> &str { &self.namespace }
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
     /// Declared route, independent of native trust or key possession.
-    pub fn mode(&self) -> SignerMode { self.enrollment.mode }
+    pub fn mode(&self) -> SignerMode {
+        self.enrollment.mode
+    }
 }
 
 /// Run the shared preflight without beginning an attempted operation.
-#[implements("FR-011-AC-1", "FR-011-AC-2", "FR-004-AC-3", "FR-004-AC-8", "FR-004-AC-12")]
-pub fn prepare_sign(session: &Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<SignSelection> {
+#[implements(
+    "FR-011-AC-1",
+    "FR-011-AC-2",
+    "FR-004-AC-3",
+    "FR-004-AC-8",
+    "FR-004-AC-12"
+)]
+pub fn prepare_sign(
+    session: &Session,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+) -> Result<SignSelection> {
     let record = session.record();
     if record.kind != OperationKind::Sign || record.stage != Stage::NotStarted {
-        return Err(Error::new(ErrorCode::Interrupted, "sign was already attempted; explicitly reconcile without replay"));
+        return Err(Error::new(
+            ErrorCode::Interrupted,
+            "sign was already attempted; explicitly reconcile without replay",
+        ));
     }
     session.check_request_claim()?;
     ensure_tool(session, tool)?;
     session.check_artifacts()?;
     match std::fs::symlink_metadata(session.signature_path()) {
-        Ok(_) => return Err(Error::new(ErrorCode::Artifact, "existing signature requires explicit reconciliation before any signing work")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Ok(_) => {
+            return Err(Error::new(
+                ErrorCode::Artifact,
+                "existing signature requires explicit reconciliation before any signing work",
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let enrollment = record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
+    let enrollment = record
+        .enrollment
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
     enrollment.validate(tool)?;
     if policy.snapshot()?.enrollment != *enrollment {
-        return Err(Error::new(ErrorCode::Identity, "current policy differs from the selected signing identity"));
+        return Err(Error::new(
+            ErrorCode::Identity,
+            "current policy differs from the selected signing identity",
+        ));
     }
-    let request = record.request.as_ref().ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
+    let request = record
+        .request
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
     let bytes = request.signing_bytes()?;
     Ok(SignSelection {
         session_id: record.session_id,
@@ -75,16 +112,30 @@ pub struct WorkTicket<'s> {
 
 /// Repeat preflight and durably record Begin before returning any work authority.
 #[implements("FR-011-AC-1", "FR-011-AC-2", "FR-004-AC-1", "FR-004-AC-7")]
-pub fn begin_sign_work<'s>(session: &'s mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy, selection: &SignSelection, action: OperatorAction) -> Result<WorkTicket<'s>> {
+pub fn begin_sign_work<'s>(
+    session: &'s mut Session,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+    selection: &SignSelection,
+    action: OperatorAction,
+) -> Result<WorkTicket<'s>> {
     let actual = prepare_sign(session, tool, policy)?;
     if actual != *selection {
-        return Err(Error::new(ErrorCode::Identity, "prepared selection differs from this operation"));
+        return Err(Error::new(
+            ErrorCode::Identity,
+            "prepared selection differs from this operation",
+        ));
     }
     session.transition(Transition::Begin)?;
     session.record_mut().operator_action = action;
-    session.record_mut().pending_action = "One signing attempt admitted; uncertainty requires explicit reconciliation, never replay.".into();
+    session.record_mut().pending_action =
+        "One signing attempt admitted; uncertainty requires explicit reconciliation, never replay."
+            .into();
     session.save()?;
-    Ok(WorkTicket { session, selection: actual })
+    Ok(WorkTicket {
+        session,
+        selection: actual,
+    })
 }
 
 /// Child observation and attempt certainty, with one independently stored exit.
@@ -97,12 +148,20 @@ impl CompletionEvidence {
     /// Observe a completed child; verification remains a separate decision.
     #[implements("FR-011-AC-2")]
     pub fn observed(command_exit: Option<i32>) -> Self {
-        Self { command_exit, failure: None, operator_action: None }
+        Self {
+            command_exit,
+            failure: None,
+            operator_action: None,
+        }
     }
     /// Preserve an uncertain attempt and its original safe failure.
     #[implements("FR-011-AC-2", "FR-011-AC-5")]
     pub fn unknown(command_exit: Option<i32>, failure: Error) -> Self {
-        Self { command_exit, failure: Some(failure), operator_action: None }
+        Self {
+            command_exit,
+            failure: Some(failure),
+            operator_action: None,
+        }
     }
     /// Record an actual operator report independently of native/child outcomes.
     #[implements("FR-011-AC-2", "FR-004-AC-5")]
@@ -113,23 +172,48 @@ impl CompletionEvidence {
 }
 impl WorkTicket<'_> {
     /// Consume one completion. Unknown outcomes never automatically reconcile.
-    #[implements("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-1", "FR-004-AC-2", "FR-004-AC-5", "FR-004-AC-9")]
-    pub fn complete(self, tool: &OpenSsh, policy: &dyn IdentityPolicy, evidence: CompletionEvidence) -> Result<()> {
+    #[implements(
+        "FR-011-AC-2",
+        "FR-011-AC-5",
+        "FR-004-AC-1",
+        "FR-004-AC-2",
+        "FR-004-AC-5",
+        "FR-004-AC-9"
+    )]
+    pub fn complete(
+        self,
+        tool: &OpenSsh,
+        policy: &dyn IdentityPolicy,
+        evidence: CompletionEvidence,
+    ) -> Result<()> {
         let session = self.session;
         let record = session.record();
-        if record.stage != Stage::AwaitingHuman || record.session_id != self.selection.session_id
+        if record.stage != Stage::AwaitingHuman
+            || record.session_id != self.selection.session_id
             || record.operation_id != self.selection.operation_id
-            || record.request_digest.as_deref() != Some(self.selection.request_digest.as_str()) {
-            return Err(Error::new(ErrorCode::Interrupted, "work ticket is no longer current"));
+            || record.request_digest.as_deref() != Some(self.selection.request_digest.as_str())
+        {
+            return Err(Error::new(
+                ErrorCode::Interrupted,
+                "work ticket is no longer current",
+            ));
         }
         session.record_mut().command_exit = evidence.command_exit;
-        if let Some(action) = evidence.operator_action { session.record_mut().operator_action = action; }
-        let outcome = if evidence.failure.is_some() { AttemptOutcome::OutcomeUnknown } else { AttemptOutcome::Completed(evidence.command_exit) };
+        if let Some(action) = evidence.operator_action {
+            session.record_mut().operator_action = action;
+        }
+        let outcome = if evidence.failure.is_some() {
+            AttemptOutcome::OutcomeUnknown
+        } else {
+            AttemptOutcome::Completed(evidence.command_exit)
+        };
         observe_attempt(session, outcome)?;
         let saved = session.save();
         if let Some(original) = evidence.failure {
             if let Err(mut storage) = saved {
-                storage.context.insert("operation_failure".into(), original.code.as_str().into());
+                storage
+                    .context
+                    .insert("operation_failure".into(), original.code.as_str().into());
                 return Err(storage);
             }
             return Err(original);

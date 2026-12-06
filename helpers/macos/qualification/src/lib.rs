@@ -5,5 +5,5 @@
 #![cfg(feature = "software-fixture")]
 
 mod transport;
-pub use transport::{qualify, Limits, Qualification, SoftwareKey};
 pub use tokio_util::sync::CancellationToken;
+pub use transport::{qualify, Limits, Qualification, SoftwareKey};
