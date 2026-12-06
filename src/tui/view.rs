@@ -12,15 +12,43 @@ use ratatui::{
     Frame,
 };
 
-pub(super) const ACTIONS: [&str; 8] = [
-    "Setup & capabilities",
-    "Enroll a signer",
-    "Create a request",
-    "Sign a request",
-    "Verify a response",
-    "Status & resume",
-    "Export evidence",
-    "Exit",
+struct Action {
+    label: &'static str,
+    verb: &'static str,
+}
+const ACTIONS: [Action; 8] = [
+    Action {
+        label: "Setup & capabilities",
+        verb: "Setup",
+    },
+    Action {
+        label: "Enroll a signer",
+        verb: "Enroll",
+    },
+    Action {
+        label: "Create a request",
+        verb: "Create request",
+    },
+    Action {
+        label: "Sign a request",
+        verb: "Sign",
+    },
+    Action {
+        label: "Verify a response",
+        verb: "Verify",
+    },
+    Action {
+        label: "Status & resume",
+        verb: "Resume",
+    },
+    Action {
+        label: "Export evidence",
+        verb: "Export",
+    },
+    Action {
+        label: "Exit",
+        verb: "Exit",
+    },
 ];
 const ORBIT: [(&str, u8); 4] = [("⋅", 60), ("∘", 67), ("⊙", 75), ("∘", 117)];
 
@@ -29,7 +57,7 @@ const ORBIT: [(&str, u8); 4] = [("⋅", 60), ("∘", 67), ("⊙", 75), ("∘", 1
 pub enum ScreenKind {
     /// Entry point and next steps.
     #[default]
-    Welcome,
+    Overview,
     /// Read-only prerequisite information.
     Setup,
     /// Public text entry, never a secret prompt.
@@ -53,7 +81,7 @@ impl ScreenKind {
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn label(self) -> &'static str {
         match self {
-            Self::Welcome => "NEXT ACTION",
+            Self::Overview => "OVERVIEW",
             Self::Setup => "CAPABILITIES",
             Self::Form => "PUBLIC INPUT",
             Self::Choice => "SELECT",
@@ -354,8 +382,19 @@ pub fn safe_text(text: &str) -> String {
         .collect()
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
-fn section_lines(sections: &[Section], palette: &Palette) -> Vec<Line<'static>> {
+fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    let label_width = sections
+        .iter()
+        .filter_map(|s| match s {
+            Section::Field { label, .. } | Section::Status { label, .. } => {
+                Some(safe_text(label).chars().count())
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .min(usize::from(width / 2));
     for section in sections {
         match section {
             Section::Heading(text) => lines.push(Line::styled(safe_text(text), palette.heading())),
@@ -368,33 +407,53 @@ fn section_lines(sections: &[Section], palette: &Palette) -> Vec<Line<'static>> 
                     .map(|s| Line::styled(s.to_owned(), palette.label())),
             ),
             Section::Field { label, value } => {
-                lines.push(Line::styled(safe_text(label), palette.label()));
-                lines.extend(
-                    safe_text(value)
-                        .split('\n')
-                        .map(|s| Line::raw(format!("  {s}"))),
-                );
+                row_lines(&mut lines, label, value, " ", palette.label(), label_width);
             }
             Section::Status { label, value, tone } => {
                 let (glyph, style) = palette.tone(*tone);
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{glyph} {}  ", safe_text(label)), style),
-                    Span::raw(safe_text(value)),
-                ]));
+                row_lines(&mut lines, label, value, glyph, style, label_width);
             }
         }
-        if !matches!(section, Section::Heading(_)) {
+        if !matches!(
+            section,
+            Section::Heading(_) | Section::Field { .. } | Section::Status { .. }
+        ) {
             lines.push(Line::raw(""));
         }
     }
     lines
 }
-#[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6")]
-fn help(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palette) {
+#[implements("FR-007-AC-5")]
+fn row_lines(
+    lines: &mut Vec<Line<'static>>,
+    label: &str,
+    value: &str,
+    glyph: &str,
+    style: Style,
+    width: usize,
+) {
+    let label = safe_text(label);
+    for (i, value) in safe_text(value).split('\n').enumerate() {
+        let label = if i == 0 { label.as_str() } else { "" };
+        let glyph = if i == 0 { glyph } else { " " };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{glyph} {label:width$}  "), style),
+            Span::raw(value.to_owned()),
+        ]));
+    }
+}
+#[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-9")]
+fn help(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    controls: &Controls,
+    palette: &Palette,
+    selected: usize,
+) {
     let keys = match controls {
         Controls::Menu => vec![
             ("↑↓/jk", "Move"),
-            ("Enter", "Open"),
+            ("Enter", ACTIONS[selected.min(ACTIONS.len() - 1)].verb),
             ("PgUp/Dn", "Details"),
             ("Esc/q", "Exit"),
         ],
@@ -491,7 +550,9 @@ fn draw_controls(
     "FR-007-AC-2",
     "FR-007-AC-5",
     "FR-007-AC-6",
-    "FR-007-AC-7"
+    "FR-007-AC-7",
+    "FR-007-AC-8",
+    "FR-007-AC-9"
 )]
 pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     let palette = Palette { color: app.color };
@@ -528,7 +589,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             header,
             if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
                 Line::styled(
-                    format!(" › {}", ACTIONS[app.selected.min(ACTIONS.len() - 1)]),
+                    format!(" › {}", ACTIONS[app.selected.min(ACTIONS.len() - 1)].label),
                     palette.heading(),
                 )
             } else {
@@ -543,7 +604,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         let items: Vec<_> = ACTIONS
             .iter()
             .enumerate()
-            .map(|(i, name)| ListItem::new(format!("{:02} {name}", i + 1)))
+            .map(|(i, name)| ListItem::new(format!("{:02} {}", i + 1, name.label)))
             .collect();
         let mut state = ListState::default();
         state.select(Some(app.selected.min(ACTIONS.len() - 1)));
@@ -551,10 +612,22 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             List::new(items)
                 .highlight_symbol("› ")
                 .highlight_style(palette.selected())
-                .block(palette.block(" WORKFLOW ".into())),
+                .block(palette.block(String::new())),
             columns[0],
             &mut state,
         );
+        if area.width >= 100
+            && area.height >= 24
+            && !matches!(app.screen.kind, ScreenKind::Overview | ScreenKind::Progress)
+        {
+            let art = Rect::new(
+                columns[0].x + 1,
+                columns[0].y + 11,
+                columns[0].width.saturating_sub(2),
+                columns[0].height.saturating_sub(12),
+            );
+            super::orbit::draw(frame, art, app.tick, app.color);
+        }
         columns[1]
     } else {
         regions[1]
@@ -567,7 +640,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             &palette,
             &app.screen.title,
         );
-        help(frame, regions[2], &app.screen.controls, &palette);
+        help(
+            frame,
+            regions[2],
+            &app.screen.controls,
+            &palette,
+            app.selected,
+        );
         return;
     }
     let controls_height = match &app.screen.controls {
@@ -580,8 +659,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         Controls::Menu | Controls::Wait => 0,
     }
     .min(detail.height);
-    let paragraph =
-        Paragraph::new(section_lines(&app.screen.sections, &palette)).wrap(Wrap { trim: false });
+    let paragraph = Paragraph::new(section_lines(
+        &app.screen.sections,
+        &palette,
+        detail.width.saturating_sub(2),
+    ))
+    .wrap(Wrap { trim: false });
     let panels = if matches!(app.screen.controls, Controls::Input { .. }) {
         let natural_height = paragraph
             .line_count(detail.width.saturating_sub(2))
@@ -604,6 +687,20 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     }
     let inner = block.inner(panels[0]);
     let count = paragraph.line_count(inner.width);
+    frame.render_widget(block.clone(), panels[0]);
+    let mut text_area = inner;
+    if area.width >= 100
+        && area.height >= 24
+        && matches!(app.screen.kind, ScreenKind::Overview | ScreenKind::Progress)
+    {
+        let text_height = u16::try_from(count).unwrap_or(u16::MAX);
+        let remaining = inner.height.saturating_sub(text_height);
+        if remaining >= 8 {
+            text_area.height = text_height;
+            let art = Rect::new(inner.x, inner.y + text_height, inner.width, remaining);
+            super::orbit::draw(frame, art, app.tick, app.color);
+        }
+    }
     let max_scroll = count.saturating_sub(usize::from(inner.height));
     let scroll = usize::from(app.scroll).min(max_scroll);
     if max_scroll > 0 {
@@ -612,11 +709,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             palette.label(),
         ));
     }
-    frame.render_widget(block, panels[0]);
+    if max_scroll > 0 {
+        frame.render_widget(block, panels[0]);
+    }
     frame.render_widget(
         paragraph.scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
-        inner,
+        text_area,
     );
     draw_controls(frame, panels[1], &app.screen.controls, &palette, "CHOOSE");
-    help(frame, regions[2], &app.screen.controls, &palette);
+    help(
+        frame,
+        regions[2],
+        &app.screen.controls,
+        &palette,
+        app.selected,
+    );
 }

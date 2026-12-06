@@ -5,7 +5,7 @@
 use std::io::{self, Stdout};
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::{
     cursor,
@@ -23,7 +23,22 @@ use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
 use crate::{workflow, Error, ErrorCode, Result};
 
+mod orbit;
 mod view;
+const FRAME_INTERVAL: Duration = Duration::from_millis(100);
+struct AnimationClock {
+    last: Instant,
+}
+impl AnimationClock {
+    #[implements("FR-007-AC-8")]
+    fn advance(&mut self, now: Instant, tick: &mut usize) {
+        if now.saturating_duration_since(self.last) >= FRAME_INTERVAL {
+            *tick = tick.wrapping_add(1);
+            self.last = now;
+        }
+    }
+}
+
 pub use view::{
     draw, safe_text, Controls, Dashboard, Interaction, Screen, ScreenKind, Section, Tone,
 };
@@ -55,9 +70,11 @@ pub struct TerminalOwner {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     active: bool,
     signal: signal_hook::SigId,
+    clock: AnimationClock,
 }
 impl TerminalOwner {
     /// Enter alternate-screen/raw mode, retaining a restoration guard.
+    #[implements("FR-007-AC-8")]
     pub fn enter() -> Result<Self> {
         let signal = signal_hook::flag::register(
             signal_hook::consts::SIGINT,
@@ -83,6 +100,9 @@ impl TerminalOwner {
                 terminal,
                 active: true,
                 signal,
+                clock: AnimationClock {
+                    last: Instant::now(),
+                },
             }),
             Err(error) => {
                 let _ = terminal::disable_raw_mode();
@@ -93,7 +113,7 @@ impl TerminalOwner {
         }
     }
     /// Suspend raw/alternate-screen ownership and restore after any child result.
-    #[implements("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2")]
+    #[implements("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "FR-007-AC-8")]
     pub fn with_child<T>(&mut self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         self.suspend()?;
         let result = operation();
@@ -111,6 +131,7 @@ impl TerminalOwner {
         self.active = false;
         Ok(())
     }
+    #[implements("FR-007-AC-8")]
     fn restore(&mut self) -> Result<()> {
         terminal::enable_raw_mode().map_err(terminal_error)?;
         self.active = true;
@@ -128,6 +149,7 @@ impl TerminalOwner {
         .map_err(terminal_error)?;
         self.terminal =
             Terminal::new(CrosstermBackend::new(io::stdout())).map_err(terminal_error)?;
+        self.clock.last = Instant::now();
         Ok(())
     }
     fn render(&mut self, app: &Dashboard) -> Result<()> {
@@ -136,7 +158,18 @@ impl TerminalOwner {
             .map_err(terminal_error)?;
         Ok(())
     }
-    #[implements("FR-007-AC-2", "FR-007-AC-5")]
+    #[implements("FR-007-AC-8")]
+    fn read_event(&mut self, app: &mut Dashboard) -> Result<Option<Event>> {
+        let remaining = FRAME_INTERVAL.saturating_sub(self.clock.last.elapsed());
+        let input = if event::poll(remaining).map_err(terminal_error)? {
+            Some(event::read().map_err(terminal_error)?)
+        } else {
+            None
+        };
+        self.clock.advance(Instant::now(), &mut app.tick);
+        Ok(input)
+    }
+    #[implements("FR-007-AC-2", "FR-007-AC-5", "FR-007-AC-8")]
     fn progress<T: Send>(
         &mut self,
         app: &mut Dashboard,
@@ -157,9 +190,11 @@ impl TerminalOwner {
             });
             loop {
                 self.render(app)?;
-                match rx.recv_timeout(Duration::from_millis(100)) {
+                match rx.recv_timeout(FRAME_INTERVAL) {
                     Ok(result) => break result,
-                    Err(mpsc::RecvTimeoutError::Timeout) => app.tick = app.tick.wrapping_add(1),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        self.clock.advance(Instant::now(), &mut app.tick)
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         break Err(Error::new(
                             ErrorCode::Storage,
@@ -171,13 +206,19 @@ impl TerminalOwner {
         });
         result
     }
-    #[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    #[implements(
+        "FR-007-AC-4",
+        "FR-007-AC-5",
+        "FR-007-AC-6",
+        "FR-007-AC-7",
+        "FR-007-AC-8"
+    )]
     fn ask(&mut self, app: &mut Dashboard, label: &str, default: &str) -> FlowResult<String> {
         app.scroll = 0;
         app.screen = Screen::form(label, default);
         loop {
             self.render(app)?;
-            if let Event::Key(key) = event::read().map_err(terminal_error)? {
+            if let Some(Event::Key(key)) = self.read_event(app)? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
@@ -201,12 +242,13 @@ impl TerminalOwner {
         )
     }
     #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    #[implements("FR-007-AC-8")]
     fn choose_screen(&mut self, app: &mut Dashboard, screen: Screen) -> FlowResult<usize> {
         app.scroll = 0;
         app.screen = screen;
         loop {
             self.render(app)?;
-            if let Event::Key(key) = event::read().map_err(terminal_error)? {
+            if let Some(Event::Key(key)) = self.read_event(app)? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
@@ -273,24 +315,45 @@ impl Drop for TerminalOwner {
 fn terminal_error(_: io::Error) -> Error {
     Error::new(ErrorCode::Terminal, "terminal operation failed")
 }
-#[implements("FR-007-AC-5", "FR-007-AC-7")]
-fn welcome_screen() -> Screen {
-    Screen::new(
-        ScreenKind::Welcome,
-        "Start a workflow",
-        vec![
-            Section::Heading("WELCOME ABOARD".into()),
-            Section::Text(
-                "Start with Setup to inspect local capabilities, then enroll one signer.".into(),
+#[implements("FR-007-AC-9")]
+fn overview(home: &Path) -> (Screen, usize) {
+    match LocalPolicy::new(&home.join("policy")).inspect() {
+        Ok(Some(snapshot)) => (
+            Screen::new(
+                ScreenKind::Overview,
+                "",
+                vec![
+                    field("Configured as", snapshot.enrollment.principal),
+                    Section::Text("Create a request for this configured signer.".into()),
+                ],
             ),
-            Section::Heading("PICK UP WHERE YOU LEFT OFF".into()),
-            Section::Text(
-                "Status & resume inspects saved artifacts without repeating a device operation."
-                    .into(),
+            2,
+        ),
+        Ok(None) => (
+            Screen::new(
+                ScreenKind::Overview,
+                "",
+                vec![
+                    field("Configured as", "Not configured".into()),
+                    Section::Text("Enroll a signer to create your first request.".into()),
+                ],
             ),
-            Section::Note("Choose a workflow with the arrow keys and Enter.".into()),
-        ],
-    )
+            1,
+        ),
+        Err(error) => (
+            Screen::new(
+                ScreenKind::Error,
+                "Local policy needs attention",
+                vec![
+                    status("Local policy", &error.to_string(), Tone::Negative),
+                    Section::Text(
+                        "Inspect or repair local policy before creating a request.".into(),
+                    ),
+                ],
+            ),
+            0,
+        ),
+    }
 }
 #[implements("FR-007-AC-5")]
 fn field(label: &str, value: String) -> Section {
@@ -322,24 +385,57 @@ fn observed_flag(label: &str, value: Option<bool>) -> Section {
         None => status(label, "not observed", Tone::Neutral),
     }
 }
-#[implements("FR-007-AC-5")]
-fn setup_screen(report: &workflow::SetupReport) -> Screen {
+#[implements("FR-007-AC-5", "FR-007-AC-9")]
+fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
     Screen::new(
         ScreenKind::Setup,
         "Local capabilities",
         vec![
-            Section::Heading("TOOLS & PROVIDERS".into()),
-            field("OpenSSH", report.openssh_version.clone()),
-            field("Executable", report.keygen.display().to_string()),
-            check("Software", report.software),
-            field("YubiKey prerequisites", report.yubikey.into()),
-            check(
-                "Native existing identity route",
-                report.macos_native_existing_identity,
+            status(
+                "Software",
+                if report.software {
+                    "Ready"
+                } else {
+                    "Unavailable"
+                },
+                if report.software {
+                    Tone::Positive
+                } else {
+                    Tone::Caution
+                },
             ),
-            check("Trusted display available", report.trusted_display),
-            Section::Heading("NEXT ACTION".into()),
-            Section::Text("Enroll one signer.".into()),
+            status("Security key", "Requirements not checked", Tone::Neutral),
+            status(
+                "macOS identity",
+                if report.macos_native_existing_identity {
+                    "Import existing identity"
+                } else {
+                    "Unavailable"
+                },
+                Tone::Neutral,
+            ),
+            status(
+                "Trusted display",
+                if report.trusted_display {
+                    "Available"
+                } else {
+                    "Unavailable"
+                },
+                Tone::Caution,
+            ),
+            Section::Note(format!(
+                "OpenSSH  {}\nTool     {}",
+                report.openssh_version,
+                report.keygen.display()
+            )),
+            Section::Text(
+                match next {
+                    1 => "Enroll a signer.",
+                    2 => "Create a request.",
+                    _ => "Inspect local policy before continuing.",
+                }
+                .into(),
+            ),
         ],
     )
 }
@@ -394,11 +490,15 @@ fn signing_confirmation(text: &str) -> Screen {
         &["Sign this exact request", "Back"],
     )
 }
-#[implements("FR-007-AC-5", "FR-007-AC-7")]
-fn finish_action(result: FlowResult<Screen>) -> Screen {
+#[implements("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-9")]
+fn finish_action(result: FlowResult<Screen>, home: &Path, selected: &mut usize) -> Screen {
     match result {
         Ok(screen) => screen,
-        Err(FlowError::Back) => welcome_screen(),
+        Err(FlowError::Back) => {
+            let (screen, next) = overview(home);
+            *selected = next;
+            screen
+        }
         Err(FlowError::Failed(error)) => Screen::new(
             ScreenKind::Error,
             "Operation needs attention",
@@ -411,18 +511,26 @@ fn finish_action(result: FlowResult<Screen>) -> Screen {
     }
 }
 /// Start the interactive product; automation never calls this entry point.
-#[implements("FR-007-AC-1", "FR-007-AC-2", "FR-007-AC-7")]
+#[implements(
+    "FR-007-AC-1",
+    "FR-007-AC-2",
+    "FR-007-AC-7",
+    "FR-007-AC-8",
+    "FR-007-AC-9"
+)]
 pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
     let mut owner = TerminalOwner::enter()?;
+    let (screen, selected) = overview(home);
     let mut app = Dashboard {
+        selected,
         color: ix_cli_kit::streams::ColorChoice::Auto
             .decide(true, std::env::var_os("NO_COLOR").is_some()),
-        screen: welcome_screen(),
+        screen,
         ..Dashboard::default()
     };
     loop {
         owner.render(&app)?;
-        if let Event::Key(key) = event::read().map_err(terminal_error)? {
+        if let Some(Event::Key(key)) = owner.read_event(&mut app)? {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
@@ -438,7 +546,7 @@ pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
                 app.scroll = 0;
                 let result = action_flow(&mut owner, &mut app, action, home, tool);
                 app.scroll = 0;
-                app.screen = finish_action(result);
+                app.screen = finish_action(result, home, &mut app.selected);
             }
         }
     }
@@ -461,7 +569,13 @@ fn action_flow(
                 "Inspecting OpenSSH and provider availability…",
                 || workflow::setup(tool),
             )?;
-            Ok(setup_screen(&report))
+            let (local, next) = overview(home);
+            app.selected = next;
+            let mut screen = setup_screen(&report, next);
+            if local.kind == ScreenKind::Error {
+                screen.sections.extend(local.sections);
+            }
+            Ok(screen)
         }
         1 => {
             let selected = owner.choose(
@@ -699,6 +813,170 @@ mod tests {
     use crate::openssh::Flags;
     use ix_trace_rs::trace;
 
+    fn configured(home: &Path) -> LocalPolicy {
+        let directory = home.join("policy");
+        session::private_dir(&directory).unwrap();
+        let allowed = b"public-policy-fixture";
+        let enrollment = crate::identity::Enrollment {
+            version: 1,
+            principal: "preview-operator".into(),
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            handle: home.join("never-read-private-handle"),
+            public_key: home.join("never-probed-public-key"),
+            native_identity: None,
+            mode: SignerMode::Software,
+            declared_class: crate::openssh::AuthenticatorClass::Software,
+            allowed_signers_digest: crate::statement::digest(allowed),
+        };
+        session::write_new(
+            &directory.join("enrollment.json"),
+            &serde_json::to_vec(&enrollment).unwrap(),
+        )
+        .unwrap();
+        session::write_new(&directory.join("allowed-signers"), allowed).unwrap();
+        LocalPolicy::new(&directory)
+    }
+
+    #[test]
+    #[trace("FR-007-AC-9")]
+    fn overview_reads_only_validated_public_metadata_and_back_refreshes_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let (empty, selected) = overview(home.path());
+        assert_eq!(selected, 1);
+        assert_eq!(empty.kind, ScreenKind::Overview);
+        assert_eq!(
+            std::fs::read_dir(home.path()).unwrap().count(),
+            0,
+            "empty overview created state"
+        );
+        let policy = configured(home.path());
+        let (screen, mut selected) = overview(home.path());
+        assert_eq!(selected, 2);
+        assert!(screen
+            .sections
+            .contains(&field("Configured as", "preview-operator".into())));
+        assert!(
+            !policy.directory().join("lock").exists(),
+            "advisory inspection acquired a lock"
+        );
+        assert!(!home.path().join("never-read-private-handle").exists());
+        std::fs::remove_file(policy.directory().join("allowed-signers")).unwrap();
+        let attention = finish_action(Err(FlowError::Back), home.path(), &mut selected);
+        assert_eq!(attention.kind, ScreenKind::Error);
+        assert_eq!(
+            selected, 0,
+            "partial policy must not select Enroll/Create request"
+        );
+        // The ordinary authorizing snapshot re-reads the changed pair and refuses;
+        // it does not reuse the earlier advisory overview's successful metadata.
+        assert_eq!(policy.snapshot().err().unwrap().code, ErrorCode::Identity);
+        assert!(policy.directory().join("lock").exists());
+    }
+
+    #[test]
+    #[trace("FR-005-AC-3", "FR-007-AC-9")]
+    fn advisory_policy_refuses_partial_malformed_and_mixed_publication_pairs_without_writes() {
+        for damage in [
+            "missing-metadata",
+            "missing-allowed",
+            "malformed",
+            "mixed-pair",
+            "symlink",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let policy = configured(home.path());
+            let metadata = policy.directory().join("enrollment.json");
+            let allowed = policy.directory().join("allowed-signers");
+            match damage {
+                "missing-metadata" => std::fs::remove_file(&metadata).unwrap(),
+                "missing-allowed" => std::fs::remove_file(&allowed).unwrap(),
+                "malformed" => std::fs::write(&metadata, b"{}").unwrap(),
+                "mixed-pair" => std::fs::write(&allowed, b"other-publication-bytes").unwrap(),
+                "symlink" => {
+                    std::fs::remove_file(&metadata).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(home.path().join("absent"), &metadata).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let result = policy.inspect();
+            assert!(
+                matches!(
+                    result,
+                    Err(Error {
+                        code: ErrorCode::Identity,
+                        ..
+                    })
+                ),
+                "{damage} was treated as absence or valid identity"
+            );
+            assert!(
+                !policy.directory().join("lock").exists(),
+                "{damage} created an advisory lock"
+            );
+        }
+        let home = tempfile::tempdir().unwrap();
+        session::private_dir(&home.path().join("policy")).unwrap();
+        assert!(LocalPolicy::new(&home.path().join("policy"))
+            .inspect()
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            std::fs::read_dir(home.path().join("policy"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    #[trace("FR-007-AC-8")]
+    fn animation_clock_is_bounded_and_does_not_catch_up_after_a_pause() {
+        let start = Instant::now();
+        let mut clock = AnimationClock { last: start };
+        let mut tick = 0;
+        clock.advance(start + Duration::from_millis(99), &mut tick);
+        assert_eq!(tick, 0);
+        clock.advance(start + FRAME_INTERVAL, &mut tick);
+        assert_eq!(tick, 1);
+        clock.advance(start + Duration::from_secs(60), &mut tick);
+        assert_eq!(tick, 2, "a pause must not generate catch-up frames");
+        clock.advance(start + Duration::from_secs(60), &mut tick);
+        assert_eq!(tick, 2);
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-007-AC-9")]
+    fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
+        let report = workflow::SetupReport {
+            keygen: "/preview/keygen".into(),
+            openssh_version: "preview-version".into(),
+            software: true,
+            yubikey: "long prerequisite prose",
+            macos_native_existing_identity: true,
+            trusted_display: false,
+            next_action: "unused upstream explanation",
+        };
+        let screen = setup_screen(&report, 1);
+        assert!(screen
+            .sections
+            .contains(&status("Software", "Ready", Tone::Positive)));
+        assert!(screen.sections.contains(&status(
+            "Security key",
+            "Requirements not checked",
+            Tone::Neutral
+        )));
+        assert!(screen.sections.contains(&status(
+            "macOS identity",
+            "Import existing identity",
+            Tone::Neutral
+        )));
+        assert!(screen
+            .sections
+            .contains(&status("Trusted display", "Unavailable", Tone::Caution)));
+        assert!(!screen.sections.iter().any(|s| matches!(s, Section::Text(v) | Section::Note(v) if v.contains("long prerequisite prose"))));
+    }
+
     #[test]
     #[trace("FR-007-AC-5")]
     fn evidence_tones_follow_independent_typed_facts() {
@@ -737,6 +1015,8 @@ mod tests {
     #[test]
     #[trace("FR-007-AC-6", "FR-007-AC-7")]
     fn exact_confirmation_and_back_do_not_flatten_workflow_failures() {
+        let home = tempfile::tempdir().unwrap();
+        let mut selected = 7;
         let text = "version: 1\ncommand: echo accepted\nspacing:  x  y\n";
         let screen = signing_confirmation(text);
         assert!(screen.sections.contains(&Section::ExactText(text.into())));
@@ -761,8 +1041,8 @@ mod tests {
                 ..Dashboard::default()
             };
             assert_eq!(app.interact(KeyCode::Esc), Interaction::Back);
-            let result = finish_action(Err(FlowError::Back));
-            assert_eq!(result.kind, ScreenKind::Welcome);
+            let result = finish_action(Err(FlowError::Back), home.path(), &mut selected);
+            assert_eq!(result.kind, ScreenKind::Overview);
             assert!(!result.sections.iter().any(|s| matches!(
                 s,
                 Section::Status {
@@ -777,7 +1057,11 @@ mod tests {
             ErrorCode::Signature,
         ] {
             // A workflow/device error, even one named Cancelled, is never UI Back.
-            let result = finish_action(Err(Error::new(code, "retained device outcome").into()));
+            let result = finish_action(
+                Err(Error::new(code, "retained device outcome").into()),
+                home.path(),
+                &mut selected,
+            );
             assert_eq!(result.kind, ScreenKind::Error);
             assert!(result.sections.iter().any(|s| matches!(s,
                 Section::Status { tone: Tone::Negative, value, .. } if value.contains("retained device outcome"))));
