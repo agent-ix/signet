@@ -12,7 +12,7 @@ relationships:
 
 ## Status
 
-Proposed. This is the design checkpoint for a software-only transport and common lifecycle extension; it does not describe implemented transport or qualified native signing.
+Accepted for the software-only qualification transport and common lifecycle extension. Native signing remains unqualified.
 
 ## Context
 
@@ -38,7 +38,7 @@ CompletionEvidence::with_operator_action(self, OperatorAction) -> CompletionEvid
 WorkTicket::complete(self, &OpenSsh, &dyn IdentityPolicy, CompletionEvidence) -> Result<()>
 ```
 
-`SignSelection` contains a validated immutable snapshot: session and operation UUIDs, Request digest and canonical bytes, namespace, selected public identity bytes/digest, fingerprint, mode and tool provenance. It is preparation, not permission to sign. Its construction uses the strict common Request and canonicalization/rendering owner; there is no SSH parser or renderer in core. The public identity read uses the existing private-file bounds and nonsymlink checks.
+`SignSelection` contains a validated immutable snapshot: session and operation UUIDs, Request digest and canonical bytes, namespace, selected public identity bytes checked against the durable digest, fingerprint, mode and tool provenance. It is preparation, not permission to sign. Its construction uses the strict common Request and canonicalization/rendering owner; there is no SSH parser or renderer in core. The public identity read uses the existing file bounds and nonsymlink checks.
 
 `begin_sign_work` repeats the same preflight and requires equality with the earlier selection before changing state. It checks the claim, NotStarted Sign session, tool, artifacts, enrollment and current policy, applies the existing Begin transition and operator/pending action, and saves durably before returning a ticket. An error, including save/fsync failure, returns no ticket. There is no generic public save, transition or record mutation method.
 
@@ -114,7 +114,9 @@ Keep Request/Response v1, the 1 MiB decoder/response bound and 64 KiB signature 
 | FR-011-AC-6 | Isolated software port and stock ssh-keygen child; common final verifier. | End-to-end software P256 SSHSIG, one grant/one callback assertion, no-sibling-secret control, unchanged Request and honest evidence fields. |
 | FR-011-AC-7 | Existing generated C ABI refusal remains separate from qualification target. | Focused existing sign-refusal regression and source inspection of the absent native backend. |
 
-Implement in that order, with criterion tags only on actual implementing functions and assertions. Run focused root workflow/session tests for touched behavior and the helper transport target, through the shared build lease; no aggregate root gate or repeat of unrelated Swift preparation coverage. New exact dependency pins, nested lock changes and license policy receive focused inspection before code acceptance. Do not modify the shared trace modules to clear the installed matrix failure; report that limitation separately from focused artifact validation.
+The core API is implemented in [sign_work.rs](../../src/workflow/sign_work.rs); the existing [sign wrapper](../../src/workflow.rs) delegates to it. [Transport](../../helpers/macos/qualification/src/transport.rs) is compiled only with the explicit software-fixture feature. [Common ticket tests](../../tests/sign_work.rs) and [real transport tests](../../helpers/macos/qualification/src/transport/tests.rs) exercise the mechanisms above. The native C ABI remains unchanged.
+
+Run focused root workflow/session tests for touched behavior and the helper transport target through the shared build lease; no aggregate root gate or repeat of unrelated Swift preparation coverage. New exact dependency pins, nested lock changes and license policy receive focused inspection before code acceptance. Do not modify the shared trace modules to clear the installed matrix failure; report that limitation separately from focused artifact validation.
 
 ## Consequences
 

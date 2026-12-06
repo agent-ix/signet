@@ -53,3 +53,13 @@ The software key stays in memory and is never exported. Its public verification 
 The [Swift preparation client](../README.md) retains its unqualified native-sign refusal. Software transport measurements do not qualify a biometric backend or OS display.
 
 The [design decision](../../../spec/architecture/ADR-003-guarded-agent-qualification.md) records the core API, reachable decoder paths and future native boundary.
+
+## Dependencies
+
+The separate manifest imports only the common runtime feature. Its normal dependency graph excludes the command-line and terminal-interface libraries.
+
+Protocol types come from ssh-agent-lib with its server and codec features disabled. Its transitive crypto feature includes other algorithms; exact frame admission keeps their decoders unreachable.
+
+Direct protocol/runtime dependencies are pinned: ssh-agent-lib 0.6.0, ssh-encoding 0.2.0, ssh-key 0.6.7, Tokio 1.54.1 and tokio-util 0.7.20. The nested lockfile records the complete graph.
+
+Published manifests declare MIT or Apache-2.0 for these protocol libraries and MIT for Tokio and tokio-util. The existing macOS dependency policy checks licenses and permitted sources without a new exception.
