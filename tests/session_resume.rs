@@ -252,7 +252,14 @@ fn locks_exclude_parallel_resume_and_nonce_acceptance() {
         .all(|e| matches!(e.code, ErrorCode::Locked | ErrorCode::Replay)));
 }
 #[test]
-#[trace("FR-008-AC-1", "FR-008-AC-2", "NFR-001-AC-1", "NFR-001-M-1", "NFR-001-M-2", "FR-005-AC-4")]
+#[trace(
+    "FR-008-AC-1",
+    "FR-008-AC-2",
+    "NFR-001-AC-1",
+    "NFR-001-M-1",
+    "NFR-001-M-2",
+    "FR-005-AC-4"
+)]
 fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
     let fixture = Fixture::new();
     let mut signed = fixture.signed();
