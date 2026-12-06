@@ -242,6 +242,7 @@ pub struct OpenSsh {
     path: PathBuf,
     timeout: Duration,
     output_limit: u64,
+    deadline: Option<Instant>,
 }
 #[cfg(feature = "runtime")]
 impl OpenSsh {
@@ -261,6 +262,7 @@ impl OpenSsh {
             path,
             timeout: Duration::from_secs(15),
             output_limit: 1_048_576,
+            deadline: None,
         })
     }
     /// Constrain noninteractive children for an embedding consumer or deterministic test.
@@ -268,6 +270,16 @@ impl OpenSsh {
         self.timeout = timeout;
         self.output_limit = output_limit;
         self
+    }
+    /// Clamp bounded noninteractive commands to a shared operation deadline.
+    #[implements("FR-011-AC-5")]
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+    #[implements("FR-011-AC-5")]
+    fn expired(&self, started: Instant) -> bool {
+        started.elapsed() >= self.timeout || self.deadline.is_some_and(|end| Instant::now() >= end)
     }
     /// Exact executable selected for provenance.
     pub fn path(&self) -> &Path {
@@ -410,13 +422,19 @@ impl OpenSsh {
         command.arg(payload);
         self.run_signing(command, mode, prompt)
     }
-    #[implements("NFR-001-AC-2", "NFR-001-AC-3")]
+    #[implements("NFR-001-AC-2", "NFR-001-AC-3", "FR-011-AC-5")]
     fn run_signing(
         &self,
         mut command: Command,
         mode: SignerMode,
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
+        if self.expired(Instant::now()) {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                "OpenSSH operation deadline expired before start",
+            ));
+        }
         match prompt {
             PromptMode::LocalTerminal => {
                 if !std::io::stdin().is_terminal()
@@ -455,7 +473,7 @@ impl OpenSsh {
         let status = if prompt == PromptMode::BatchFixture {
             let started = Instant::now();
             loop {
-                if started.elapsed() >= self.timeout {
+                if self.expired(started) {
                     return Err(Error::new(
                         ErrorCode::Timeout,
                         "OpenSSH batch operation exceeded its deadline",
@@ -576,8 +594,14 @@ impl OpenSsh {
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
-    #[implements("FR-003-AC-5")]
+    #[implements("FR-003-AC-5", "FR-011-AC-5")]
     fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+        if self.expired(Instant::now()) {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                "OpenSSH operation deadline expired before start",
+            ));
+        }
         let mut stdout = tempfile::tempfile()?;
         let mut stderr = tempfile::tempfile()?;
         command
@@ -591,7 +615,7 @@ impl OpenSsh {
         let status = loop {
             let oversized = stdout.metadata()?.len() > self.output_limit
                 || stderr.metadata()?.len() > self.output_limit;
-            if oversized || started.elapsed() >= self.timeout {
+            if oversized || self.expired(started) {
                 return Err(Error::new(
                     if oversized {
                         ErrorCode::Oversized

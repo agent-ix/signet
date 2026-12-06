@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+#![cfg(feature = "runtime")]
+mod common;
+use common::Fixture;
+use ix_signet::{
+    openssh::PromptMode,
+    session::{self, OperatorAction, Stage},
+    workflow::{self, CompletionEvidence},
+    Error, ErrorCode,
+};
+use ix_trace_rs::trace;
+
+#[test]
+#[trace(
+    "FR-011-AC-1",
+    "FR-011-AC-2",
+    "FR-004-AC-2",
+    "FR-004-AC-5",
+    "FR-004-AC-9"
+)]
+fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
+    let fixture = Fixture::new();
+    let mut session = fixture.request();
+    let selection = workflow::prepare_sign(&session, &fixture.tool, &fixture.policy).unwrap();
+    let path = session.directory().join("session.json");
+    let payload = session.payload_path();
+    let ticket = workflow::begin_sign_work(
+        &mut session,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    let disk: session::SessionRecord =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.stage, Stage::AwaitingHuman);
+    assert_eq!(
+        fixture
+            .tool
+            .sign(
+                fixture.enrollment.mode,
+                &fixture.enrollment.handle,
+                &payload,
+                selection.namespace(),
+                PromptMode::BatchFixture
+            )
+            .unwrap(),
+        Some(0)
+    );
+    let error = ticket
+        .complete(
+            &fixture.tool,
+            &fixture.policy,
+            CompletionEvidence::unknown(
+                Some(0),
+                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+            )
+            .with_operator_action(OperatorAction::CancelAttempted),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(session.record().stage, Stage::UnknownInteraction);
+    assert_eq!(session.record().command_exit, Some(0));
+    assert_eq!(
+        session.record().operator_action,
+        OperatorAction::CancelAttempted
+    );
+    assert!(session.record().verification.is_none());
+    assert!(workflow::prepare_sign(&session, &fixture.tool, &fixture.policy).is_err());
+    workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(session.record().stage, Stage::Verified);
+    assert_eq!(session.record().command_exit, Some(0));
+    assert_eq!(
+        session.record().operator_action,
+        OperatorAction::CancelAttempted
+    );
+}
+
+#[test]
+#[trace("FR-011-AC-1", "FR-011-AC-2", "FR-004-AC-3", "FR-004-AC-8")]
+fn common_admission_refuses_existing_signature_drift_and_other_session_selection() {
+    let fixture = Fixture::new();
+    let mut first = fixture.request();
+    let selection = workflow::prepare_sign(&first, &fixture.tool, &fixture.policy).unwrap();
+    let mut other = fixture.request();
+    assert!(workflow::begin_sign_work(
+        &mut other,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown
+    )
+    .is_err());
+    assert_eq!(other.record().stage, Stage::NotStarted);
+    session::write_new(&first.signature_path(), b"unobserved signature").unwrap();
+    let before = std::fs::read(first.directory().join("session.json")).unwrap();
+    assert_eq!(
+        workflow::sign(
+            &mut first,
+            &fixture.tool,
+            &fixture.policy,
+            PromptMode::BatchFixture,
+            OperatorAction::Unknown
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Artifact
+    );
+    assert_eq!(
+        std::fs::read(first.signature_path()).unwrap(),
+        b"unobserved signature"
+    );
+    assert_eq!(
+        std::fs::read(first.directory().join("session.json")).unwrap(),
+        before
+    );
+    session::atomic_write(&other.payload_path(), b"mutated").unwrap();
+    assert_eq!(
+        workflow::prepare_sign(&other, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Artifact
+    );
+}
+
+#[test]
+#[trace("FR-011-AC-1", "FR-011-AC-2", "FR-004-AC-2")]
+fn failed_save_grants_no_ticket_and_abandoned_ticket_never_replays() {
+    let fixture = Fixture::new();
+    let mut selected = fixture.request();
+    let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
+    let checkpoint = selected.directory().join("session.json");
+    std::fs::remove_file(&checkpoint).unwrap();
+    std::fs::create_dir(&checkpoint).unwrap();
+    assert!(workflow::begin_sign_work(
+        &mut selected,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown
+    )
+    .is_err());
+    assert!(!selected.signature_path().exists());
+    let mut abandoned = fixture.request();
+    let selection = workflow::prepare_sign(&abandoned, &fixture.tool, &fixture.policy).unwrap();
+    drop(
+        workflow::begin_sign_work(
+            &mut abandoned,
+            &fixture.tool,
+            &fixture.policy,
+            &selection,
+            OperatorAction::Unknown,
+        )
+        .unwrap(),
+    );
+    let id = abandoned.record().session_id;
+    drop(abandoned);
+    let mut reopened = session::Session::open(&fixture.root, id).unwrap();
+    assert!(workflow::prepare_sign(&reopened, &fixture.tool, &fixture.policy).is_err());
+    workflow::resume(&mut reopened, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(reopened.record().stage, Stage::UnknownInteraction);
+    assert!(!reopened.signature_path().exists());
+}
+
+#[test]
+#[trace("FR-011-AC-1", "FR-011-AC-2")]
+fn completion_save_failure_reports_storage_and_preserves_original_failure_code() {
+    let fixture = Fixture::new();
+    let mut selected = fixture.request();
+    let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
+    let directory = selected.directory().to_owned();
+    let moved = fixture.directory.path().join("moved-session");
+    let ticket = workflow::begin_sign_work(
+        &mut selected,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    std::fs::rename(&directory, &moved).unwrap();
+    let error = ticket
+        .complete(
+            &fixture.tool,
+            &fixture.policy,
+            CompletionEvidence::unknown(
+                Some(0),
+                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert_eq!(
+        error.context.get("operation_failure").map(String::as_str),
+        Some("cancelled")
+    );
+    assert!(selected.record().verification.is_none());
+    std::fs::rename(&moved, &directory).unwrap();
+    let persisted: session::SessionRecord =
+        serde_json::from_slice(&std::fs::read(directory.join("session.json")).unwrap()).unwrap();
+    assert_eq!(persisted.stage, Stage::AwaitingHuman);
+}
+
+#[test]
+#[trace("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5", "FR-004-AC-9")]
+fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
+    let fixture = Fixture::new();
+    let mut selected = fixture.request();
+    let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
+    let ticket = workflow::begin_sign_work(
+        &mut selected,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    let evidence =
+        CompletionEvidence::observed(Some(0)).with_operator_action(OperatorAction::Confirmed);
+    let error = ticket
+        .complete_guarded(&fixture.tool, &fixture.policy, evidence, &|| {
+            Err(Error::new(ErrorCode::Timeout, "phase deadline expired"))
+        })
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(selected.record().stage, Stage::UnknownInteraction);
+    assert_eq!(selected.record().command_exit, Some(0));
+    assert_eq!(selected.record().operator_action, OperatorAction::Confirmed);
+    assert!(selected.record().verification.is_none());
+}
