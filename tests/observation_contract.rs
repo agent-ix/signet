@@ -3,7 +3,7 @@
 use ix_trace_rs::trace;
 
 #[test]
-#[trace("FR-003-AC-7", "FR-003-AC-8", "FR-009-AC-1", "FR-009-AC-4")]
+#[trace("FR-003-AC-7", "FR-003-AC-8", "FR-010-AC-1", "FR-010-AC-4")]
 fn pure_consumer_imports_preserve_independent_legacy_observations() {
     use ix_signet::authenticator::is_ssh_sha256_fingerprint;
     use ix_signet::openssh::{
@@ -85,7 +85,7 @@ fn pure_consumer_imports_preserve_independent_legacy_observations() {
 }
 
 #[test]
-#[trace("FR-003-AC-9", "FR-009-AC-4")]
+#[trace("FR-003-AC-9", "FR-010-AC-4")]
 fn shared_authenticator_metadata_preserves_legacy_wire_names_bounds_and_omissions() {
     use ix_signet::authenticator::{
         AuthenticatorClass, AuthenticatorDeclaration, AuthenticatorEnrollment,

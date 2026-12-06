@@ -110,7 +110,7 @@ fn normal_build_closure(metadata: &Value) -> BTreeSet<String> {
 }
 
 #[test]
-#[trace("FR-009-AC-1")]
+#[trace("FR-010-AC-1")]
 fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure() {
     let metadata = consumer_metadata("observation");
     let names = normal_build_closure(&metadata);
@@ -141,7 +141,7 @@ fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure()
 }
 
 #[test]
-#[trace("FR-009-AC-2")]
+#[trace("FR-010-AC-2")]
 fn runtime_consumer_has_runtime_dependencies_without_cli_dependencies() {
     let metadata = consumer_metadata("runtime");
     let names = normal_build_closure(&metadata);
@@ -167,7 +167,7 @@ fn runtime_consumer_has_runtime_dependencies_without_cli_dependencies() {
 }
 
 #[test]
-#[trace("FR-009-AC-3")]
+#[trace("FR-010-AC-3")]
 fn default_consumer_enables_product_and_provenance_while_binary_requires_cli() {
     let metadata = consumer_metadata("default");
     let names = normal_build_closure(&metadata);

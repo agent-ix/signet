@@ -20,7 +20,7 @@ pub enum AuthenticatorClass {
 }
 
 /// Canonical textual OpenSSH SHA256 fingerprint; shared with the statement model.
-#[implements("FR-003-AC-2", "FR-003-AC-9", "FR-009-AC-4")]
+#[implements("FR-003-AC-2", "FR-003-AC-9", "FR-010-AC-4")]
 pub fn is_ssh_sha256_fingerprint(text: &str) -> bool {
     text.strip_prefix("SHA256:").is_some_and(|v| {
         v.len() == 43
@@ -58,7 +58,7 @@ pub struct AuthenticatorEnrollment {
 }
 impl AuthenticatorEnrollment {
     /// Validate legacy protocol, exact digest binding, bound and unique canonical keys.
-    #[implements("FR-003-AC-9", "FR-009-AC-4")]
+    #[implements("FR-003-AC-9", "FR-010-AC-4")]
     pub fn is_valid_for(&self, allowed_signers_sha256: &str) -> bool {
         let mut fingerprints = std::collections::BTreeSet::new();
         self.protocol == AUTHENTICATOR_ENROLLMENT_PROTOCOL

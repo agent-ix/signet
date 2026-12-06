@@ -455,7 +455,7 @@ fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics()
 
 #[cfg(not(feature = "cli"))]
 #[test]
-#[trace("FR-009-AC-2", "FR-009-AC-3")]
+#[trace("FR-010-AC-2", "FR-010-AC-3")]
 fn runtime_library_records_unknown_revision_without_cli_provenance() {
     let fixture = Fixture::new();
     assert_eq!(
