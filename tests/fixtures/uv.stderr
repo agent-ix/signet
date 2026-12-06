@@ -1,0 +1,7 @@
+debug1: sshsig_verify_fd: signature made with hash "sha512"
+debug2: hash_file: hashed 37 bytes
+debug1: sshsig_wrap_verify: verify message length 64
+debug1: Valid (unverified) signature from key SHA256:PVpbq3LVsM9yQUSztRrLcf4HcV1S9zhm/mr6aHJjet0
+debug2: sig_verify: signature details: counter = 7, flags = 0x05
+debug1: parse_principals_key_and_options: allowed-pin:1: matched principal "peter@spike"
+debug1: allowed-pin:1: matched key

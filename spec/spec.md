@@ -1,0 +1,39 @@
+---
+type: master-requirements
+name: signet
+org: agent-ix
+component_type: rust-lib
+implementation_language: rust
+standards_alignment: [iso-iec-ieee-29148]
+---
+# Master Requirements Specification
+
+## Purpose
+
+One shared definition of signing statements, verification evidence and resumable local operations for EA, Quoin, relay and CLI consumers.
+
+## Scope
+
+### 2.1 In Scope
+
+Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existing native Mac identities, local trust, durable sessions and CLI/TUI.
+
+### 2.2 Out of Scope
+
+Unqualified OS prompt budgets and trusted-display helpers, automatic native identity creation, destructive hardware cleanup, GitHub account changes, App Attest, network routing and Windows hardware. EA migration and Windows verification qualification remain tracked in EA-201; helper prompt measurements remain EA-199 work.
+
+## Requirements Architecture
+
+[Operator need](usecase/US-001-signing.md) drives the functional requirements in functional/ and security policy in non-functional/.
+
+## Verification
+
+Focused targets statement_vectors, session_resume, cli_contract, openssh_contract and tui_flow bind tests to each criterion. OpenSSH owns SSH syntax and cryptographic validation. Captured diagnostics are historical evidence, never a new hardware result.
+
+## System Overview
+
+A shared Rust library owns statements, evidence and operations; a terminal CLI calls it with local trust policy.
+
+## References
+
+[RFC8785](https://www.rfc-editor.org/rfc/rfc8785.html), EA-175 design and measured public hardware evidence.

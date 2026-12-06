@@ -1,0 +1,70 @@
+---
+id: signet_operation_process
+title: SignetOperationProcess
+type: process
+object: process
+---
+# SignetOperationProcess
+
+The correlation key identifies one irreversible attempt. Process coordination calls the shared session contract and the operation-kind state machine; it never retries a child command during reconciliation.
+
+## Properties
+
+| Field | Type | Multiplicity | Constraints |
+|---|---|---|---|
+| operation_id | UUID | 1..1 | identity |
+| session_id | UUID | 1..1 | |
+| child_started | Boolean | 1..1 | |
+| start_checkpoint_durable | Boolean | 1..1 | |
+| terminal_owned_by_child | Boolean | 1..1 | |
+| parent_reads_terminal | Boolean | 1..1 | |
+| replay_consumed | Boolean | 1..1 | |
+| verification_accepted | Boolean | 1..1 | |
+
+## Invariants
+
+### CheckpointBeforeChild
+
+```quire
+self.child_started implies self.start_checkpoint_durable
+```
+
+### ExclusiveTerminalOwner
+
+```quire
+self.terminal_owned_by_child implies not self.parent_reads_terminal
+```
+
+### AcceptanceBeforeReplay
+
+```quire
+self.replay_consumed implies self.verification_accepted
+```
+
+## Workflow
+
+| Step | Kind | Consumes | Emits | Description |
+|---|---|---|---|---|
+| select | command | | | Resolve local tool, exact identity and policy; validate strict request and immutable artifact manifest |
+| claim | command | | | Persist the exact request digest claim and selected session UUID before creating a signable checkpoint; signing independently requires that exact claim ownership |
+| checkpoint | command | | | Persist begin transition before any key generation or signature |
+| release_terminal | command | | | Stop parent event reads and raw/alternate mode, then inherit the local terminal |
+| attempt | wait | | | Exactly one child attempt; batch software uses null streams and monotonic deadline |
+| restore_terminal | compensation | | | Reap child and restore terminal on success, failure, signal or cancellation |
+| observe | event | | | Record child exit independently from operator report and artifact evidence |
+| reconcile | decision | | | Inspect exact artifacts; never invoke generate/sign; verify signature or public identity |
+| publish | command | | | Enrollment only: publish ready identity into an explicit fresh policy |
+| accept | command | | | Receiver verifies independent local trust/audience/clock, then atomically consumes single-use nonce |
+| export | command | | | Reverify without consuming nonce; serialize public allowlist only |
+
+## Specification
+
+FR-004 and FR-005 own stage and reconciliation behavior. A session lock spans a whole operation. Exact request claims prevent a second operation in one local home; they are not a global replay defense. Receiver replay acceptance is separate and occurs only after cryptographic validity and local principal trust. Consumption and receiver-clock high-water persist atomically before acceptance returns. A receiver time below persisted high-water refuses, including after expiry pruning. Storage is bounded at 8192 live entries and refuses capacity exhaustion.
+
+## Algorithm
+
+1. Validate local inputs, select tool/provider and immutable signer identity, create UUIDs and fixed artifact references.
+2. Persist begin before handing off to OpenSSH. No parent secret reader or transcript exists.
+3. Record observed exit; restore terminal even if the child failed. A missing exit is unknown, never inferred cancellation.
+4. Reconcile exact artifacts. Enrollment identity readiness and published trust are separate from signing verification.
+5. Resume repeats only step 4; acceptance separately enforces receiver trust, audience, time and nonce policy.

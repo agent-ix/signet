@@ -2,19 +2,41 @@
 name = "ix-signet"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
-description = "Human-presence signing crate, CLI and platform helpers."
+rust-version = "1.98.1"
+description = "Human-presence signing library and resumable terminal CLI."
 authors = ["Agent IX <agent@agent-ix.dev>"]
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/agent-ix/signet"
+publish = false
 
 [lib]
 name = "ix_signet"
 path = "src/lib.rs"
 
+[[bin]]
+name = "signet"
+path = "src/main.rs"
+
 [dependencies]
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587" }
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+serde_jcs = "0.2.0"
+sha2 = "0.10.9"
+thiserror = "2.0.20"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+tempfile = "3.23"
+clap = { version = "4.6", features = ["derive"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+signal-hook = "0.3.18"
+
+[build-dependencies]
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587" }
 
 [dev-dependencies]
+portable-pty = "0.9"
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,35 @@
+---
+id: FR-003
+title: OpenSSH evidence boundary
+type: FR
+relationships:
+  - target: ix://agent-ix/signet/US-001
+    type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_type_authenticatorclass', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_flags', type: references}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+---
+# FR-003: OpenSSH evidence boundary
+
+## Description
+
+When verifying a signature, Signet SHALL delegate SSH formats and cryptography to OpenSSH and report independent observations.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-003-AC-1 | A real software OpenSSH sign/verify roundtrip succeeds; modified message/signature and wrong namespace fail cryptography. | Test |
+| FR-003-AC-2 | Trusted principal and actual unique successful stdout fingerprint are checked against independently configured enrollment; mismatch refuses. | Test |
+| FR-003-AC-3 | Exact OpenSSH diagnostic records preserve flags unknown versus 00, UP 01, UV 05 and native 21; ambiguous/malformed records remain unknown. | Test |
+| FR-003-AC-4 | Declared authenticator class, signature validity, principal trust, UP, UV, renderer binding and helper/display trust remain separate; and_pin means UV by PIN or biometric. | Test |
+| FR-003-AC-5 | Verification commands have a deadline and output bound; missing tool, timeout and oversized output return explicit failure without cryptographic success. | Test |
+| FR-003-AC-6 | Raw verification API accepts original payload and namespace for future EA extraction; no key/signature/certificate parser is added. | Test |
+| FR-003-AC-7 | Raw observation requires no expected fingerprint and preserves independent check/trust exits, stdout, stderr and flags. Successful trust verification remains successful if fingerprint lookup is missing/ambiguous; product statement acceptance separately requires its exact expected fingerprint. Raw principal input accepts existing EA literal principals, including spaces/Unicode, subject only to nonempty, NUL-free bounded process arguments. | Test |
+| FR-003-AC-8 | The EA-compatible successful-output observer derives gesture independently of fingerprint. It uses the first valid flags diagnostic, skipping malformed records; later duplicates do not replace that first value. Its auxiliary-run adapter yields none gesture/no fingerprint on failed trust verification, regardless of raw check flags. The strict product Flags observer continues to treat multiple matching records as unknown. | Test |
+| FR-003-AC-9 | Signet owns the shared EA-compatible AuthenticatorClass including windows_hello_tpm, AuthenticatorEnrollmentEntry, AuthenticatorEnrollment protocol engineering-assurance.authenticator-enrollment/v1 and AuthenticatorDeclaration. Exact legacy field names/optional omission remain; digest-bound metadata allows at most 4096 unique canonical fingerprint entries. Private single-key Enrollment remains a different session type. | Test |
+| FR-003-AC-10 | Shared error catalog includes biometric_lockout as a stable refusal. A native operation started without a confirmed result maps to OutcomeUnknown/unknown_interaction and has no automatic retry transition. This seam does not enable an unqualified helper or claim trusted display or exact-build attestation. | Test |
+
+## Dependencies
+
+[Operator need](../usecase/US-001-signing.md); OpenSSH and the shared Signet statement/session types.
