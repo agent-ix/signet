@@ -174,21 +174,51 @@ mod tests {
         // The supplied opening contains a few faint gray dots; it is sparse,
         // not an invented solid-black cutout or a filled spherical surface.
         assert!(opening <= 10, "dark ring opening filled: {opening}");
-        assert!(!data::POINTS.iter().any(|p| p.x>=230 && p.x<335 && p.y>=320 && p.y<370 && p.palette>=9));
+        assert!(!data::POINTS.iter().any(|p| p.x >= 230
+            && p.x < 335
+            && p.y >= 320
+            && p.y < 370
+            && p.palette >= 9));
+        let mut terminal = Terminal::new(TestBackend::new(56, 28)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), 0, true))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mask = buffer
+            .content()
+            .chunks(56)
+            .map(|row| {
+                row.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_eq!(
+            mask,
+            include_str!("../../assets/signet/mask-56x28.txt"),
+            "visually reviewed face/band mask changed"
+        );
+        let blue_face = (0..16)
+            .flat_map(|y| (3..42).map(move |x| (x, y)))
+            .filter(|pos| matches!(buffer[*pos].fg,Color::Rgb(r,_,b) if b.saturating_sub(r)>30))
+            .count();
+        let gray_band = (18..28)
+            .flat_map(|y| (15..50).map(move |x| (x, y)))
+            .filter(|pos| matches!(buffer[*pos].fg,Color::Rgb(r,g,b) if r==g && g==b && r>=96))
+            .count();
+        assert!(
+            blue_face >= 40,
+            "blue engraved face lost its source color: {blue_face}"
+        );
+        assert!(
+            gray_band >= 30,
+            "lower metal band lost its gray/white source tones: {gray_band}"
+        );
         if let Some(directory) = std::env::var_os("SIGNET_TUI_PREVIEW_DIR") {
-            let mut terminal = Terminal::new(TestBackend::new(56, 28)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, frame.area(), 0, true))
-                .unwrap();
-            let mask = terminal
-                .backend()
-                .buffer()
-                .content()
-                .chunks(56)
-                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
                 std::path::Path::new(&directory).join("signet-mask-56x28.txt"),

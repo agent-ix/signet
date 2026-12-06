@@ -175,7 +175,11 @@ fn main() -> io::Result<()> {
     let (crop, points) = encode(&rgb, SOURCE_WIDTH, SOURCE_HEIGHT)?;
     let source = generated(crop, &points);
     if check {
-        if fs::read(Path::new(&output))? != source.as_bytes() {
+        let mut existing = Vec::with_capacity(source.len());
+        fs::File::open(Path::new(&output))?
+            .take(u64::try_from(source.len()).map_err(|_| invalid("output limit overflow"))? + 1)
+            .read_to_end(&mut existing)?;
+        if existing != source.as_bytes() {
             return Err(invalid("compiled point asset differs from source RGB"));
         }
     } else {
