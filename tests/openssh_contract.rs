@@ -252,3 +252,82 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
     #[cfg(not(target_os = "macos"))]
     assert_eq!(fixture.tool.sign(SignerMode::MacosNative, &encrypted, &encrypted_payload, "git", PromptMode::BatchFixture).unwrap_err().code, ErrorCode::Unqualified);
 }
+
+#[test]
+#[trace("FR-003-AC-7", "FR-003-AC-8")]
+fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() {
+    use ix_signet::openssh::{EvidencedGesture, SshVerificationObservation};
+    let fp = format!("SHA256:{}", "A".repeat(43));
+    let success = format!("Good \"git\" signature for operator name with ED25519 key {fp}\n");
+    let flags = include_bytes!("fixtures/uv.stderr");
+    let missing = SshVerificationObservation::from_successful_output(b"", flags, "operator name");
+    assert_eq!(missing.fingerprint,None);
+    assert_eq!(missing.gesture,EvidencedGesture::DeviceTouchAndPin);
+    let ambiguous = SshVerificationObservation::from_successful_output(format!("{success}{success}").as_bytes(), flags, "operator name");
+    assert_eq!(ambiguous.fingerprint,None);
+    assert_eq!(ambiguous.gesture,EvidencedGesture::DeviceTouchAndPin);
+    let valid = SshVerificationObservation::from_successful_output(success.as_bytes(),flags,"operator name");
+    assert_eq!(valid.fingerprint,Some(fp));
+    assert_eq!(valid.gesture,EvidencedGesture::DeviceTouchAndPin);
+    for exit in [None,Some(1)] {
+        let failed=SshVerificationObservation::from_auxiliary_output(exit,success.as_bytes(),flags,"operator name");
+        assert_eq!(failed.fingerprint,None);
+        assert_eq!(failed.gesture,EvidencedGesture::None);
+    }
+    let records = [b"debug2: sig_verify: signature details: counter = broken, flags = 0x05\n".as_slice(),include_bytes!("fixtures/touch.stderr").as_slice(),flags.as_slice()].concat();
+    assert_eq!(EvidencedGesture::from_verify_stderr(&records),EvidencedGesture::DeviceTouch);
+    assert_eq!(Flags::from_verify_stderr(&records).raw,None);
+    let fixture=Fixture::new();
+    let payload=fixture.directory.path().join("raw-ea-payload");
+    session::write_new(&payload,b"unchanged Git tag payload\n").unwrap();
+    fixture.tool.sign(SignerMode::Software,&fixture.enrollment.handle,&payload,"git",PromptMode::BatchFixture).unwrap();
+    let signature=std::fs::read(ix_signet::openssh::signature_path(&payload)).unwrap();
+    let public=std::fs::read_to_string(&fixture.enrollment.public_key).unwrap();
+    let allowed=format!("opérator {public}");
+    let raw=fixture.tool.observe_raw(b"unchanged Git tag payload\n",&signature,"git","opérator",allowed.as_bytes()).unwrap();
+    assert!(raw.signature_valid && raw.principal_trusted);
+    assert_eq!(raw.fingerprint,Some(fixture.enrollment.fingerprint.clone()));
+    assert_eq!(raw.ea_observation("opérator").fingerprint,raw.fingerprint);
+    let absent=fixture.tool.observe_raw(b"unchanged Git tag payload\n",&signature,"git","operator with spaces",allowed.as_bytes()).unwrap();
+    assert!(absent.signature_valid);
+    assert!(!absent.principal_trusted);
+    assert_eq!(absent.ea_observation("operator with spaces").gesture,EvidencedGesture::None);
+    assert_eq!(absent.ea_observation("operator with spaces").fingerprint,None);
+}
+
+#[test]
+#[trace("FR-003-AC-9")]
+fn shared_authenticator_metadata_preserves_legacy_wire_names_bounds_and_omissions() {
+    use ix_signet::authenticator::{AuthenticatorClass, AuthenticatorDeclaration, AuthenticatorEnrollment, AuthenticatorEnrollmentEntry, AUTHENTICATOR_ENROLLMENT_PROTOCOL};
+    let entry=AuthenticatorEnrollmentEntry { key_fingerprint:format!("SHA256:{}","A".repeat(43)), authenticator_class:AuthenticatorClass::WindowsHelloTpm };
+    let mut metadata=AuthenticatorEnrollment { protocol:AUTHENTICATOR_ENROLLMENT_PROTOCOL.into(), allowed_signers_sha256:"legacy-captured-hash".into(), entries:vec![entry.clone()] };
+    assert!(metadata.is_valid_for("legacy-captured-hash"));
+    let bytes=serde_json::to_vec(&metadata).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("windows_hello_tpm"));
+    assert_eq!(serde_json::from_slice::<AuthenticatorEnrollment>(&bytes).unwrap(),metadata);
+    assert!(!metadata.is_valid_for("different-hash"));
+    metadata.entries.push(entry.clone()); assert!(!metadata.is_valid_for("legacy-captured-hash"));
+    metadata.entries=vec![entry.clone()]; metadata.entries[0].key_fingerprint=format!("SHA256:{}B","A".repeat(42)); assert!(!metadata.is_valid_for("legacy-captured-hash"));
+    metadata.entries=(0..4096).map(|i| AuthenticatorEnrollmentEntry {key_fingerprint:format!("SHA256:{i:042x}A"),authenticator_class:AuthenticatorClass::Software}).collect();
+    assert!(metadata.is_valid_for("legacy-captured-hash"));
+    metadata.entries.push(entry.clone()); assert!(!metadata.is_valid_for("legacy-captured-hash"));
+    let declaration=AuthenticatorDeclaration { declared:AuthenticatorClass::WindowsHelloTpm,key_fingerprint:entry.key_fingerprint,enrollment_sha256:"enrollment-hash".into(),allowed_signers_sha256:"allowed-hash".into(),enrollment_commit:None };
+    let wire=serde_json::to_value(&declaration).unwrap();
+    assert!(wire.get("enrollment_commit").is_none());
+    assert_eq!(wire["allowed_signers_sha256"],"allowed-hash");
+    let mut unknown:serde_json::Value=serde_json::from_slice(&bytes).unwrap(); unknown["extra"]=true.into();
+    assert!(serde_json::from_value::<AuthenticatorEnrollment>(unknown).is_err());
+}
+
+#[test]
+#[trace("FR-003-AC-10")]
+fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics() {
+    use ix_signet::session::{next_stage,AttemptOutcome,OperationKind,Stage,Transition};
+    assert_eq!(ErrorCode::from_code("biometric_lockout"),Some(ErrorCode::BiometricLockout));
+    assert_eq!(ErrorCode::BiometricLockout.as_str(),"biometric_lockout");
+    assert_eq!(ErrorCode::BiometricLockout.outcome(),ix_cli_kit::exit::Outcome::Refused);
+    assert_eq!(AttemptOutcome::NotStarted.transition(),None);
+    assert_eq!(AttemptOutcome::OutcomeUnknown.transition(),Some(Transition::Interrupted));
+    assert_eq!(next_stage(OperationKind::Sign,Stage::AwaitingHuman,AttemptOutcome::OutcomeUnknown.transition().unwrap()).unwrap(),Stage::UnknownInteraction);
+    assert_eq!(next_stage(OperationKind::Sign,Stage::UnknownInteraction,Transition::Begin).unwrap_err().code,ErrorCode::Interrupted);
+}

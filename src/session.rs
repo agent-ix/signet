@@ -77,6 +77,23 @@ pub enum Transition {
     /// Published identity and policy still match.
     RevalidatePublished,
 }
+/// Native-start result category shared with future qualified helper adapters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttemptOutcome {
+    /// No native/device operation started.
+    NotStarted,
+    /// Native work started but its result cannot be confirmed; never retry implicitly.
+    OutcomeUnknown,
+    /// A command completed with an observed exit.
+    Completed(Option<i32>),
+}
+impl AttemptOutcome {
+    /// Choose the shared child-result event; no-start has no child-result transition.
+    #[implements("FR-003-AC-10")]
+    pub fn transition(self) -> Option<Transition> {
+        match self { Self::NotStarted => None, Self::OutcomeUnknown => Some(Transition::Interrupted), Self::Completed(Some(0)) => Some(Transition::ChildSuccess), Self::Completed(_) => Some(Transition::ChildFailure) }
+    }
+}
 /// The single transition definition used by every workflow route.
 ///
 /// Evidence-specific guards are checked by the workflow before emitting an event.
@@ -540,7 +557,7 @@ impl ReplayStore {
         })
     }
     /// Atomically consume a valid single-use statement after signature/trust checks.
-    #[implements("FR-002-AC-2", "FR-002-AC-3")]
+    #[implements("FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
     pub fn consume(&self, request: &Request, audience: &str, now: u64) -> Result<()> {
         request.validate()?;
         request.statement.check_policy(audience, now)?;
@@ -558,7 +575,8 @@ impl ReplayStore {
                 entries: Vec::new(),
             }
         };
-        if record.version != 1 || record.entries.len() > 8192 {
+        if record.version != 1 || record.entries.len() > 8192 || record.high_water > crate::statement::MAX_TIME
+            || record.entries.iter().any(|e| !crate::statement::is_digest(&e.key) || e.expires_at == 0 || e.expires_at > crate::statement::MAX_TIME) {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 "replay store version or bound invalid",

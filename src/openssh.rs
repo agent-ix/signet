@@ -48,6 +48,8 @@ pub enum AuthenticatorClass {
     YubikeyFido2,
     /// Operator-declared native macOS Secure Enclave route.
     MacosSeBiometric,
+    /// Declared Windows Hello TPM class; platform support remains unqualified.
+    WindowsHelloTpm,
 }
 impl SignerMode {
     /// Enrollment declaration; never derived from flags.
@@ -83,21 +85,7 @@ impl Flags {
         if records.next().is_some() {
             return Self::default();
         }
-        let value = line
-            .trim_end_matches('\r')
-            .strip_prefix(prefix)
-            .and_then(|rest| {
-                let (counter, flags) = rest.split_once(", flags = 0x")?;
-                if counter.is_empty()
-                    || !counter.bytes().all(|b| b.is_ascii_digit())
-                    || flags.is_empty()
-                    || flags.len() > 2
-                    || !flags.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return None;
-                }
-                u8::from_str_radix(flags, 16).ok()
-            });
+        let value = flags_line(line.trim_end_matches('\r'));
         Self { raw: value }
     }
     /// Observed FIDO user presence; absent diagnostics remain unknown.
@@ -110,11 +98,64 @@ impl Flags {
     }
     /// EA-compatible gesture; raw flags retain the unknown/zero distinction.
     pub fn ea_gesture(self) -> &'static str {
+        self.evidenced_gesture().as_str()
+    }
+    /// Shared gesture enum; the legacy and product adapters use the same bit mapping.
+    pub fn evidenced_gesture(self) -> EvidencedGesture {
         match (self.user_present(), self.user_verified()) {
-            (Some(true), Some(true)) => "device_touch_and_pin",
-            (Some(true), _) => "device_touch",
-            _ => "none",
+            (Some(true), Some(true)) => EvidencedGesture::DeviceTouchAndPin,
+            (Some(true), _) => EvidencedGesture::DeviceTouch,
+            _ => EvidencedGesture::None,
         }
+    }
+}
+fn flags_line(line: &str) -> Option<u8> {
+    let rest = line.strip_prefix("debug2: sig_verify: signature details: counter = ")?;
+    let (counter, flags) = rest.split_once(", flags = 0x")?;
+    if counter.is_empty() || !counter.bytes().all(|b| b.is_ascii_digit()) || flags.is_empty() || flags.len()>2 || !flags.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    u8::from_str_radix(flags,16).ok()
+}
+/// EA wire-compatible gesture evidence; and_pin means FIDO user verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidencedGesture {
+    /// Presence and user verification by PIN or biometric.
+    DeviceTouchAndPin,
+    /// Presence without observed user verification.
+    DeviceTouch,
+    /// No established presence evidence.
+    None,
+}
+impl EvidencedGesture {
+    /// Stable legacy wire spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self { Self::DeviceTouchAndPin => "device_touch_and_pin", Self::DeviceTouch => "device_touch", Self::None => "none" }
+    }
+    /// EA compatibility policy: first valid record wins; malformed records are skipped.
+    #[implements("FR-003-AC-8")]
+    pub fn from_verify_stderr(stderr: &[u8]) -> Self {
+        let raw = String::from_utf8_lossy(stderr).lines().find_map(|line| flags_line(line.trim_end_matches('\r')));
+        Flags {raw}.evidenced_gesture()
+    }
+}
+/// EA-compatible accepted auxiliary verifier observation, independent fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SshVerificationObservation {
+    /// Gesture from successful trust-verification stderr, independent of lookup.
+    pub gesture: EvidencedGesture,
+    /// Unique canonical fingerprint, absent for missing/ambiguous stdout.
+    pub fingerprint: Option<String>,
+}
+impl SshVerificationObservation {
+    /// Extract successful Git SSHSIG diagnostics, preserving legacy flags policy.
+    #[implements("FR-003-AC-7", "FR-003-AC-8")]
+    pub fn from_successful_output(stdout: &[u8], stderr: &[u8], principal: &str) -> Self {
+        Self { gesture: EvidencedGesture::from_verify_stderr(stderr), fingerprint: successful_fingerprint(stdout, principal, "git") }
+    }
+    /// A failed auxiliary trust-verifier run evidences neither gesture nor key.
+    #[implements("FR-003-AC-8")]
+    pub fn from_auxiliary_output(exit: Option<i32>, stdout: &[u8], stderr: &[u8], principal: &str) -> Self {
+        if exit == Some(0) { Self::from_successful_output(stdout,stderr,principal) } else { Self { gesture: EvidencedGesture::None, fingerprint: None } }
     }
 }
 /// Independent result of cryptographic and local identity verification.
@@ -129,14 +170,27 @@ pub struct Verification {
     pub fingerprint: Option<String>,
     /// Independent signature flags; no counter replay inference.
     pub flags: Flags,
+    /// Strict flags from successful trust-verification diagnostics, separately sourced.
+    pub trust_flags: Flags,
     /// OpenSSH check-novalidate exit, null if terminated by signal.
     pub check_exit: Option<i32>,
+    /// Raw check output, retained privately and never exported.
+    pub check_stdout: String,
+    /// Raw check diagnostics, independent from trust-verifier diagnostics.
+    pub check_stderr: String,
     /// OpenSSH trust-verification exit.
     pub verify_exit: Option<i32>,
     /// Raw output retained only in private session data.
     pub verify_stdout: String,
     /// Raw diagnostics retained only in private session data.
     pub verify_stderr: String,
+}
+impl Verification {
+    /// EA's auxiliary trust-verification policy, distinct from raw check flags.
+    #[implements("FR-003-AC-8")]
+    pub fn ea_observation(&self, principal: &str) -> SshVerificationObservation {
+        SshVerificationObservation::from_auxiliary_output(self.verify_exit, self.verify_stdout.as_bytes(), self.verify_stderr.as_bytes(), principal)
+    }
 }
 /// Pinned executable and bounded noninteractive process policy.
 #[derive(Clone, Debug)]
@@ -379,8 +433,31 @@ impl OpenSsh {
         expected_fingerprint: &str,
         allowed_signers: &[u8],
     ) -> Result<Verification> {
-        validate_atom(namespace)?;
-        validate_atom(principal)?;
+        if !is_fingerprint(expected_fingerprint) {
+            return Err(Error::new(ErrorCode::Invalid, "invalid expected fingerprint"));
+        }
+        let mut observation = self.observe_raw(payload, signature, namespace, principal, allowed_signers)?;
+        observation.principal_trusted &= observation.fingerprint.as_deref() == Some(expected_fingerprint);
+        Ok(observation)
+    }
+    /// Observe original SSHSIG bytes without requiring an expected key identity.
+    ///
+    /// Trust-verifier success and diagnostic flags remain independent of stdout
+    /// fingerprint lookup. Product callers use `verify_raw` for exact-key matching.
+    #[implements("FR-003-AC-6", "FR-003-AC-7", "FR-003-AC-8")]
+    pub fn observe_raw(
+        &self,
+        payload: &[u8],
+        signature: &[u8],
+        namespace: &str,
+        principal: &str,
+        allowed_signers: &[u8],
+    ) -> Result<Verification> {
+        for argument in [namespace, principal] {
+            if argument.is_empty() || argument.len() > crate::statement::MAX_INPUT || argument.contains('\0') {
+                return Err(Error::new(ErrorCode::Invalid, "raw verification arguments must be nonempty, NUL-free and bounded"));
+            }
+        }
         if payload.len() > crate::statement::MAX_INPUT
             || signature.len() > 65536
             || allowed_signers.len() > crate::statement::MAX_INPUT
@@ -388,12 +465,6 @@ impl OpenSsh {
             return Err(Error::new(
                 ErrorCode::Oversized,
                 "verification input exceeds protocol bounds",
-            ));
-        }
-        if !is_fingerprint(expected_fingerprint) {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "invalid expected fingerprint",
             ));
         }
         let directory = tempfile::tempdir()?;
@@ -408,7 +479,7 @@ impl OpenSsh {
             .args(["-Y", "check-novalidate", "-vv", "-n", namespace, "-s"])
             .arg(&sig)
             .stdin(File::open(&message)?);
-        let (check_exit, _, check_stderr) = self.capture(check)?;
+        let (check_exit, check_stdout, check_stderr) = self.capture(check)?;
         let mut verify = self.command();
         verify
             .args(["-Y", "verify", "-vv", "-f"])
@@ -425,16 +496,17 @@ impl OpenSsh {
         let signature_valid = check_exit == Some(0);
         Ok(Verification {
             signature_valid,
-            principal_trusted: signature_valid
-                && verify_exit == Some(0)
-                && fingerprint.as_deref() == Some(expected_fingerprint),
+            principal_trusted: signature_valid && verify_exit == Some(0),
             fingerprint,
             flags: if signature_valid {
                 Flags::from_verify_stderr(&check_stderr)
             } else {
                 Flags::default()
             },
+            trust_flags: if verify_exit == Some(0) { Flags::from_verify_stderr(&stderr) } else { Flags::default() },
             check_exit,
+            check_stdout: String::from_utf8_lossy(&check_stdout).into_owned(),
+            check_stderr: String::from_utf8_lossy(&check_stderr).into_owned(),
             verify_exit,
             verify_stdout: String::from_utf8_lossy(&stdout).into_owned(),
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),

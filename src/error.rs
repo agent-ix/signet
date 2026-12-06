@@ -37,6 +37,8 @@ pub enum ErrorCode {
     Terminal,
     /// An operator cancelled the operation.
     Cancelled,
+    /// Native biometric authentication is locked out; no implicit retry.
+    BiometricLockout,
 }
 impl ErrorCode {
     /// Every code, in catalog order.
@@ -57,6 +59,7 @@ impl ErrorCode {
             Self::Storage,
             Self::Terminal,
             Self::Cancelled,
+            Self::BiometricLockout,
         ]
     }
     /// Stable machine name.
@@ -77,6 +80,7 @@ impl ErrorCode {
             Self::Storage => "storage",
             Self::Terminal => "terminal",
             Self::Cancelled => "cancelled",
+            Self::BiometricLockout => "biometric_lockout",
         }
     }
     /// Resolve a stable name.
@@ -102,7 +106,8 @@ impl ErrorCode {
             | Self::Interrupted
             | Self::Unavailable
             | Self::Timeout
-            | Self::Cancelled => Outcome::Refused,
+            | Self::Cancelled
+            | Self::BiometricLockout => Outcome::Refused,
         }
     }
 }

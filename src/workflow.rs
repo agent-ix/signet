@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
 use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, SignerMode, Verification};
 use crate::session::{
-    self, ArtifactManifest, OperationKind, OperatorAction, Provenance, ReplayStore, Session, SessionRecord, Stage, Transition,
+    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore, Session, SessionRecord, Stage, Transition,
 };
 use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
 use crate::{Error, ErrorCode, Result};
@@ -161,17 +161,13 @@ pub fn run_enrollment(
                 session.record_mut().command_exit = exit;
             }
             Err(error) => {
-                session.transition(Transition::Interrupted)?;
+                observe_attempt(session, AttemptOutcome::OutcomeUnknown)?;
                 session.save()?;
                 return Err(error);
             }
         }
     }
-    session.transition(if session.record().command_exit == Some(0) {
-        Transition::ChildSuccess
-    } else {
-        Transition::ChildFailure
-    })?;
+    observe_attempt(session, AttemptOutcome::Completed(session.record().command_exit))?;
     session.save()?;
     reconcile_enrollment(session, tool)
 }
@@ -317,6 +313,10 @@ fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     }
     Ok(())
 }
+fn observe_attempt(session: &mut Session, outcome: AttemptOutcome) -> Result<()> {
+    if let Some(event) = outcome.transition() { session.transition(event)?; }
+    Ok(())
+}
 /// Run one explicit signature; never replay after an attempted operation.
 #[implements("FR-004-AC-1", "FR-004-AC-2", "FR-004-AC-5")]
 pub fn sign(
@@ -366,14 +366,10 @@ pub fn sign(
     match result {
         Ok(exit) => {
             session.record_mut().command_exit = exit;
-            session.transition(if exit == Some(0) {
-                Transition::ChildSuccess
-            } else {
-                Transition::ChildFailure
-            })?;
+            observe_attempt(session, AttemptOutcome::Completed(exit))?;
         }
         Err(error) => {
-            session.transition(Transition::Interrupted)?;
+            observe_attempt(session, AttemptOutcome::OutcomeUnknown)?;
             session.save()?;
             return Err(error);
         }

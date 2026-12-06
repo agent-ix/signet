@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod error;
+pub mod authenticator;
 pub mod identity;
 pub mod openssh;
 pub mod session;
