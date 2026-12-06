@@ -150,7 +150,11 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                     let file = format!("{name}-{width}x{height}-{mode}.svg");
                     let svg = svg(&buffer);
                     std::fs::create_dir_all(directory).unwrap();
-                    std::fs::write(Path::new(directory).join("reference.png"), include_bytes!("../assets/signet/reference.png")).unwrap();
+                    std::fs::write(
+                        Path::new(directory).join("reference.png"),
+                        include_bytes!("../assets/signet/reference.png"),
+                    )
+                    .unwrap();
                     std::fs::write(Path::new(directory).join(&file), &svg).unwrap();
                     write!(
                         gallery,
@@ -458,7 +462,7 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
 
 #[test]
 #[trace("FR-007-AC-8", "FR-007-AC-9")]
-fn orbital_frames_change_only_reserved_space_and_narrow_controls_stay_clear() {
+fn signet_shimmer_keeps_fixed_masks_and_hides_undersized_art_without_covering_controls() {
     fn dots(buffer: &Buffer) -> usize {
         buffer
             .content()
@@ -478,11 +482,16 @@ fn orbital_frames_change_only_reserved_space_and_narrow_controls_stay_clear() {
             ..Dashboard::default()
         };
         let first = render(&app, 100, 32);
-        assert!(
-            dots(&first) > 20,
-            "{name}: reserved orbital illustration missing"
-        );
         let hero = matches!(app.screen.kind, ScreenKind::Overview | ScreenKind::Progress);
+        if hero {
+            assert!(dots(&first) > 150, "{name}: signet face and band missing");
+        } else {
+            assert_eq!(
+                dots(&first),
+                0,
+                "{name}: undersized sidebar art should be hidden"
+            );
+        }
         for y in 0..32 {
             for x in 0..100 {
                 if first[(x, y)]
@@ -494,13 +503,20 @@ fn orbital_frames_change_only_reserved_space_and_narrow_controls_stay_clear() {
                 }
             }
         }
-        app.tick = 20;
+        app.tick = 6;
         let later = render(&app, 100, 32);
-        assert_ne!(first, later, "{name}: illustration did not animate");
+        if hero {
+            assert_ne!(first, later, "{name}: brightness did not shimmer");
+        }
         for y in 2..32 {
             for x in 0..100 {
                 let a = &first[(x, y)];
                 let b = &later[(x, y)];
+                assert_eq!(
+                    a.symbol(),
+                    b.symbol(),
+                    "{name}: shimmer moved a glyph at {x}/{y}"
+                );
                 if a != b {
                     let is_dot = |s: &str| {
                         s == " " || s.chars().all(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
@@ -517,7 +533,11 @@ fn orbital_frames_change_only_reserved_space_and_narrow_controls_stay_clear() {
         assert!(!text(&narrow).contains("WORKFLOW"));
         app.color = false;
         let mono = render(&app, 100, 32);
-        assert!(dots(&mono) > 20);
+        if hero {
+            assert!(dots(&mono) > 150);
+        } else {
+            assert_eq!(dots(&mono), 0);
+        }
         assert!(mono
             .content()
             .iter()

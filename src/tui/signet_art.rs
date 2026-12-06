@@ -172,6 +172,27 @@ mod tests {
             "metal band below the face missing: {lower_band}"
         );
         assert!(opening <= 3, "dark ring opening filled: {opening}");
+        if let Some(directory) = std::env::var_os("SIGNET_TUI_PREVIEW_DIR") {
+            let mut terminal = Terminal::new(TestBackend::new(56, 28)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, frame.area(), 0, true))
+                .unwrap();
+            let mask = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(56)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                std::path::Path::new(&directory).join("signet-mask-56x28.txt"),
+                mask,
+            )
+            .unwrap();
+        }
     }
 
     #[test]
