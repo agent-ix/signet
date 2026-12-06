@@ -31,7 +31,9 @@ fn encode(rgb: &[u8], width: u16, height: u16) -> io::Result<(Crop, Vec<Point>)>
     }
     let background = rgb.get(..3).ok_or_else(|| invalid("missing background"))?;
     let mask: Vec<bool> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|pixel| {
             pixel
                 .iter()
