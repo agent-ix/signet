@@ -881,15 +881,13 @@ fn completed_checkpoint_shapes_require_observations_bindings_and_existing_artifa
 
 #[test]
 #[trace("FR-004-AC-8", "FR-004-AC-10")]
-fn direct_publication_refuses_another_working_tool_or_version_before_mutation() {
+fn direct_publication_refuses_tool_path_or_version_drift_before_mutation() {
     let fixture = Fixture::new();
-    let alternate = fixture.directory.path().join("alternate-tools");
-    std::fs::create_dir(&alternate).unwrap();
-    std::fs::copy("/usr/bin/ssh-keygen", alternate.join("ssh-keygen")).unwrap();
-    std::fs::copy("/usr/bin/ssh", alternate.join("ssh")).unwrap();
-    let other = ix_signet::openssh::OpenSsh::new(&alternate.join("ssh-keygen")).unwrap();
     assert_eq!(
-        other.fingerprint(&fixture.enrollment.public_key).unwrap(),
+        fixture
+            .tool
+            .fingerprint(&fixture.enrollment.public_key)
+            .unwrap(),
         fixture.enrollment.fingerprint
     );
     for changed_version in [false, true] {
@@ -902,23 +900,20 @@ fn direct_publication_refuses_another_working_tool_or_version_before_mutation() 
         .unwrap();
         workflow::run_enrollment(&mut selected, &fixture.tool, PromptMode::BatchFixture, None)
             .unwrap();
-        if changed_version {
-            selected = rewrite_checkpoint(selected, |r| {
+        selected = rewrite_checkpoint(selected, |r| {
+            if changed_version {
                 r.provenance.version = "different selected version".into()
-            });
-        }
+            } else {
+                r.provenance.keygen = fixture.directory.path().join("previous-selected-keygen");
+            }
+        });
         let before = std::fs::read(selected.directory().join("session.json")).unwrap();
         let target = fixture
             .directory
             .path()
             .join(format!("must-not-publish-{changed_version}"));
-        let tool = if changed_version {
-            &fixture.tool
-        } else {
-            &other
-        };
         assert_eq!(
-            workflow::publish_enrollment(&mut selected, tool, &LocalPolicy::new(&target))
+            workflow::publish_enrollment(&mut selected, &fixture.tool, &LocalPolicy::new(&target))
                 .unwrap_err()
                 .code,
             ErrorCode::Identity
