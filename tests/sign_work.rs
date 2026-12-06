@@ -202,3 +202,31 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
         serde_json::from_slice(&std::fs::read(directory.join("session.json")).unwrap()).unwrap();
     assert_eq!(persisted.stage, Stage::AwaitingHuman);
 }
+
+#[test]
+#[trace("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5", "FR-004-AC-9")]
+fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
+    let fixture = Fixture::new();
+    let mut selected = fixture.request();
+    let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
+    let ticket = workflow::begin_sign_work(
+        &mut selected,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    let evidence =
+        CompletionEvidence::observed(Some(0)).with_operator_action(OperatorAction::Confirmed);
+    let error = ticket
+        .complete_guarded(&fixture.tool, &fixture.policy, evidence, &|| {
+            Err(Error::new(ErrorCode::Timeout, "phase deadline expired"))
+        })
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(selected.record().stage, Stage::UnknownInteraction);
+    assert_eq!(selected.record().command_exit, Some(0));
+    assert_eq!(selected.record().operator_action, OperatorAction::Confirmed);
+    assert!(selected.record().verification.is_none());
+}

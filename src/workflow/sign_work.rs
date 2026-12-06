@@ -167,9 +167,9 @@ pub fn begin_sign_work_guarded<'s>(
 }
 
 #[implements("FR-011-AC-2", "FR-011-AC-5", "FR-004-AC-5")]
-fn guarded_failure(exit: Option<i32>, error: Error) -> CompletionEvidence {
+fn guarded_failure(mut evidence: CompletionEvidence, error: Error) -> CompletionEvidence {
     let cancelled = error.code == ErrorCode::Cancelled;
-    let evidence = CompletionEvidence::unknown(exit, error);
+    evidence.failure = Some(error);
     if cancelled {
         evidence.with_operator_action(OperatorAction::CancelAttempted)
     } else {
@@ -231,17 +231,15 @@ impl WorkTicket<'_> {
             return self.complete(tool, policy, evidence);
         }
         if let Err(error) = check() {
-            return self.complete(tool, policy, guarded_failure(evidence.command_exit, error));
+            return self.complete(tool, policy, guarded_failure(evidence, error));
         }
         let observed = inspect_sign_session(self.session, tool, policy);
         if let Err(error) = check() {
-            return self.complete(tool, policy, guarded_failure(evidence.command_exit, error));
+            return self.complete(tool, policy, guarded_failure(evidence, error));
         }
         let observed = match observed {
             Ok(observed) => observed,
-            Err(error) => {
-                return self.complete(tool, policy, guarded_failure(evidence.command_exit, error))
-            }
+            Err(error) => return self.complete(tool, policy, guarded_failure(evidence, error)),
         };
         self.persist_completion(evidence)?;
         apply_sign_observation(self.session, observed)
