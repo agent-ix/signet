@@ -170,7 +170,8 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
     let fixture = Fixture::new();
     let mut selected = fixture.request();
     let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
-    let checkpoint = selected.directory().join("session.json");
+    let directory = selected.directory().to_owned();
+    let moved = fixture.directory.path().join("moved-session");
     let ticket = workflow::begin_sign_work(
         &mut selected,
         &fixture.tool,
@@ -179,8 +180,7 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
         OperatorAction::Unknown,
     )
     .unwrap();
-    std::fs::remove_file(&checkpoint).unwrap();
-    std::fs::create_dir(&checkpoint).unwrap();
+    std::fs::rename(&directory, &moved).unwrap();
     let error = ticket
         .complete(
             &fixture.tool,
@@ -197,4 +197,8 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
         Some("cancelled")
     );
     assert!(selected.record().verification.is_none());
+    std::fs::rename(&moved, &directory).unwrap();
+    let persisted: session::SessionRecord =
+        serde_json::from_slice(&std::fs::read(directory.join("session.json")).unwrap()).unwrap();
+    assert_eq!(persisted.stage, Stage::AwaitingHuman);
 }
