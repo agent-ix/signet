@@ -17,10 +17,24 @@ fn encode(rgb: &[u8], width: u16, height: u16) -> io::Result<(Crop, Vec<Point>)>
     if width == 0 || height == 0 || width > usize::from(SOURCE_WIDTH) || height > usize::from(SOURCE_HEIGHT)
         || rgb.len() != width * height * 3 { return Err(invalid("RGB dimensions or byte count invalid")); }
     let background = rgb.get(..3).ok_or_else(|| invalid("missing background"))?;
-    let foreground: Vec<bool> = rgb.chunks_exact(3).map(|pixel| pixel.iter().zip(background)
+    let mask: Vec<bool> = rgb.chunks_exact(3).map(|pixel| pixel.iter().zip(background)
         .any(|(channel, base)| *channel > base.saturating_add(16))).collect();
+    // Adjacent antialiased dots can touch. Identify their original local peak
+    // plateaus instead of merging a connected row into one invented large dot.
+    let intensity = |index: usize| rgb[index * 3..index * 3 + 3].iter().copied().max().unwrap_or(0);
+    let foreground: Vec<bool> = mask.iter().enumerate().map(|(index, present)| {
+        if !present { return false; }
+        let (x,y) = (index % width,index / width);
+        let peak = intensity(index);
+        (y.saturating_sub(3)..=(y+3).min(height-1)).all(|ny|
+            (x.saturating_sub(3)..=(x+3).min(width-1)).all(|nx| intensity(ny*width+nx) <= peak))
+    }).collect();
     let mut visited = vec![false; foreground.len()];
     let (mut left, mut top, mut right, mut bottom) = (width, height, 0usize, 0usize);
+    for (index, present) in mask.iter().enumerate() { if *present {
+        let (x,y) = (index % width,index / width);
+        left = left.min(x); right = right.max(x); top = top.min(y); bottom = bottom.max(y);
+    } }
     let mut points = Vec::new();
     for start in 0..foreground.len() {
         if visited[start] || !foreground[start] { continue; }
@@ -30,7 +44,6 @@ fn encode(rgb: &[u8], width: u16, height: u16) -> io::Result<(Crop, Vec<Point>)>
         let mut brightest = [0u8; 3];
         while let Some(index) = pending.pop() {
             let (x, y) = (index % width, index / width);
-            left = left.min(x); right = right.max(x); top = top.min(y); bottom = bottom.max(y);
             count += 1; sum_x += x; sum_y += y;
             if count > 256 { return Err(invalid("foreground component is larger than an individual source dot")); }
             let pixel = &rgb[index * 3..index * 3 + 3];
@@ -42,9 +55,7 @@ fn encode(rgb: &[u8], width: u16, height: u16) -> io::Result<(Crop, Vec<Point>)>
                 if foreground[next] && !visited[next] { visited[next] = true; pending.push(next); }
             }
         }
-        // Ignore isolated antialias specks; retain the brightest real dot pixel,
-        // rather than averaging it into the surrounding dark background.
-        if count < 3 { continue; }
+        // Retain source peak color instead of an antialias/background mean.
         let palette = PALETTE.iter().enumerate().min_by_key(|(_, tone)| tone.iter().zip(brightest)
             .map(|(a,b)| u32::from(a.abs_diff(b)).pow(2)).sum::<u32>()).map(|(index,_)| index)
             .ok_or_else(|| invalid("palette missing"))?;
