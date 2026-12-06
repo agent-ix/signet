@@ -1,60 +1,165 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-use crossterm::event::KeyCode;
 use ix_signet::{
     openssh::{OpenSsh, PromptMode, SignerMode},
-    tui::{self, Dashboard, TerminalOwner},
+    tui::TerminalOwner,
 };
 use ix_trace_rs::trace;
-use ratatui::{backend::TestBackend, style::Color, Terminal};
 use std::{
     io::{Read, Write},
     path::Path,
     sync::mpsc,
     time::{Duration, Instant},
 };
+
 #[test]
-#[trace("FR-007-AC-1", "FR-007-AC-2")]
-fn navigation_semantic_color_and_progress_render_consistently() {
-    let mut app = Dashboard {
-        detail: "Start with Setup.\nOne clear next action.".into(),
-        ..Dashboard::default()
+#[trace("FR-007-AC-1", "FR-007-AC-7")]
+fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back() {
+    let home = tempfile::tempdir().unwrap();
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 32,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
+    command.arg("--home");
+    command.arg(home.path());
+    command.env("TERM", "xterm-256color");
+    command.env("NO_COLOR", "1");
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        while let Ok(n) = reader.read(&mut buffer) {
+            if n == 0 || tx.send(buffer[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    // These are actual wizard routes. The sole session is created before its
+    // OpenSSH confirmation, and Esc leaves it not_started without spawning a child.
+    for (marker, keys) in [
+        ("WELCOME ABOARD", "j\r"),
+        ("Choose your signer", "\x1b"),
+        ("WELCOME ABOARD", "\r"),
+        ("Choose your signer", "\r"),
+        ("Principal to authorize", "\x1b"),
+        ("WELCOME ABOARD", "\r"),
+        ("Choose your signer", "\r"),
+        ("Principal to authorize", "\r"),
+        ("Continue to OpenSSH", "\x1b"),
+        ("WELCOME ABOARD", "jjjj\r"),
+        ("Choose a session", "\x1b"),
+        ("WELCOME ABOARD", "\x1b"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !terminal_screen(&output).contains(marker) {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!(
+                    "wizard did not reach {marker}: {}",
+                    String::from_utf8_lossy(&output)
+                );
+            }
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                output.extend(chunk);
+            }
+        }
+        writer.write_all(keys.as_bytes()).unwrap();
+        writer.flush().unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("wizard did not exit after dashboard Esc");
+        }
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+            output.extend(chunk);
+        }
     };
-    assert_eq!(app.key(KeyCode::Down), None);
-    assert_eq!(app.selected, 1);
-    app.key(KeyCode::Char('k'));
-    assert_eq!(app.selected, 0);
-    assert_eq!(app.key(KeyCode::Enter), Some(0));
-    assert_eq!(app.key(KeyCode::Esc), Some(7));
-    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    let buffer = terminal.backend().buffer();
-    let text = buffer
-        .content()
-        .iter()
-        .map(|c| c.symbol())
-        .collect::<String>();
-    assert!(text.contains("S I G N E T"));
-    assert!(text.contains("NEXT ACTION"));
-    assert!(buffer.content().iter().all(|cell| cell.fg == Color::Reset));
-    app.color = true;
-    app.busy = true;
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    assert!(terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .any(|cell| cell.fg == Color::Cyan));
-    let first = terminal.backend().buffer().clone();
-    app.tick = 1;
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    assert_ne!(&first, terminal.backend().buffer());
-    assert_eq!(
-        tui::safe_text("untrusted\x1b[31m\rforged"),
-        "untrusted\\u{1b}[31m\\rforged"
+    drop(writer);
+    drop(pair.master);
+    reader.join().unwrap();
+    assert!(status.success());
+    let output = String::from_utf8_lossy(&output);
+    assert!(
+        !output.contains("ATTENTION"),
+        "Back produced an error view: {output}"
     );
+    assert!(!output.contains("Operation needs attention"));
+    let ids = std::fs::read_dir(home.path().join("sessions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids.len(),
+        1,
+        "only the confirmation route should create a checkpoint"
+    );
+    let id = ids[0].to_str().unwrap().parse().unwrap();
+    let session = ix_signet::session::Session::open(&home.path().join("sessions"), id).unwrap();
+    assert_eq!(
+        session.record().stage,
+        ix_signet::session::Stage::NotStarted
+    );
+    assert!(!home.path().join("policy").exists());
 }
+
+// Crossterm renders cell differences with absolute cursor moves and SGR. Read
+// those cells rather than searching raw chunks, which can omit unchanged letters.
+fn terminal_screen(output: &[u8]) -> String {
+    let mut cells = vec![vec![' '; 100]; 32];
+    let (mut row, mut column) = (0usize, 0usize);
+    let text = String::from_utf8_lossy(output);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next() == Some('[') {
+                let mut parameters = String::new();
+                for code in chars.by_ref() {
+                    if ('@'..='~').contains(&code) {
+                        if code == 'H' {
+                            let mut positions = parameters.split(';');
+                            row = positions
+                                .next()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .saturating_sub(1);
+                            column = positions
+                                .next()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .saturating_sub(1);
+                        }
+                        break;
+                    }
+                    parameters.push(code);
+                }
+            }
+        } else if c >= ' ' && !c.is_control() {
+            if let Some(cell) = cells.get_mut(row).and_then(|line| line.get_mut(column)) {
+                *cell = c;
+            }
+            column = column.saturating_add(1);
+        }
+    }
+    cells
+        .into_iter()
+        .flat_map(|row| row.into_iter().chain(['\n']))
+        .collect()
+}
+
 #[test]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "NFR-001-M-1")]
 fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel() {

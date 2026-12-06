@@ -14,14 +14,7 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ix_trace_rs::implements;
-use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Constraint, Layout},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
-    Frame, Terminal,
-};
+use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
 use crate::identity::{IdentityPolicy, LocalPolicy};
@@ -30,132 +23,33 @@ use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
 use crate::{workflow, Error, ErrorCode, Result};
 
-const ACTIONS: [&str; 8] = [
-    "Setup & capabilities",
-    "Enroll a signer",
-    "Create a request",
-    "Sign a request",
-    "Verify a response",
-    "Status & resume",
-    "Export evidence",
-    "Exit",
-];
-const SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
-/// Pure dashboard selection shared by the interactive loop and renderer tests.
-#[derive(Default)]
-pub struct Dashboard {
-    /// Selected action index.
-    pub selected: usize,
-    /// Safe workflow detail shown in the main panel.
-    pub detail: String,
-    /// Whether semantic color is permitted.
-    pub color: bool,
-    /// Progress tick while noninteractive work runs.
-    pub tick: usize,
-    /// Whether a noninteractive task is running.
-    pub busy: bool,
-    /// Vertical detail offset, controlled by Page Up/Down.
-    pub scroll: u16,
+mod view;
+pub use view::{
+    draw, safe_text, Controls, Dashboard, Interaction, Screen, ScreenKind, Section, Tone,
+};
+
+/// Back is a UI navigation outcome, distinct from a device or workflow failure.
+enum FlowError {
+    Back,
+    Failed(Error),
 }
-impl Dashboard {
-    /// Apply menu navigation; returns the selected action on Enter.
-    #[implements("FR-007-AC-1")]
-    pub fn key(&mut self, key: KeyCode) -> Option<usize> {
-        match key {
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1) % ACTIONS.len()
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.selected = (self.selected + ACTIONS.len() - 1) % ACTIONS.len()
-            }
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
-            KeyCode::Enter => return Some(self.selected),
-            KeyCode::Esc | KeyCode::Char('q') => return Some(7),
-            _ => {}
-        }
-        None
+impl From<Error> for FlowError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
     }
 }
-fn accent(color: bool) -> Style {
-    if color {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default()
+impl From<std::io::Error> for FlowError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(error.into())
     }
 }
-/// Escape untrusted paths/tool output before terminal placement.
-pub fn safe_text(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if c == '\n' || (' '..='~').contains(&c) || matches!(c, '↑' | '↓' | '›' | '…' | '·')
-            {
-                c.to_string().chars().collect::<Vec<_>>()
-            } else {
-                c.escape_default().collect()
-            }
-        })
-        .collect()
+impl From<serde_json::Error> for FlowError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Failed(error.into())
+    }
 }
-/// Render the main dashboard without choosing a terminal backend.
-#[implements("FR-007-AC-1", "FR-007-AC-2")]
-pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
-    let outer = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Min(10),
-        Constraint::Length(3),
-    ])
-    .margin(1)
-    .split(frame.area());
-    let header = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled(
-                " S I G N E T ",
-                accent(app.color).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Human presence · exact meaning"),
-        ]),
-        Line::from("  Local signing, clear evidence, resumable work"),
-    ]);
-    frame.render_widget(header, outer[0]);
-    let columns = Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(outer[1]);
-    let items: Vec<ListItem<'_>> = ACTIONS
-        .iter()
-        .enumerate()
-        .map(|(i, name)| ListItem::new(format!("  {:02}  {name}", i + 1)))
-        .collect();
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .title(" WORKFLOW ")
-                .borders(Borders::ALL)
-                .border_style(accent(app.color)),
-        )
-        .highlight_symbol("› ")
-        .highlight_style(accent(app.color).add_modifier(Modifier::BOLD));
-    let mut state = ListState::default();
-    state.select(Some(app.selected));
-    frame.render_stateful_widget(list, columns[0], &mut state);
-    let title = if app.busy {
-        format!(" {} WORKING ", SPINNER[app.tick % SPINNER.len()])
-    } else {
-        " NEXT ACTION ".into()
-    };
-    frame.render_widget(
-        Paragraph::new(safe_text(&app.detail))
-            .scroll((app.scroll, 0))
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(title)
-                    .borders(Borders::ALL)
-                    .border_style(accent(app.color)),
-            ),
-        columns[1],
-    );
-    frame.render_widget(Paragraph::new(" ↑↓ / j k  Navigate     Enter Continue   PgUp/PgDn Details   Esc/q Exit\n Secrets stay in OpenSSH. A valid signature does not prove trusted display.").style(accent(app.color)), outer[2]);
-}
+type FlowResult<T> = std::result::Result<T, FlowError>;
+
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
 pub struct TerminalOwner {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -242,14 +136,20 @@ impl TerminalOwner {
             .map_err(terminal_error)?;
         Ok(())
     }
+    #[implements("FR-007-AC-2", "FR-007-AC-5")]
     fn progress<T: Send>(
         &mut self,
         app: &mut Dashboard,
         label: &str,
         operation: impl FnOnce() -> Result<T> + Send,
     ) -> Result<T> {
-        app.busy = true;
-        app.detail = label.into();
+        app.scroll = 0;
+        app.screen = Screen {
+            kind: ScreenKind::Progress,
+            title: "Working".into(),
+            sections: vec![Section::Text(label.into())],
+            controls: Controls::Wait,
+        };
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(1);
             scope.spawn(move || {
@@ -269,76 +169,61 @@ impl TerminalOwner {
                 }
             }
         });
-        app.busy = false;
         result
     }
-    fn ask(&mut self, app: &mut Dashboard, label: &str, default: &str) -> Result<String> {
+    #[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    fn ask(&mut self, app: &mut Dashboard, label: &str, default: &str) -> FlowResult<String> {
         app.scroll = 0;
-        let mut value = default.to_owned();
+        app.screen = Screen::form(label, default);
         loop {
-            app.detail = format!("{label}\n\n> {value}\n\nEnter  Continue     Esc  Cancel\nPublic fields only. Never enter a PIN or passphrase here.");
             self.render(app)?;
             if let Event::Key(key) = event::read().map_err(terminal_error)? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match key.code {
-                    KeyCode::Esc => {
-                        return Err(Error::new(
-                            ErrorCode::Cancelled,
-                            "workflow cancelled before its next operation",
-                        ))
+                match app.interact(key.code) {
+                    Interaction::Back => return Err(FlowError::Back),
+                    Interaction::Submit => {
+                        if let Controls::Input { value } = &app.screen.controls {
+                            return Ok(value.clone());
+                        }
                     }
-                    KeyCode::Enter if !value.is_empty() => return Ok(value),
-                    KeyCode::Backspace => {
-                        value.pop();
-                    }
-                    KeyCode::Char(c) if (' '..='~').contains(&c) && value.len() < 4096 => {
-                        value.push(c)
-                    }
-                    _ => {}
+                    Interaction::Pending => {}
                 }
             }
         }
     }
-    fn choose(&mut self, app: &mut Dashboard, title: &str, options: &[&str]) -> Result<usize> {
-        let mut selected = 0;
+    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    fn choose(&mut self, app: &mut Dashboard, title: &str, options: &[&str]) -> FlowResult<usize> {
+        self.choose_screen(
+            app,
+            Screen::choice(ScreenKind::Choice, title, Vec::new(), options),
+        )
+    }
+    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    fn choose_screen(&mut self, app: &mut Dashboard, screen: Screen) -> FlowResult<usize> {
         app.scroll = 0;
+        app.screen = screen;
         loop {
-            app.detail = format!(
-                "{title}\n\n{}\n\n↑↓ Select   PgUp/PgDn Details   Enter Continue   Esc Cancel",
-                options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| format!("{} {}", if selected == i { "›" } else { " " }, v))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
             self.render(app)?;
             if let Event::Key(key) = event::read().map_err(terminal_error)? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match key.code {
-                    KeyCode::Down | KeyCode::Char('j') => selected = (selected + 1) % options.len(),
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        selected = (selected + options.len() - 1) % options.len()
+                match app.interact(key.code) {
+                    Interaction::Back => return Err(FlowError::Back),
+                    Interaction::Submit => {
+                        if let Controls::Choices { selected, .. } = app.screen.controls {
+                            return Ok(selected);
+                        }
                     }
-                    KeyCode::PageDown => app.scroll = app.scroll.saturating_add(8),
-                    KeyCode::PageUp => app.scroll = app.scroll.saturating_sub(8),
-                    KeyCode::Enter => {
-                        app.scroll = 0;
-                        return Ok(selected);
-                    }
-                    KeyCode::Esc => {
-                        return Err(Error::new(ErrorCode::Cancelled, "selection cancelled"))
-                    }
-                    _ => {}
+                    Interaction::Pending => {}
                 }
             }
         }
     }
-    fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> Result<Uuid> {
+    #[implements("FR-007-AC-5", "FR-007-AC-7")]
+    fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> FlowResult<Uuid> {
         let mut ids = Vec::new();
         if root.exists() {
             for entry in std::fs::read_dir(root)? {
@@ -357,7 +242,8 @@ impl TerminalOwner {
             return Err(Error::new(
                 ErrorCode::Interrupted,
                 "No sessions yet. Enroll a signer, then create a request.",
-            ));
+            )
+            .into());
         }
         let names: Vec<String> = ids.iter().map(ToString::to_string).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -368,7 +254,7 @@ impl TerminalOwner {
         )?;
         ids.get(selected)
             .copied()
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "session selection unavailable"))
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "session selection unavailable").into())
     }
 }
 impl Drop for TerminalOwner {
@@ -387,12 +273,153 @@ impl Drop for TerminalOwner {
 fn terminal_error(_: io::Error) -> Error {
     Error::new(ErrorCode::Terminal, "terminal operation failed")
 }
+#[implements("FR-007-AC-5", "FR-007-AC-7")]
+fn welcome_screen() -> Screen {
+    Screen::new(
+        ScreenKind::Welcome,
+        "Start a workflow",
+        vec![
+            Section::Heading("WELCOME ABOARD".into()),
+            Section::Text(
+                "Start with Setup to inspect local capabilities, then enroll one signer.".into(),
+            ),
+            Section::Heading("PICK UP WHERE YOU LEFT OFF".into()),
+            Section::Text(
+                "Status & resume inspects saved artifacts without repeating a device operation."
+                    .into(),
+            ),
+            Section::Note("Choose a workflow with the arrow keys and Enter.".into()),
+        ],
+    )
+}
+#[implements("FR-007-AC-5")]
+fn field(label: &str, value: String) -> Section {
+    Section::Field {
+        label: label.into(),
+        value,
+    }
+}
+#[implements("FR-007-AC-5")]
+fn status(label: &str, value: &str, tone: Tone) -> Section {
+    Section::Status {
+        label: label.into(),
+        value: value.into(),
+        tone,
+    }
+}
+#[implements("FR-007-AC-5")]
+fn check(label: &str, value: bool) -> Section {
+    status(
+        label,
+        if value { "yes" } else { "no" },
+        if value { Tone::Positive } else { Tone::Caution },
+    )
+}
+#[implements("FR-007-AC-5")]
+fn observed_flag(label: &str, value: Option<bool>) -> Section {
+    match value {
+        Some(value) => check(label, value),
+        None => status(label, "not observed", Tone::Neutral),
+    }
+}
+#[implements("FR-007-AC-5")]
+fn setup_screen(report: &workflow::SetupReport) -> Screen {
+    Screen::new(
+        ScreenKind::Setup,
+        "Local capabilities",
+        vec![
+            Section::Heading("TOOLS & PROVIDERS".into()),
+            field("OpenSSH", report.openssh_version.clone()),
+            field("Executable", report.keygen.display().to_string()),
+            check("Software", report.software),
+            field("YubiKey prerequisites", report.yubikey.into()),
+            check(
+                "Native existing identity route",
+                report.macos_native_existing_identity,
+            ),
+            check("Trusted display available", report.trusted_display),
+            Section::Heading("NEXT ACTION".into()),
+            Section::Text("Enroll one signer.".into()),
+        ],
+    )
+}
+#[implements("FR-007-AC-5")]
+fn verification_screen(report: &workflow::PublicVerification) -> Screen {
+    Screen::new(
+        ScreenKind::Evidence,
+        "Response verification",
+        vec![
+            Section::Heading("INDEPENDENT CHECKS".into()),
+            check("Accepted", report.accepted),
+            check("Signature valid", report.signature_valid),
+            check("Principal trusted", report.principal_trusted),
+            observed_flag("User presence (UP)", report.user_present),
+            observed_flag("User verification (UV)", report.user_verified),
+            check("Display digest bound", report.display_digest_bound),
+            check("Trusted display available", report.trusted_display),
+        ],
+    )
+}
+#[implements("FR-007-AC-5")]
+fn session_screen(record: &session::SessionRecord) -> Screen {
+    use session::Stage;
+    let tone = match record.stage {
+        Stage::Verified | Stage::Published => Tone::Positive,
+        Stage::ObservedFailure => Tone::Negative,
+        Stage::AwaitingHuman | Stage::UnknownInteraction | Stage::Publishing => Tone::Caution,
+        Stage::NotStarted | Stage::ObservedSuccess | Stage::ReadyToPublish => Tone::Neutral,
+    };
+    Screen::new(
+        ScreenKind::Session,
+        "Saved operation",
+        vec![
+            field("Session", record.session_id.to_string()),
+            status("Stage", &format!("{:?}", record.stage), tone),
+            field("Human report", format!("{:?}", record.operator_action)),
+            Section::Heading("NEXT ACTION".into()),
+            Section::Text(record.pending_action.clone()),
+        ],
+    )
+}
+#[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-6")]
+fn signing_confirmation(text: &str) -> Screen {
+    Screen::choice(
+        ScreenKind::Confirm,
+        "Review the exact request",
+        vec![
+            Section::Heading("EXACT REQUEST".into()),
+            Section::ExactText(text.into()),
+            Section::Note("OpenSSH will mask file passphrase/PIN; touch is separate.".into()),
+        ],
+        &["Sign this exact request", "Back"],
+    )
+}
+#[implements("FR-007-AC-5", "FR-007-AC-7")]
+fn finish_action(result: FlowResult<Screen>) -> Screen {
+    match result {
+        Ok(screen) => screen,
+        Err(FlowError::Back) => welcome_screen(),
+        Err(FlowError::Failed(error)) => Screen::new(
+            ScreenKind::Error,
+            "Operation needs attention",
+            vec![
+                status("Operation error", &error.to_string(), Tone::Negative),
+                Section::Heading("NEXT ACTION".into()),
+                Section::Text("Choose Status & resume to inspect any retained operation.".into()),
+            ],
+        ),
+    }
+}
 /// Start the interactive product; automation never calls this entry point.
-#[implements("FR-007-AC-1", "FR-007-AC-2")]
+#[implements("FR-007-AC-1", "FR-007-AC-2", "FR-007-AC-7")]
 pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
     let mut owner = TerminalOwner::enter()?;
-    let mut app = Dashboard { color: ix_cli_kit::streams::ColorChoice::Auto.decide(true, std::env::var_os("NO_COLOR").is_some()),
-        detail: "Welcome. Start with Setup to inspect local capabilities, then enroll one signer.\n\nSignet preserves interrupted work. Resume inspects artifacts and never repeats a device operation.\n\nUse the arrow keys and Enter to continue.".into(), ..Dashboard::default() };
+    let mut app = Dashboard {
+        color: ix_cli_kit::streams::ColorChoice::Auto
+            .decide(true, std::env::var_os("NO_COLOR").is_some()),
+        screen: welcome_screen(),
+        ..Dashboard::default()
+    };
     loop {
         owner.render(&app)?;
         if let Event::Key(key) = event::read().map_err(terminal_error)? {
@@ -411,19 +438,20 @@ pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
                 app.scroll = 0;
                 let result = action_flow(&mut owner, &mut app, action, home, tool);
                 app.scroll = 0;
-                app.detail = match result { Ok(detail) => detail, Err(error) => format!("{}\n\nYour existing operation is retained. Choose Status & resume to inspect it.", error) };
+                app.screen = finish_action(result);
             }
         }
     }
     Ok(())
 }
+#[implements("FR-007-AC-5", "FR-007-AC-7")]
 fn action_flow(
     owner: &mut TerminalOwner,
     app: &mut Dashboard,
     action: usize,
     home: &Path,
     tool: &OpenSsh,
-) -> Result<String> {
+) -> FlowResult<Screen> {
     let root = home.join("sessions");
     let policy = LocalPolicy::new(&home.join("policy"));
     match action {
@@ -433,7 +461,7 @@ fn action_flow(
                 "Inspecting OpenSSH and provider availability…",
                 || workflow::setup(tool),
             )?;
-            Ok(format!("READY\n\nOpenSSH: {}\nSoftware: available\nYubiKey: {}\nNative existing identity: {}\nTrusted display: unavailable\n\n{}", report.openssh_version, report.yubikey, report.macos_native_existing_identity, report.next_action))
+            Ok(setup_screen(&report))
         }
         1 => {
             let selected = owner.choose(
@@ -474,8 +502,10 @@ fn action_flow(
                     }),
                 )?;
             } else {
-                owner.choose(app, "OpenSSH will now own the terminal. Its file-passphrase and FIDO PIN prompts do not echo. Touch is a separate physical action.", &["Continue to OpenSSH", "Cancel"])
-                    .and_then(|selected| if selected == 0 { Ok(()) } else { Err(Error::new(ErrorCode::Cancelled, "enrollment cancelled")) })?;
+                let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Continue to OpenSSH", vec![Section::Text("OpenSSH will now own the terminal. Its file-passphrase and FIDO PIN prompts do not echo. Touch is a separate physical action.".into())], &["Continue to OpenSSH", "Back"]))?;
+                if selected != 0 {
+                    return Err(FlowError::Back);
+                }
                 owner.with_child(|| {
                     workflow::run_enrollment(&mut session, tool, PromptMode::LocalTerminal, None)
                 })?;
@@ -485,7 +515,17 @@ fn action_flow(
                 "Checking exact public identity and publishing local trust…",
                 || workflow::publish_enrollment(&mut session, tool, &policy),
             )?;
-            Ok(format!("ENROLLED\n\nPrincipal: {}\nFingerprint: {}\n\nNext: Create a request. Declared class is separate from signature evidence.", enrolled.principal, enrolled.fingerprint))
+            Ok(Screen::new(
+                ScreenKind::Result,
+                "Signer enrolled",
+                vec![
+                    field("Principal", enrolled.principal),
+                    field("Fingerprint", enrolled.fingerprint),
+                    Section::Heading("NEXT ACTION".into()),
+                    Section::Text("Create a request.".into()),
+                    Section::Note("Declared class is separate from signature evidence.".into()),
+                ],
+            ))
         }
         2 => {
             let enrollment = policy.snapshot()?.enrollment;
@@ -551,10 +591,16 @@ fn action_flow(
                 owner.progress(app, "Creating an immutable signing request…", || {
                     workflow::begin_request(&root, tool, &policy, statement, Profile::FullV1)
                 })?;
-            Ok(format!(
-                "REQUEST READY\n\n{}\nSession: {}\n\nNext: Sign a request.",
-                workflow::signing_text(&session)?,
-                session.record().session_id
+            Ok(Screen::new(
+                ScreenKind::Result,
+                "Request ready",
+                vec![
+                    field("Session", session.record().session_id.to_string()),
+                    Section::Heading("EXACT REQUEST".into()),
+                    Section::ExactText(workflow::signing_text(&session)?),
+                    Section::Heading("NEXT ACTION".into()),
+                    Section::Text("Sign a request.".into()),
+                ],
             ))
         }
         3 | 5 | 6 => {
@@ -563,15 +609,26 @@ fn action_flow(
             match action {
                 3 => {
                     let text = workflow::signing_text(&session)?;
-                    let selected = owner.choose(app, &format!("{text}\nRead the exact action above. OpenSSH will mask file passphrase/PIN; touch is separate."), &["Sign this exact request", "Cancel"])?;
+                    let selected = owner.choose_screen(app, signing_confirmation(&text))?;
                     if selected != 0 {
-                        return Err(Error::new(
-                            ErrorCode::Cancelled,
-                            "signing cancelled before OpenSSH",
-                        ));
+                        return Err(FlowError::Back);
                     }
                     owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) })?;
-                    let report = owner.choose(app, "What interaction do you report? This never changes cryptographic evidence.", &["Unknown / do not record a claim", "I completed the requested interaction", "I attempted cancellation"])?;
+                    let report = owner.choose_screen(
+                        app,
+                        Screen::choice(
+                            ScreenKind::Choice,
+                            "Report your interaction",
+                            vec![Section::Note(
+                                "This report never changes cryptographic evidence.".into(),
+                            )],
+                            &[
+                                "Unknown / do not record a claim",
+                                "I completed the requested interaction",
+                                "I attempted cancellation",
+                            ],
+                        ),
+                    )?;
                     session.report_action(
                         [
                             OperatorAction::Unknown,
@@ -593,7 +650,7 @@ fn action_flow(
                             .as_ref()
                             .is_some_and(|e| e.allowed_signers_digest.is_empty())
                     {
-                        let selected = owner.choose(app, "An exact public identity was recovered. Publishing it updates the selected fresh local trust policy; key creation is never repeated.", &["Publish this exact identity", "Leave it for later"])?;
+                        let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Publish recovered identity", vec![Section::Text("An exact public identity was recovered. Publishing it updates the selected local trust policy; key creation is never repeated.".into())], &["Publish this exact identity", "Leave it for later"]))?;
                         if selected == 0 {
                             workflow::publish_enrollment(&mut session, tool, &policy)?;
                         }
@@ -607,17 +664,14 @@ fn action_flow(
                         || workflow::export(&mut session, tool, &policy),
                     )?;
                     session::write_new(Path::new(&path), &serde_json::to_vec_pretty(&evidence)?)?;
-                    return Ok("PUBLIC EVIDENCE EXPORTED\n\nOnly allowlisted request, signature and observations were included. Keep local trust anchors independently.\n\nNext: return the public response to your requester.".into());
+                    return Ok(Screen::new(ScreenKind::Evidence, "Public evidence exported", vec![
+                        field("Output", path), Section::Text("Only allowlisted request, signature and observations were included.".into()),
+                        Section::Note("Keep local trust anchors independently.".into()),
+                        Section::Heading("NEXT ACTION".into()), Section::Text("Return the public response to your requester.".into())]));
                 }
                 _ => {}
             }
-            Ok(format!(
-                "SESSION {}\n\nStage: {:?}\nHuman report: {:?}\n\n{}",
-                id,
-                session.record().stage,
-                session.record().operator_action,
-                session.record().pending_action
-            ))
+            Ok(session_screen(session.record()))
         }
         4 => {
             let path = owner.ask(app, "Public response JSON file path", "")?;
@@ -633,8 +687,100 @@ fn action_flow(
                 "Checking signature, identity, rendering and replay policy…",
                 || workflow::verify(&response, tool, &policy, &audience, now, &replay),
             )?;
-            Ok(format!("VERIFICATION\n\nAccepted: {}\nSignature valid: {}\nPrincipal trusted: {}\nUP: {:?}   UV: {:?}\nDisplay digest bound: {}\nTrusted display: unavailable", report.accepted, report.signature_valid, report.principal_trusted, report.user_present, report.user_verified, report.display_digest_bound))
+            Ok(verification_screen(&report))
         }
-        _ => Err(Error::new(ErrorCode::Invalid, "unknown workflow action")),
+        _ => Err(Error::new(ErrorCode::Invalid, "unknown workflow action").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openssh::Flags;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-007-AC-5")]
+    fn evidence_tones_follow_independent_typed_facts() {
+        let report = workflow::PublicVerification {
+            accepted: false,
+            signature_valid: true,
+            principal_trusted: false,
+            fingerprint: Some("accepted trusted error".into()),
+            flags: Flags::default(),
+            user_present: None,
+            user_verified: Some(false),
+            declared_class: None,
+            display_digest_bound: true,
+            helper_enrollment_trusted: false,
+            trusted_display: false,
+        };
+        let screen = verification_screen(&report);
+        let facts: Vec<_> = screen
+            .sections
+            .iter()
+            .filter_map(|section| match section {
+                Section::Status { label, tone, value } => {
+                    Some((label.as_str(), *tone, value.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(facts.contains(&("Accepted", Tone::Caution, "no")));
+        assert!(facts.contains(&("Signature valid", Tone::Positive, "yes")));
+        assert!(facts.contains(&("Principal trusted", Tone::Caution, "no")));
+        assert!(facts.contains(&("User presence (UP)", Tone::Neutral, "not observed")));
+        assert!(facts.contains(&("User verification (UV)", Tone::Caution, "no")));
+        assert!(facts.contains(&("Trusted display available", Tone::Caution, "no")));
+    }
+
+    #[test]
+    #[trace("FR-007-AC-6", "FR-007-AC-7")]
+    fn exact_confirmation_and_back_do_not_flatten_workflow_failures() {
+        let text = "version: 1\ncommand: echo accepted\nspacing:  x  y\n";
+        let screen = signing_confirmation(text);
+        assert!(screen.sections.contains(&Section::ExactText(text.into())));
+        for screen in [
+            Screen::form("Principal", "operator"),
+            Screen::choice(
+                ScreenKind::Choice,
+                "Choose a signer",
+                vec![],
+                &["Software", "YubiKey"],
+            ),
+            Screen::choice(
+                ScreenKind::Choice,
+                "Choose a session",
+                vec![],
+                &["a session"],
+            ),
+            screen,
+        ] {
+            let mut app = Dashboard {
+                screen,
+                ..Dashboard::default()
+            };
+            assert_eq!(app.interact(KeyCode::Esc), Interaction::Back);
+            let result = finish_action(Err(FlowError::Back));
+            assert_eq!(result.kind, ScreenKind::Welcome);
+            assert!(!result.sections.iter().any(|s| matches!(
+                s,
+                Section::Status {
+                    tone: Tone::Negative,
+                    ..
+                }
+            )));
+        }
+        for code in [
+            ErrorCode::Cancelled,
+            ErrorCode::Interrupted,
+            ErrorCode::Signature,
+        ] {
+            // A workflow/device error, even one named Cancelled, is never UI Back.
+            let result = finish_action(Err(Error::new(code, "retained device outcome").into()));
+            assert_eq!(result.kind, ScreenKind::Error);
+            assert!(result.sections.iter().any(|s| matches!(s,
+                Section::Status { tone: Tone::Negative, value, .. } if value.contains("retained device outcome"))));
+        }
     }
 }
