@@ -46,7 +46,7 @@ self.replay_consumed implies self.verification_accepted
 | Step | Kind | Consumes | Emits | Description |
 |---|---|---|---|---|
 | select | command | | | Resolve local tool, exact identity and policy; validate strict request and immutable artifact manifest |
-| claim | command | | | Exclusively lock session; atomically claim exact request digest under this session home |
+| claim | command | | | Persist the exact request digest claim and selected session UUID before creating a signable checkpoint; signing independently requires that exact claim ownership |
 | checkpoint | command | | | Persist begin transition before any key generation or signature |
 | release_terminal | command | | | Stop parent event reads and raw/alternate mode, then inherit the local terminal |
 | attempt | wait | | | Exactly one child attempt; batch software uses null streams and monotonic deadline |
