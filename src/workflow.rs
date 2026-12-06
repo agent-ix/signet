@@ -236,12 +236,13 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     session.save()
 }
 /// Commit an observed exact identity to a new digest-bound local policy.
-#[implements("FR-005-AC-3", "FR-005-AC-5", "FR-004-AC-10")]
+#[implements("FR-005-AC-3", "FR-005-AC-5", "FR-004-AC-8", "FR-004-AC-10")]
 pub fn publish_enrollment(
     session: &mut Session,
     tool: &OpenSsh,
     policy: &LocalPolicy,
 ) -> Result<Enrollment> {
+    ensure_tool(session, tool)?;
     if session.record().kind != OperationKind::Enroll {
         return Err(Error::new(ErrorCode::Invalid, "session is not enrollment"));
     }
@@ -316,7 +317,7 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
     session.save()
 }
 /// Make a typed file request and immutable session before signing.
-#[implements("FR-001-AC-5", "FR-004-AC-1", "FR-006-AC-5")]
+#[implements("FR-001-AC-5", "FR-004-AC-1", "FR-004-AC-12", "FR-006-AC-5")]
 pub fn begin_request(
     root: &Path,
     tool: &OpenSsh,
@@ -345,10 +346,7 @@ pub fn begin_request(
     session::private_dir(root)?;
     let _request_lock = session::lock_file(&root.join("requests.lock"))?;
     let request_digest = digest(&bytes);
-    let claim = root.join(format!(
-        "request-{}",
-        request_digest.trim_start_matches("sha256:")
-    ));
+    let claim = session::request_claim_path(root, &request_digest);
     if std::fs::symlink_metadata(&claim).is_ok() {
         return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
     }
@@ -362,9 +360,12 @@ pub fn begin_request(
             .ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?
             .public_key,
     )?));
+    record.session_id = Uuid::new_v4();
+    session::write_new(&claim, record.session_id.to_string().as_bytes())?;
+    #[cfg(unix)]
+    std::fs::File::open(root)?.sync_all()?;
     let session = Session::create(root, record)?;
     session::write_new(&session.payload_path(), &bytes)?;
-    session::write_new(&claim, session.record().session_id.to_string().as_bytes())?;
     Ok(session)
 }
 #[implements("FR-004-AC-8")]
@@ -394,7 +395,8 @@ fn observe_attempt(session: &mut Session, outcome: AttemptOutcome) -> Result<()>
     "FR-004-AC-2",
     "FR-004-AC-5",
     "FR-004-AC-7",
-    "FR-004-AC-8"
+    "FR-004-AC-8",
+    "FR-004-AC-12"
 )]
 pub fn sign(
     session: &mut Session,
@@ -409,6 +411,7 @@ pub fn sign(
             "sign was already attempted; resume verifies existing artifacts without replay",
         ));
     }
+    session.check_request_claim()?;
     ensure_tool(session, tool)?;
     session.check_artifacts()?;
     let enrollment = session

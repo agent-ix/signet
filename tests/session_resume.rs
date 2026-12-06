@@ -15,6 +15,13 @@ fn rewrite_checkpoint(
     session: Session,
     change: impl FnOnce(&mut session::SessionRecord),
 ) -> Session {
+    let (root, id) = store_checkpoint(session, change);
+    Session::open(&root, id).unwrap()
+}
+fn store_checkpoint(
+    session: Session,
+    change: impl FnOnce(&mut session::SessionRecord),
+) -> (std::path::PathBuf, uuid::Uuid) {
     let id = session.record().session_id;
     let root = session.directory().parent().unwrap().to_owned();
     let path = session.directory().join("session.json");
@@ -22,7 +29,7 @@ fn rewrite_checkpoint(
     change(&mut record);
     drop(session);
     session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
-    Session::open(&root, id).unwrap()
+    (root, id)
 }
 #[test]
 #[trace("FR-004-AC-1", "FR-004-AC-2", "FR-004-AC-5")]
@@ -722,4 +729,208 @@ fn malformed_policy_and_changed_tool_version_refuse_before_an_attempt() {
     );
     assert_eq!(altered.record().stage, Stage::NotStarted);
     assert!(!altered.signature_path().exists());
+}
+
+#[test]
+#[trace("FR-004-AC-2", "FR-004-AC-12")]
+fn a_preclaim_orphan_cannot_sign_after_another_session_claims_the_request() {
+    let fixture = Fixture::new();
+    let mut orphan = fixture.request();
+    let request = orphan.record().request.clone().unwrap();
+    let claim = fixture.root.join(format!(
+        "request-{}",
+        orphan
+            .record()
+            .request_digest
+            .as_ref()
+            .unwrap()
+            .trim_start_matches("sha256:")
+    ));
+    assert_eq!(
+        std::fs::read(&claim).unwrap(),
+        orphan.record().session_id.to_string().as_bytes()
+    );
+    std::fs::remove_file(&claim).unwrap();
+    let checkpoint = std::fs::read(orphan.directory().join("session.json")).unwrap();
+    assert_eq!(
+        workflow::sign(
+            &mut orphan,
+            &fixture.tool,
+            &fixture.policy,
+            PromptMode::BatchFixture,
+            OperatorAction::Unknown
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Interrupted
+    );
+    let mut owner = workflow::begin_request(
+        &fixture.root,
+        &fixture.tool,
+        &fixture.policy,
+        request.statement.clone(),
+        request.binding.profile,
+    )
+    .unwrap();
+    assert_ne!(orphan.record().session_id, owner.record().session_id);
+    assert_eq!(
+        workflow::sign(
+            &mut orphan,
+            &fixture.tool,
+            &fixture.policy,
+            PromptMode::BatchFixture,
+            OperatorAction::Unknown
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Interrupted
+    );
+    assert_eq!(
+        std::fs::read(orphan.directory().join("session.json")).unwrap(),
+        checkpoint
+    );
+    assert!(!orphan.signature_path().exists());
+    workflow::sign(
+        &mut owner,
+        &fixture.tool,
+        &fixture.policy,
+        PromptMode::BatchFixture,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    assert_eq!(owner.record().stage, Stage::Verified);
+    assert_eq!(owner.record().request.as_ref(), Some(&request));
+    let reserved =
+        ix_signet::statement::Request::new(fixture.statement(), Profile::FullV1).unwrap();
+    let digest = ix_signet::statement::digest(&reserved.signing_bytes().unwrap());
+    let reserved_id = uuid::Uuid::new_v4();
+    session::write_new(
+        &fixture
+            .root
+            .join(format!("request-{}", digest.trim_start_matches("sha256:"))),
+        reserved_id.to_string().as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        matches!(workflow::begin_request(&fixture.root,&fixture.tool,&fixture.policy,reserved.statement,Profile::FullV1),Err(error) if error.code==ErrorCode::Interrupted)
+    );
+    assert!(!fixture.root.join(reserved_id.to_string()).exists());
+}
+
+#[test]
+#[trace("FR-004-AC-11")]
+fn completed_checkpoint_shapes_require_observations_bindings_and_existing_artifacts() {
+    let fixture = Fixture::new();
+    for missing in 0..5 {
+        let selected = if missing == 0 {
+            fixture.request()
+        } else {
+            fixture.signed()
+        };
+        if missing == 4 {
+            std::fs::remove_file(selected.signature_path()).unwrap();
+        }
+        let (root, id) = store_checkpoint(selected, |r| {
+            r.stage = Stage::Verified;
+            match missing {
+                0 => {}
+                1 => r.signature_digest = None,
+                2 => r.verification = None,
+                3 => r.verification.as_mut().unwrap().principal_trusted = false,
+                4 => {}
+                _ => unreachable!(),
+            }
+        });
+        assert!(
+            Session::open(&root, id).is_err(),
+            "incomplete verified shape {missing} opened"
+        );
+    }
+    for missing in 0..3 {
+        let mut selected =
+            workflow::begin_enrollment(&fixture.root, &fixture.tool, SignerMode::Software, "shape")
+                .unwrap();
+        workflow::run_enrollment(&mut selected, &fixture.tool, PromptMode::BatchFixture, None)
+            .unwrap();
+        let target = fixture
+            .directory
+            .path()
+            .join(format!("published-shape-{missing}"));
+        workflow::publish_enrollment(&mut selected, &fixture.tool, &LocalPolicy::new(&target))
+            .unwrap();
+        let (root, id) = store_checkpoint(selected, |r| match missing {
+            0 => r
+                .enrollment
+                .as_mut()
+                .unwrap()
+                .allowed_signers_digest
+                .clear(),
+            1 => r.public_key_digest = None,
+            2 => {}
+            _ => unreachable!(),
+        });
+        if missing == 2 {
+            std::fs::remove_file(target.join("allowed-signers")).unwrap();
+        }
+        assert!(
+            Session::open(&root, id).is_err(),
+            "incomplete published shape {missing} opened"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-004-AC-8", "FR-004-AC-10")]
+fn direct_publication_refuses_another_working_tool_or_version_before_mutation() {
+    let fixture = Fixture::new();
+    let alternate = fixture.directory.path().join("alternate-tools");
+    std::fs::create_dir(&alternate).unwrap();
+    std::fs::copy("/usr/bin/ssh-keygen", alternate.join("ssh-keygen")).unwrap();
+    std::fs::copy("/usr/bin/ssh", alternate.join("ssh")).unwrap();
+    let other = ix_signet::openssh::OpenSsh::new(&alternate.join("ssh-keygen")).unwrap();
+    assert_eq!(
+        other.fingerprint(&fixture.enrollment.public_key).unwrap(),
+        fixture.enrollment.fingerprint
+    );
+    for changed_version in [false, true] {
+        let mut selected = workflow::begin_enrollment(
+            &fixture.root,
+            &fixture.tool,
+            SignerMode::Software,
+            "publish",
+        )
+        .unwrap();
+        workflow::run_enrollment(&mut selected, &fixture.tool, PromptMode::BatchFixture, None)
+            .unwrap();
+        if changed_version {
+            selected = rewrite_checkpoint(selected, |r| {
+                r.provenance.version = "different selected version".into()
+            });
+        }
+        let before = std::fs::read(selected.directory().join("session.json")).unwrap();
+        let target = fixture
+            .directory
+            .path()
+            .join(format!("must-not-publish-{changed_version}"));
+        let tool = if changed_version {
+            &fixture.tool
+        } else {
+            &other
+        };
+        assert_eq!(
+            workflow::publish_enrollment(&mut selected, tool, &LocalPolicy::new(&target))
+                .unwrap_err()
+                .code,
+            ErrorCode::Identity
+        );
+        assert_eq!(
+            std::fs::read(selected.directory().join("session.json")).unwrap(),
+            before
+        );
+        assert_eq!(
+            serde_json::to_vec_pretty(selected.record()).unwrap(),
+            before
+        );
+        assert!(!target.exists());
+    }
 }

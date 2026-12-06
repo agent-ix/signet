@@ -220,3 +220,24 @@ fn recovered_enrollment_can_publish_without_creating_another_key() {
     assert!(no_command.stdout.is_empty());
     assert!(serde_json::from_slice::<serde_json::Value>(&no_command.stderr).is_ok());
 }
+
+#[test]
+#[trace("FR-004-AC-11", "FR-006-AC-1")]
+fn status_refuses_a_verified_label_without_terminal_evidence() {
+    let fixture = common::Fixture::new();
+    let session = fixture.request();
+    let id = session.record().session_id.to_string();
+    let path = session.directory().join("session.json");
+    let mut record = session.record().clone();
+    record.stage = ix_signet::session::Stage::Verified;
+    drop(session);
+    ix_signet::session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    let output = command(fixture.directory.path())
+        .args(["--json", "status", "--session", &id])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["kind"], "invalid");
+}

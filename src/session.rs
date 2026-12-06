@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::identity::Enrollment;
+use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
 use crate::openssh::{SignerMode, Verification};
 use crate::statement::{decode, digest, Request, MAX_INPUT};
 use crate::{Error, ErrorCode, Result};
@@ -298,7 +298,9 @@ impl Session {
     #[implements("FR-004-AC-1", "FR-004-AC-4", "NFR-001-AC-1")]
     pub(crate) fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
         private_dir(root)?;
-        record.session_id = Uuid::new_v4();
+        if record.session_id.is_nil() {
+            record.session_id = Uuid::new_v4();
+        }
         let directory = root.join(record.session_id.to_string());
         private_dir(&directory)?;
         let lock = lock_file(&directory.join("lock"))?;
@@ -319,7 +321,7 @@ impl Session {
         Ok(session)
     }
     /// Open and exclusively lock a session. UUID selection prevents traversal.
-    #[implements("FR-004-AC-4", "FR-004-AC-6")]
+    #[implements("FR-004-AC-4", "FR-004-AC-6", "FR-004-AC-11")]
     pub fn open(root: &Path, id: Uuid) -> Result<Self> {
         check_private(root, true)?;
         let directory = root.join(id.to_string());
@@ -333,12 +335,14 @@ impl Session {
             ));
         }
         validate_record(&record)?;
-        Ok(Self {
+        let session = Self {
             directory,
             _lock: lock,
             persisted: record.clone(),
             record,
-        })
+        };
+        session.check_terminal_artifacts()?;
+        Ok(session)
     }
     /// Exact private directory, for library-owned fixed artifact names.
     pub fn directory(&self) -> &Path {
@@ -360,8 +364,50 @@ impl Session {
     pub fn signature_path(&self) -> PathBuf {
         self.directory.join(SIGNATURE_ARTIFACT)
     }
+    /// Refuse a signing session that does not own its exact durable request claim.
+    #[implements("FR-004-AC-12")]
+    pub(crate) fn check_request_claim(&self) -> Result<()> {
+        let digest = self
+            .record
+            .request_digest
+            .as_deref()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request digest missing"))?;
+        let root = self
+            .directory
+            .parent()
+            .ok_or_else(|| Error::new(ErrorCode::Artifact, "session root missing"))?;
+        let owner = read_private(&request_claim_path(root,digest)).map_err(|_| Error::new(ErrorCode::Interrupted,"exact request claim is absent or malformed; signing requires operator reconciliation"))?;
+        if owner != self.record.session_id.to_string().as_bytes() {
+            return Err(Error::new(
+                ErrorCode::Interrupted,
+                "exact request claim belongs to another session",
+            ));
+        }
+        Ok(())
+    }
+    #[implements("FR-004-AC-11")]
+    fn check_terminal_artifacts(&self) -> Result<()> {
+        if matches!(self.record.stage, Stage::Verified | Stage::Published) {
+            self.check_artifacts()?;
+        }
+        if self.record.stage == Stage::Published {
+            let intent = self
+                .record
+                .publication
+                .as_ref()
+                .ok_or_else(|| Error::new(ErrorCode::Invalid, "published intent missing"))?;
+            let actual = LocalPolicy::new(&intent.directory).snapshot()?;
+            if self.record.enrollment.as_ref() != Some(&actual.enrollment) {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    "published policy differs from terminal checkpoint",
+                ));
+            }
+        }
+        Ok(())
+    }
     /// Atomically persist the checkpoint and sync its directory.
-    #[implements("FR-004-AC-1", "FR-004-AC-8")]
+    #[implements("FR-004-AC-1", "FR-004-AC-8", "FR-004-AC-11")]
     pub(crate) fn save(&mut self) -> Result<()> {
         validate_record(&self.record)?;
         let old = &self.persisted;
@@ -410,6 +456,7 @@ impl Session {
                 ));
             }
         }
+        self.check_terminal_artifacts()?;
         atomic_write(
             &self.directory.join("session.json"),
             &serde_json::to_vec_pretty(&self.record)?,
@@ -478,7 +525,7 @@ impl Session {
     }
 }
 
-#[implements("FR-004-AC-6", "FR-004-AC-8")]
+#[implements("FR-004-AC-6", "FR-004-AC-8", "FR-004-AC-11")]
 fn validate_record(record: &SessionRecord) -> Result<()> {
     crate::statement::validate_atom(&record.principal)?;
     if record.version != 1
@@ -579,7 +626,53 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
             ));
         }
     }
+    for observed in [&record.signature_digest, &record.public_key_digest]
+        .into_iter()
+        .flatten()
+    {
+        if !crate::statement::is_digest(observed) {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "observed artifact digest malformed",
+            ));
+        }
+    }
+    if record.stage == Stage::Verified {
+        let complete = record.signature_digest.is_some()
+            && record.public_key_digest.is_some()
+            && record.verification.as_ref().is_some_and(|v| {
+                v.signature_valid
+                    && v.principal_trusted
+                    && v.check_exit == Some(0)
+                    && v.verify_exit == Some(0)
+                    && v.fingerprint.as_ref() == record.enrollment.as_ref().map(|e| &e.fingerprint)
+            });
+        if !complete {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "verified checkpoint lacks exact successful verification evidence",
+            ));
+        }
+    }
+    if record.stage == Stage::Published {
+        let bound = record.public_key_digest.is_some()
+            && record
+                .enrollment
+                .as_ref()
+                .zip(record.publication.as_ref())
+                .is_some_and(|(e, p)| e.allowed_signers_digest == p.allowed_signers_digest);
+        if !bound {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "published checkpoint lacks exact policy digest binding",
+            ));
+        }
+    }
     Ok(())
+}
+/// One fixed claim location shared by reservation and signing ownership checks.
+pub(crate) fn request_claim_path(root: &Path, digest: &str) -> PathBuf {
+    root.join(format!("request-{}", digest.trim_start_matches("sha256:")))
 }
 /// Create/check a private directory without relaxing existing permissions.
 #[implements("NFR-001-AC-1")]

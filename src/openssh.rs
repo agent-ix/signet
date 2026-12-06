@@ -410,6 +410,7 @@ impl OpenSsh {
         command.arg(payload);
         self.run_signing(command, mode, prompt)
     }
+    #[implements("NFR-001-AC-2", "NFR-001-AC-3")]
     fn run_signing(
         &self,
         mut command: Command,
@@ -625,11 +626,103 @@ impl OpenSsh {
 /// Every error path terminates and reaps a live child before returning.
 struct ReapedChild(Child);
 impl Drop for ReapedChild {
+    #[implements("NFR-001-AC-3", "FR-003-AC-5")]
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
             let _ = self.0.kill();
         }
         let _ = self.0.wait();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use ix_trace_rs::trace;
+
+    use super::{OpenSsh, PromptMode, SignerMode};
+    use crate::ErrorCode;
+
+    #[test]
+    #[trace("NFR-001-AC-3", "FR-003-AC-5")]
+    fn delayed_child_is_alive_before_timeout_and_gone_after_reaping() {
+        const SOCKET_ENV: &str = "SIGNET_DELAYED_TEST_CHILD_SOCKET";
+        if let Some(path) = std::env::var_os(SOCKET_ENV) {
+            let mut control = UnixStream::connect(path).unwrap();
+            writeln!(control, "{}", std::process::id()).unwrap();
+            let mut release = [0u8; 1];
+            let _ = control.read_exact(&mut release);
+            return;
+        }
+        for batch in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let socket = directory.path().join("started.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let executable = std::env::current_exe().unwrap();
+            let tool = OpenSsh::new(&executable)
+                .unwrap()
+                .with_limits(Duration::from_secs(3), 4096);
+            let mut command = Command::new(executable);
+            command
+                .args([
+                    "--exact",
+                    "openssh::tests::delayed_child_is_alive_before_timeout_and_gone_after_reaping",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(SOCKET_ENV, &socket);
+            let worker = std::thread::spawn(move || {
+                if batch {
+                    tool.run_signing(command, SignerMode::Software, PromptMode::BatchFixture)
+                } else {
+                    tool.capture(command).map(|(exit, _, _)| exit)
+                }
+            });
+            let handshake_deadline = Instant::now() + Duration::from_secs(2);
+            let mut control = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < handshake_deadline,
+                            "delayed child did not establish its start handshake"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("start handshake failed: {error}"),
+                }
+            };
+            control
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut control).read_line(&mut line).unwrap();
+            let pid = line.trim().parse::<u32>().unwrap();
+            let exists = || {
+                Command::new("/bin/kill")
+                    .args(["-0", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            assert!(
+                exists(),
+                "start handshake did not identify a live delayed child"
+            );
+            assert_eq!(worker.join().unwrap().unwrap_err().code, ErrorCode::Timeout);
+            assert!(
+                !exists(),
+                "timed-out child is still running or remains an unreaped zombie"
+            );
+            drop(control);
+        }
     }
 }
 /// Filename OpenSSH uses for a signature, without guessing a replacement suffix.
