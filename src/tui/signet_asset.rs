@@ -12,9 +12,18 @@ pub const SOURCE_HEIGHT: u16 = 680;
 pub const MAX_POINTS: usize = 4096;
 /// Source-derived gray and blue tones, without background pixels.
 pub const PALETTE: [[u8; 3]; 12] = [
-    [48, 48, 48], [72, 72, 72], [96, 96, 96], [120, 120, 120],
-    [144, 144, 144], [168, 168, 168], [192, 192, 192], [216, 216, 216],
-    [240, 240, 240], [73, 111, 166], [96, 143, 207], [124, 171, 225],
+    [48, 48, 48],
+    [72, 72, 72],
+    [96, 96, 96],
+    [120, 120, 120],
+    [144, 144, 144],
+    [168, 168, 168],
+    [192, 192, 192],
+    [216, 216, 216],
+    [240, 240, 240],
+    [73, 111, 166],
+    [96, 143, 207],
+    [124, 171, 225],
 ];
 
 /// A foreground dot at its original image coordinates.
@@ -29,7 +38,11 @@ pub struct Point {
 }
 impl fmt::Display for Point {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Point {{ x: {}, y: {}, palette: {} }}", self.x, self.y, self.palette)
+        write!(
+            f,
+            "Point {{ x: {}, y: {}, palette: {} }}",
+            self.x, self.y, self.palette
+        )
     }
 }
 /// Foreground bounds in source pixels, including complete antialiased dots.
@@ -46,6 +59,10 @@ pub struct Crop {
 }
 impl fmt::Display for Crop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Crop {{ left: {}, top: {}, width: {}, height: {} }}", self.left, self.top, self.width, self.height)
+        write!(
+            f,
+            "Crop {{ left: {}, top: {}, width: {}, height: {} }}",
+            self.left, self.top, self.width, self.height
+        )
     }
 }

@@ -626,7 +626,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
                 columns[0].width.saturating_sub(2),
                 columns[0].height.saturating_sub(12),
             );
-            super::orbit::draw(frame, art, app.tick, app.color);
+            super::signet_art::draw(frame, art, app.tick, app.color);
         }
         columns[1]
     } else {
@@ -695,10 +695,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     {
         let text_height = u16::try_from(count).unwrap_or(u16::MAX);
         let remaining = inner.height.saturating_sub(text_height);
-        if remaining >= 8 {
+        if remaining >= 20 && inner.width >= 38 {
             text_area.height = text_height;
             let art = Rect::new(inner.x, inner.y + text_height, inner.width, remaining);
-            super::orbit::draw(frame, art, app.tick, app.color);
+            super::signet_art::draw(frame, art, app.tick, app.color);
         }
     }
     let max_scroll = count.saturating_sub(usize::from(inner.height));

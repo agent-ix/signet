@@ -78,9 +78,9 @@ fn text(buffer: &Buffer) -> String {
 )]
 fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
     let directory = std::env::var_os("SIGNET_TUI_PREVIEW_DIR");
-    let mut gallery = String::from("<!doctype html><meta charset=utf-8><title>Signet renderer previews</title><style>body{background:#0a101c;color:#dde7f6;font:14px monospace}section{display:inline-block;margin:16px;vertical-align:top}svg{max-width:100%;height:auto}h2{color:#87d7ff}</style><h1>Signet production renderer · public fixtures</h1>");
+    let mut gallery = String::from("<!doctype html><meta charset=utf-8><title>Signet renderer previews</title><style>body{background:#0a101c;color:#dde7f6;font:14px monospace}section{display:inline-block;margin:16px;vertical-align:top}svg{max-width:100%;height:auto}h2{color:#87d7ff}</style><h1>Signet production renderer · public fixtures</h1><h2>Supplied signet-ring reference</h2><img src=reference.png style=width:440px;height:auto>");
     for (name, screen) in screens() {
-        for (width, height) in [(100, 32), (48, 12)] {
+        for (width, height) in [(100, 32), (120, 40), (48, 12)] {
             for color in [true, false] {
                 let app = Dashboard {
                     selected: match screen.kind {
@@ -150,6 +150,7 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                     let file = format!("{name}-{width}x{height}-{mode}.svg");
                     let svg = svg(&buffer);
                     std::fs::create_dir_all(directory).unwrap();
+                    std::fs::write(Path::new(directory).join("reference.png"), include_bytes!("../assets/signet/reference.png")).unwrap();
                     std::fs::write(Path::new(directory).join(&file), &svg).unwrap();
                     write!(
                         gallery,
