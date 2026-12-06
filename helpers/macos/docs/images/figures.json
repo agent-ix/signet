@@ -1,0 +1,26 @@
+{
+  "style": "ix-docs",
+  "data": {
+    "abi": {"from": "regex", "path": "helpers/macos/bridge/src/abi.rs", "pattern": "SIGNET_HELPER_ABI_VERSION: u32 = ([0-9]+)"},
+    "refusal": {"from": "regex", "path": "helpers/macos/bridge/src/registry.rs", "pattern": "\"(native signer is not qualified)\""},
+    "expected_refusal": {"from": "expect", "of": "refusal", "equals": "native signer is not qualified"}
+  },
+  "figures": [{
+    "id": "preparation",
+    "width": 860,
+    "height": 250,
+    "label": "The Swift client reads common prepared bytes while native signing refuses.",
+    "items": [
+      {"k": "box", "at": [12, 42, 180, 70], "role": "code", "title": "Swift client", "subs": ["generated ABI v{abi}"]},
+      {"k": "line", "points": [[192, 77], [296, 77]], "role": "model"},
+      {"k": "note", "at": [244, 56], "role": "muted", "text": "Request", "anchor": "middle"},
+      {"k": "box", "at": [296, 42, 270, 70], "role": "logic", "title": "Common Signet", "subs": ["validate / render / canonicalize"]},
+      {"k": "line", "points": [[566, 77], [664, 77]], "role": "model"},
+      {"k": "note", "at": [615, 56], "role": "muted", "text": "copy", "anchor": "middle"},
+      {"k": "box", "at": [664, 42, 184, 70], "role": "model", "title": "Prepared bytes", "subs": ["caller-owned buffers"]},
+      {"k": "line", "points": [[431, 112], [431, 170]], "role": "muted"},
+      {"k": "note", "at": [448, 147], "role": "muted", "text": "sign"},
+      {"k": "box", "at": [296, 170, 270, 66], "role": "evidence", "title": "Unqualified", "subs": ["{expected_refusal}"]}
+    ]
+  }]
+}

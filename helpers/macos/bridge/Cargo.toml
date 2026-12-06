@@ -1,0 +1,32 @@
+[package]
+name = "signet-macos-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ix-signet = { path = "../../.." }
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
+
+[build-dependencies]
+cbindgen = { version = "=0.29.4", default-features = false }
+
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tempfile = "3.23"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[[test]]
+name = "swift_vectors"
+path = "tests/swift_vectors.rs"
