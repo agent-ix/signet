@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::openssh::AuthenticatorClass;
 
 /// Existing EA adjacent-metadata protocol; this is declaration, not attestation.
-pub const AUTHENTICATOR_ENROLLMENT_PROTOCOL: &str = "engineering-assurance.authenticator-enrollment/v1";
+pub const AUTHENTICATOR_ENROLLMENT_PROTOCOL: &str =
+    "engineering-assurance.authenticator-enrollment/v1";
 
 /// One actual public key's enrollment declaration.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -35,8 +36,13 @@ impl AuthenticatorEnrollment {
     #[implements("FR-003-AC-9")]
     pub fn is_valid_for(&self, allowed_signers_sha256: &str) -> bool {
         let mut fingerprints = std::collections::BTreeSet::new();
-        self.protocol == AUTHENTICATOR_ENROLLMENT_PROTOCOL && self.allowed_signers_sha256 == allowed_signers_sha256 && self.entries.len()<=4096
-            && self.entries.iter().all(|entry| crate::statement::is_fingerprint(&entry.key_fingerprint) && fingerprints.insert(&entry.key_fingerprint))
+        self.protocol == AUTHENTICATOR_ENROLLMENT_PROTOCOL
+            && self.allowed_signers_sha256 == allowed_signers_sha256
+            && self.entries.len() <= 4096
+            && self.entries.iter().all(|entry| {
+                crate::statement::is_fingerprint(&entry.key_fingerprint)
+                    && fingerprints.insert(&entry.key_fingerprint)
+            })
     }
 }
 /// Declared class and exact provenance for an accepted signature.

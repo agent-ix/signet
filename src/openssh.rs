@@ -112,8 +112,15 @@ impl Flags {
 fn flags_line(line: &str) -> Option<u8> {
     let rest = line.strip_prefix("debug2: sig_verify: signature details: counter = ")?;
     let (counter, flags) = rest.split_once(", flags = 0x")?;
-    if counter.is_empty() || !counter.bytes().all(|b| b.is_ascii_digit()) || flags.is_empty() || flags.len()>2 || !flags.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
-    u8::from_str_radix(flags,16).ok()
+    if counter.is_empty()
+        || !counter.bytes().all(|b| b.is_ascii_digit())
+        || flags.is_empty()
+        || flags.len() > 2
+        || !flags.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    u8::from_str_radix(flags, 16).ok()
 }
 /// EA wire-compatible gesture evidence; and_pin means FIDO user verification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -129,13 +136,19 @@ pub enum EvidencedGesture {
 impl EvidencedGesture {
     /// Stable legacy wire spelling.
     pub const fn as_str(self) -> &'static str {
-        match self { Self::DeviceTouchAndPin => "device_touch_and_pin", Self::DeviceTouch => "device_touch", Self::None => "none" }
+        match self {
+            Self::DeviceTouchAndPin => "device_touch_and_pin",
+            Self::DeviceTouch => "device_touch",
+            Self::None => "none",
+        }
     }
     /// EA compatibility policy: first valid record wins; malformed records are skipped.
     #[implements("FR-003-AC-8")]
     pub fn from_verify_stderr(stderr: &[u8]) -> Self {
-        let raw = String::from_utf8_lossy(stderr).lines().find_map(|line| flags_line(line.trim_end_matches('\r')));
-        Flags {raw}.evidenced_gesture()
+        let raw = String::from_utf8_lossy(stderr)
+            .lines()
+            .find_map(|line| flags_line(line.trim_end_matches('\r')));
+        Flags { raw }.evidenced_gesture()
     }
 }
 /// EA-compatible accepted auxiliary verifier observation, independent fields.
@@ -150,12 +163,27 @@ impl SshVerificationObservation {
     /// Extract successful Git SSHSIG diagnostics, preserving legacy flags policy.
     #[implements("FR-003-AC-7", "FR-003-AC-8")]
     pub fn from_successful_output(stdout: &[u8], stderr: &[u8], principal: &str) -> Self {
-        Self { gesture: EvidencedGesture::from_verify_stderr(stderr), fingerprint: successful_fingerprint(stdout, principal, "git") }
+        Self {
+            gesture: EvidencedGesture::from_verify_stderr(stderr),
+            fingerprint: successful_fingerprint(stdout, principal, "git"),
+        }
     }
     /// A failed auxiliary trust-verifier run evidences neither gesture nor key.
     #[implements("FR-003-AC-8")]
-    pub fn from_auxiliary_output(exit: Option<i32>, stdout: &[u8], stderr: &[u8], principal: &str) -> Self {
-        if exit == Some(0) { Self::from_successful_output(stdout,stderr,principal) } else { Self { gesture: EvidencedGesture::None, fingerprint: None } }
+    pub fn from_auxiliary_output(
+        exit: Option<i32>,
+        stdout: &[u8],
+        stderr: &[u8],
+        principal: &str,
+    ) -> Self {
+        if exit == Some(0) {
+            Self::from_successful_output(stdout, stderr, principal)
+        } else {
+            Self {
+                gesture: EvidencedGesture::None,
+                fingerprint: None,
+            }
+        }
     }
 }
 /// Independent result of cryptographic and local identity verification.
@@ -189,7 +217,12 @@ impl Verification {
     /// EA's auxiliary trust-verification policy, distinct from raw check flags.
     #[implements("FR-003-AC-8")]
     pub fn ea_observation(&self, principal: &str) -> SshVerificationObservation {
-        SshVerificationObservation::from_auxiliary_output(self.verify_exit, self.verify_stdout.as_bytes(), self.verify_stderr.as_bytes(), principal)
+        SshVerificationObservation::from_auxiliary_output(
+            self.verify_exit,
+            self.verify_stdout.as_bytes(),
+            self.verify_stderr.as_bytes(),
+            principal,
+        )
     }
 }
 /// Pinned executable and bounded noninteractive process policy.
@@ -410,7 +443,10 @@ impl OpenSsh {
             let started = Instant::now();
             loop {
                 if started.elapsed() >= self.timeout {
-                    return Err(Error::new(ErrorCode::Timeout, "OpenSSH batch operation exceeded its deadline"));
+                    return Err(Error::new(
+                        ErrorCode::Timeout,
+                        "OpenSSH batch operation exceeded its deadline",
+                    ));
                 }
                 if let Some(status) = child.0.try_wait()? {
                     break status;
@@ -434,10 +470,15 @@ impl OpenSsh {
         allowed_signers: &[u8],
     ) -> Result<Verification> {
         if !is_fingerprint(expected_fingerprint) {
-            return Err(Error::new(ErrorCode::Invalid, "invalid expected fingerprint"));
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "invalid expected fingerprint",
+            ));
         }
-        let mut observation = self.observe_raw(payload, signature, namespace, principal, allowed_signers)?;
-        observation.principal_trusted &= observation.fingerprint.as_deref() == Some(expected_fingerprint);
+        let mut observation =
+            self.observe_raw(payload, signature, namespace, principal, allowed_signers)?;
+        observation.principal_trusted &=
+            observation.fingerprint.as_deref() == Some(expected_fingerprint);
         Ok(observation)
     }
     /// Observe original SSHSIG bytes without requiring an expected key identity.
@@ -454,8 +495,14 @@ impl OpenSsh {
         allowed_signers: &[u8],
     ) -> Result<Verification> {
         for argument in [namespace, principal] {
-            if argument.is_empty() || argument.len() > crate::statement::MAX_INPUT || argument.contains('\0') {
-                return Err(Error::new(ErrorCode::Invalid, "raw verification arguments must be nonempty, NUL-free and bounded"));
+            if argument.is_empty()
+                || argument.len() > crate::statement::MAX_INPUT
+                || argument.contains('\0')
+            {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    "raw verification arguments must be nonempty, NUL-free and bounded",
+                ));
             }
         }
         if payload.len() > crate::statement::MAX_INPUT
@@ -503,7 +550,11 @@ impl OpenSsh {
             } else {
                 Flags::default()
             },
-            trust_flags: if verify_exit == Some(0) { Flags::from_verify_stderr(&stderr) } else { Flags::default() },
+            trust_flags: if verify_exit == Some(0) {
+                Flags::from_verify_stderr(&stderr)
+            } else {
+                Flags::default()
+            },
             check_exit,
             check_stdout: String::from_utf8_lossy(&check_stdout).into_owned(),
             check_stderr: String::from_utf8_lossy(&check_stderr).into_owned(),
@@ -519,9 +570,10 @@ impl OpenSsh {
         command
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?);
-        let mut child = ReapedChild(command
-            .spawn()
-            .map_err(|_| Error::new(ErrorCode::Unavailable, "OpenSSH command could not start"))?);
+        let mut child =
+            ReapedChild(command.spawn().map_err(|_| {
+                Error::new(ErrorCode::Unavailable, "OpenSSH command could not start")
+            })?);
         let started = Instant::now();
         let status = loop {
             let oversized = stdout.metadata()?.len() > self.output_limit

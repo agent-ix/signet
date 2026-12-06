@@ -175,7 +175,10 @@ impl TerminalOwner {
                 "cannot install terminal cancellation guard",
             )
         })?;
-        terminal::enable_raw_mode().map_err(terminal_error)?;
+        if let Err(error) = terminal::enable_raw_mode() {
+            signal_hook::low_level::unregister(signal);
+            return Err(terminal_error(error));
+        }
         if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, cursor::Hide) {
             let _ = terminal::disable_raw_mode();
             signal_hook::low_level::unregister(signal);
@@ -569,11 +572,13 @@ fn action_flow(
                     }
                     owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) })?;
                     let report = owner.choose(app, "What interaction do you report? This never changes cryptographic evidence.", &["Unknown / do not record a claim", "I completed the requested interaction", "I attempted cancellation"])?;
-                    session.report_action([
-                        OperatorAction::Unknown,
-                        OperatorAction::Confirmed,
-                        OperatorAction::CancelAttempted,
-                    ][report])?;
+                    session.report_action(
+                        [
+                            OperatorAction::Unknown,
+                            OperatorAction::Confirmed,
+                            OperatorAction::CancelAttempted,
+                        ][report],
+                    )?;
                 }
                 5 => {
                     owner.progress(

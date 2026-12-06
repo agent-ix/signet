@@ -91,7 +91,12 @@ impl AttemptOutcome {
     /// Choose the shared child-result event; no-start has no child-result transition.
     #[implements("FR-003-AC-10")]
     pub fn transition(self) -> Option<Transition> {
-        match self { Self::NotStarted => None, Self::OutcomeUnknown => Some(Transition::Interrupted), Self::Completed(Some(0)) => Some(Transition::ChildSuccess), Self::Completed(_) => Some(Transition::ChildFailure) }
+        match self {
+            Self::NotStarted => None,
+            Self::OutcomeUnknown => Some(Transition::Interrupted),
+            Self::Completed(Some(0)) => Some(Transition::ChildSuccess),
+            Self::Completed(_) => Some(Transition::ChildFailure),
+        }
     }
 }
 /// The single transition definition used by every workflow route.
@@ -108,15 +113,42 @@ pub fn next_stage(kind: OperationKind, from: Stage, event: Transition) -> Result
         (_, AwaitingHuman, ChildFailure) => ObservedFailure,
         (_, AwaitingHuman, Interrupted) => UnknownInteraction,
         (Sign, NotStarted, SignatureAbsent) | (Enroll, NotStarted, IdentityAbsent) => NotStarted,
-        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction, SignatureAbsent)
-        | (Enroll, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction, IdentityAbsent) => UnknownInteraction,
-        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified, SignatureVerified) => Verified,
-        (Sign, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified, SignatureRejected) => ObservedFailure,
-        (Enroll, AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | ReadyToPublish, IdentityObserved) => ReadyToPublish,
+        (
+            Sign,
+            AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction,
+            SignatureAbsent,
+        )
+        | (
+            Enroll,
+            AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction,
+            IdentityAbsent,
+        ) => UnknownInteraction,
+        (
+            Sign,
+            AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified,
+            SignatureVerified,
+        ) => Verified,
+        (
+            Sign,
+            AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | Verified,
+            SignatureRejected,
+        ) => ObservedFailure,
+        (
+            Enroll,
+            AwaitingHuman | ObservedSuccess | ObservedFailure | UnknownInteraction | ReadyToPublish,
+            IdentityObserved,
+        ) => ReadyToPublish,
         (Enroll, ReadyToPublish, BeginPublish) => Publishing,
         (Enroll, Publishing, PublishIncomplete) => Publishing,
-        (Enroll, Publishing, PublishComplete) | (Enroll, Published, RevalidatePublished) => Published,
-        _ => return Err(Error::new(ErrorCode::Interrupted, "event is forbidden in this operation state")),
+        (Enroll, Publishing, PublishComplete) | (Enroll, Published, RevalidatePublished) => {
+            Published
+        }
+        _ => {
+            return Err(Error::new(
+                ErrorCode::Interrupted,
+                "event is forbidden in this operation state",
+            ))
+        }
     };
     Ok(next)
 }
@@ -138,8 +170,18 @@ impl ArtifactManifest {
     /// Exact names for one operation kind; external native references live in enrollment.
     pub fn for_kind(kind: OperationKind) -> Self {
         match kind {
-            OperationKind::Enroll => Self { request: None, signature: None, key: Some("key".into()), public_key: Some("key.pub".into()) },
-            OperationKind::Sign => Self { request: Some("request.json".into()), signature: Some("request.json.sig".into()), key: None, public_key: None },
+            OperationKind::Enroll => Self {
+                request: None,
+                signature: None,
+                key: Some("key".into()),
+                public_key: Some("key.pub".into()),
+            },
+            OperationKind::Sign => Self {
+                request: Some("request.json".into()),
+                signature: Some("request.json.sig".into()),
+                key: None,
+                public_key: None,
+            },
         }
     }
 }
@@ -231,8 +273,12 @@ pub struct Session {
 }
 impl Session {
     /// Immutable view shared by CLI, TUI and library consumers.
-    pub fn record(&self) -> &SessionRecord { &self.record }
-    pub(crate) fn record_mut(&mut self) -> &mut SessionRecord { &mut self.record }
+    pub fn record(&self) -> &SessionRecord {
+        &self.record
+    }
+    pub(crate) fn record_mut(&mut self) -> &mut SessionRecord {
+        &mut self.record
+    }
     pub(crate) fn transition(&mut self, event: Transition) -> Result<()> {
         self.record.stage = next_stage(self.record.kind, self.record.stage, event)?;
         Ok(())
@@ -252,7 +298,10 @@ impl Session {
         private_dir(&directory)?;
         let lock = lock_file(&directory.join("lock"))?;
         if record.stage != Stage::NotStarted {
-            return Err(Error::new(ErrorCode::Invalid, "new sessions must be not_started"));
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "new sessions must be not_started",
+            ));
         }
         validate_record(&record)?;
         let mut session = Self {
@@ -312,22 +361,48 @@ impl Session {
         validate_record(&self.record)?;
         let old = &self.persisted;
         let new = &self.record;
-        if old.version != new.version || old.session_id != new.session_id || old.operation_id != new.operation_id
-            || old.kind != new.kind || old.mode != new.mode || old.principal != new.principal
-            || old.request != new.request || old.request_digest != new.request_digest
-            || old.artifacts != new.artifacts || old.provenance != new.provenance
-            || old.publication.as_ref().is_some_and(|p| Some(p) != new.publication.as_ref())
-            || old.public_key_digest.as_ref().is_some_and(|d| Some(d) != new.public_key_digest.as_ref())
-            || old.signature_digest.as_ref().is_some_and(|d| Some(d) != new.signature_digest.as_ref()) {
-            return Err(Error::new(ErrorCode::Artifact, "selected session references or observed artifacts changed"));
+        if old.version != new.version
+            || old.session_id != new.session_id
+            || old.operation_id != new.operation_id
+            || old.kind != new.kind
+            || old.mode != new.mode
+            || old.principal != new.principal
+            || old.request != new.request
+            || old.request_digest != new.request_digest
+            || old.artifacts != new.artifacts
+            || old.provenance != new.provenance
+            || old
+                .publication
+                .as_ref()
+                .is_some_and(|p| Some(p) != new.publication.as_ref())
+            || old
+                .public_key_digest
+                .as_ref()
+                .is_some_and(|d| Some(d) != new.public_key_digest.as_ref())
+            || old
+                .signature_digest
+                .as_ref()
+                .is_some_and(|d| Some(d) != new.signature_digest.as_ref())
+        {
+            return Err(Error::new(
+                ErrorCode::Artifact,
+                "selected session references or observed artifacts changed",
+            ));
         }
         if let Some(previous) = &old.enrollment {
             let mut expected = previous.clone();
             if expected.allowed_signers_digest.is_empty() && old.publication.is_some() {
-                if let Some(publication) = &old.publication { expected.allowed_signers_digest = publication.allowed_signers_digest.clone(); }
+                if let Some(publication) = &old.publication {
+                    expected.allowed_signers_digest = publication.allowed_signers_digest.clone();
+                }
             }
-            if new.enrollment.as_ref() != Some(previous) && new.enrollment.as_ref() != Some(&expected) {
-                return Err(Error::new(ErrorCode::Identity, "selected enrollment identity changed"));
+            if new.enrollment.as_ref() != Some(previous)
+                && new.enrollment.as_ref() != Some(&expected)
+            {
+                return Err(Error::new(
+                    ErrorCode::Identity,
+                    "selected enrollment identity changed",
+                ));
             }
         }
         atomic_write(
@@ -353,7 +428,13 @@ impl Session {
             }
         }
         if let Some(expected) = &self.record.signature_digest {
-            if digest(&read_private(&self.signature_path()).map_err(|_| Error::new(ErrorCode::Artifact, "observed signature disappeared or is inaccessible"))?) != *expected {
+            if digest(&read_private(&self.signature_path()).map_err(|_| {
+                Error::new(
+                    ErrorCode::Artifact,
+                    "observed signature disappeared or is inaccessible",
+                )
+            })?) != *expected
+            {
                 return Err(Error::new(
                     ErrorCode::Artifact,
                     "observed signature artifact differs",
@@ -361,9 +442,17 @@ impl Session {
             }
         }
         if let Some(expected) = &self.record.public_key_digest {
-            let enrollment = self.record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "observed public identity missing"))?;
-            if digest(&read_bounded(&enrollment.public_key).map_err(|_| Error::new(ErrorCode::Artifact, "observed public identity disappeared"))?) != *expected {
-                return Err(Error::new(ErrorCode::Artifact, "observed public identity bytes changed"));
+            let enrollment = self.record.enrollment.as_ref().ok_or_else(|| {
+                Error::new(ErrorCode::Identity, "observed public identity missing")
+            })?;
+            if digest(&read_bounded(&enrollment.public_key).map_err(|_| {
+                Error::new(ErrorCode::Artifact, "observed public identity disappeared")
+            })?) != *expected
+            {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    "observed public identity bytes changed",
+                ));
             }
         }
         Ok(())
@@ -373,44 +462,102 @@ impl Session {
 #[implements("FR-004-AC-6", "FR-004-AC-8")]
 fn validate_record(record: &SessionRecord) -> Result<()> {
     crate::statement::validate_atom(&record.principal)?;
-    if record.version != 1 || record.operation_id.is_nil() || record.artifacts != ArtifactManifest::for_kind(record.kind)
-        || !record.provenance.keygen.is_absolute() || record.provenance.provider.as_ref().is_some_and(|p| !p.is_absolute()) {
-        return Err(Error::new(ErrorCode::Invalid, "session version, identity, provenance or artifact manifest invalid"));
+    if record.version != 1
+        || record.operation_id.is_nil()
+        || record.artifacts != ArtifactManifest::for_kind(record.kind)
+        || !record.provenance.keygen.is_absolute()
+        || record
+            .provenance
+            .provider
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute())
+    {
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            "session version, identity, provenance or artifact manifest invalid",
+        ));
     }
     if let Some(enrollment) = &record.enrollment {
-        if enrollment.version != 1 || enrollment.principal != record.principal || enrollment.mode != record.mode
-            || enrollment.declared_class != record.mode.declared_class() || !enrollment.handle.is_absolute() || !enrollment.public_key.is_absolute()
-            || !crate::statement::is_fingerprint(&enrollment.fingerprint) {
-            return Err(Error::new(ErrorCode::Identity, "session enrollment identity mismatch"));
+        if enrollment.version != 1
+            || enrollment.principal != record.principal
+            || enrollment.mode != record.mode
+            || enrollment.declared_class != record.mode.declared_class()
+            || !enrollment.handle.is_absolute()
+            || !enrollment.public_key.is_absolute()
+            || !crate::statement::is_fingerprint(&enrollment.fingerprint)
+        {
+            return Err(Error::new(
+                ErrorCode::Identity,
+                "session enrollment identity mismatch",
+            ));
         }
     }
     match record.kind {
         OperationKind::Enroll => {
-            if record.request.is_some() || record.request_digest.is_some() || record.signature_digest.is_some() || record.verification.is_some()
-                || record.stage == Stage::Verified {
-                return Err(Error::new(ErrorCode::Invalid, "enrollment has signing-only fields or state"));
+            if record.request.is_some()
+                || record.request_digest.is_some()
+                || record.signature_digest.is_some()
+                || record.verification.is_some()
+                || record.stage == Stage::Verified
+            {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    "enrollment has signing-only fields or state",
+                ));
             }
-            if matches!(record.stage, Stage::ReadyToPublish | Stage::Publishing | Stage::Published) && record.enrollment.is_none() {
-                return Err(Error::new(ErrorCode::Identity, "enrollment state requires exact identity"));
+            if matches!(
+                record.stage,
+                Stage::ReadyToPublish | Stage::Publishing | Stage::Published
+            ) && record.enrollment.is_none()
+            {
+                return Err(Error::new(
+                    ErrorCode::Identity,
+                    "enrollment state requires exact identity",
+                ));
             }
-            if matches!(record.stage, Stage::Publishing | Stage::Published) != record.publication.is_some() {
-                return Err(Error::new(ErrorCode::Invalid, "publication intent/state mismatch"));
+            if matches!(record.stage, Stage::Publishing | Stage::Published)
+                != record.publication.is_some()
+            {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    "publication intent/state mismatch",
+                ));
             }
         }
         OperationKind::Sign => {
-            let request = record.request.as_ref().ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request missing"))?;
+            let request = record
+                .request
+                .as_ref()
+                .ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request missing"))?;
             request.validate()?;
-            let enrollment = record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "signing identity missing"))?;
+            let enrollment = record
+                .enrollment
+                .as_ref()
+                .ok_or_else(|| Error::new(ErrorCode::Identity, "signing identity missing"))?;
             if record.request_digest.as_deref() != Some(digest(&request.signing_bytes()?).as_str())
-                || enrollment.fingerprint != request.statement.signer_fingerprint || record.principal != request.statement.principal
-                || record.publication.is_some() || matches!(record.stage, Stage::ReadyToPublish | Stage::Publishing | Stage::Published) {
-                return Err(Error::new(ErrorCode::Invalid, "signing fields, identity or stage mismatch"));
+                || enrollment.fingerprint != request.statement.signer_fingerprint
+                || record.principal != request.statement.principal
+                || record.publication.is_some()
+                || matches!(
+                    record.stage,
+                    Stage::ReadyToPublish | Stage::Publishing | Stage::Published
+                )
+            {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    "signing fields, identity or stage mismatch",
+                ));
             }
         }
     }
     if let Some(publication) = &record.publication {
-        if !publication.directory.is_absolute() || !crate::statement::is_digest(&publication.allowed_signers_digest) {
-            return Err(Error::new(ErrorCode::Invalid, "publication reference invalid"));
+        if !publication.directory.is_absolute()
+            || !crate::statement::is_digest(&publication.allowed_signers_digest)
+        {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                "publication reference invalid",
+            ));
         }
     }
     Ok(())
@@ -575,15 +722,25 @@ impl ReplayStore {
                 entries: Vec::new(),
             }
         };
-        if record.version != 1 || record.entries.len() > 8192 || record.high_water > crate::statement::MAX_TIME
-            || record.entries.iter().any(|e| !crate::statement::is_digest(&e.key) || e.expires_at == 0 || e.expires_at > crate::statement::MAX_TIME) {
+        if record.version != 1
+            || record.entries.len() > 8192
+            || record.high_water > crate::statement::MAX_TIME
+            || record.entries.iter().any(|e| {
+                !crate::statement::is_digest(&e.key)
+                    || e.expires_at == 0
+                    || e.expires_at > crate::statement::MAX_TIME
+            })
+        {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 "replay store version or bound invalid",
             ));
         }
         if now < record.high_water {
-            return Err(Error::new(ErrorCode::Policy, "receiver clock precedes replay high-water"));
+            return Err(Error::new(
+                ErrorCode::Policy,
+                "receiver clock precedes replay high-water",
+            ));
         }
         record.entries.retain(|entry| entry.expires_at > now);
         let s = &request.statement;

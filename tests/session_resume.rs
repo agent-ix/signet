@@ -11,7 +11,10 @@ use ix_signet::{
 };
 use ix_trace_rs::trace;
 use std::sync::{Arc, Barrier};
-fn rewrite_checkpoint(session: Session, change: impl FnOnce(&mut session::SessionRecord)) -> Session {
+fn rewrite_checkpoint(
+    session: Session,
+    change: impl FnOnce(&mut session::SessionRecord),
+) -> Session {
     let id = session.record().session_id;
     let root = session.directory().parent().unwrap().to_owned();
     let path = session.directory().join("session.json");
@@ -86,7 +89,10 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
 fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     let fixture = Fixture::new();
     let session = fixture.request();
-    let mut session = rewrite_checkpoint(session, |r| {r.stage = Stage::AwaitingHuman; r.operator_action = OperatorAction::CancelAttempted;});
+    let mut session = rewrite_checkpoint(session, |r| {
+        r.stage = Stage::AwaitingHuman;
+        r.operator_action = OperatorAction::CancelAttempted;
+    });
     workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(session.record().stage, Stage::UnknownInteraction);
     assert!(!session.signature_path().exists());
@@ -171,7 +177,9 @@ fn artifact_identity_and_version_mismatches_refuse() {
     );
     let pending = fixture.request();
     let other = Fixture::new();
-    let mut pending = rewrite_checkpoint(pending, |r| r.enrollment.as_mut().unwrap().handle = other.enrollment.handle.clone());
+    let mut pending = rewrite_checkpoint(pending, |r| {
+        r.enrollment.as_mut().unwrap().handle = other.enrollment.handle.clone()
+    });
     workflow::sign(
         &mut pending,
         &fixture.tool,
@@ -362,19 +370,80 @@ fn transition_table_refuses_every_undeclared_kind_state_event_combination() {
     use Transition::*;
     let mut allowed = Vec::new();
     for kind in [Enroll, Sign] {
-        allowed.extend([(kind, NotStarted, Begin, AwaitingHuman), (kind, AwaitingHuman, ChildSuccess, ObservedSuccess), (kind, AwaitingHuman, ChildFailure, ObservedFailure), (kind, AwaitingHuman, Interrupted, UnknownInteraction)]);
+        allowed.extend([
+            (kind, NotStarted, Begin, AwaitingHuman),
+            (kind, AwaitingHuman, ChildSuccess, ObservedSuccess),
+            (kind, AwaitingHuman, ChildFailure, ObservedFailure),
+            (kind, AwaitingHuman, Interrupted, UnknownInteraction),
+        ]);
     }
-    allowed.extend([(Enroll, NotStarted, IdentityAbsent, NotStarted), (Sign, NotStarted, SignatureAbsent, NotStarted), (Enroll, ReadyToPublish, BeginPublish, Publishing), (Enroll, Publishing, PublishIncomplete, Publishing), (Enroll, Publishing, PublishComplete, Published), (Enroll, Published, RevalidatePublished, Published), (Enroll, ReadyToPublish, IdentityObserved, ReadyToPublish), (Sign, Verified, SignatureVerified, Verified), (Sign, Verified, SignatureRejected, ObservedFailure)]);
-    for from in [AwaitingHuman, ObservedSuccess, ObservedFailure, UnknownInteraction] {
-        allowed.extend([(Enroll, from, IdentityAbsent, UnknownInteraction), (Enroll, from, IdentityObserved, ReadyToPublish), (Sign, from, SignatureAbsent, UnknownInteraction), (Sign, from, SignatureVerified, Verified), (Sign, from, SignatureRejected, ObservedFailure)]);
+    allowed.extend([
+        (Enroll, NotStarted, IdentityAbsent, NotStarted),
+        (Sign, NotStarted, SignatureAbsent, NotStarted),
+        (Enroll, ReadyToPublish, BeginPublish, Publishing),
+        (Enroll, Publishing, PublishIncomplete, Publishing),
+        (Enroll, Publishing, PublishComplete, Published),
+        (Enroll, Published, RevalidatePublished, Published),
+        (Enroll, ReadyToPublish, IdentityObserved, ReadyToPublish),
+        (Sign, Verified, SignatureVerified, Verified),
+        (Sign, Verified, SignatureRejected, ObservedFailure),
+    ]);
+    for from in [
+        AwaitingHuman,
+        ObservedSuccess,
+        ObservedFailure,
+        UnknownInteraction,
+    ] {
+        allowed.extend([
+            (Enroll, from, IdentityAbsent, UnknownInteraction),
+            (Enroll, from, IdentityObserved, ReadyToPublish),
+            (Sign, from, SignatureAbsent, UnknownInteraction),
+            (Sign, from, SignatureVerified, Verified),
+            (Sign, from, SignatureRejected, ObservedFailure),
+        ]);
     }
     for kind in [Enroll, Sign] {
-        for from in [NotStarted, AwaitingHuman, ObservedSuccess, ObservedFailure, UnknownInteraction, ReadyToPublish, Publishing, Published, Verified] {
-            for event in [Begin, ChildSuccess, ChildFailure, Interrupted, IdentityAbsent, IdentityObserved, SignatureAbsent, SignatureVerified, SignatureRejected, BeginPublish, PublishIncomplete, PublishComplete, RevalidatePublished] {
-                let expected = allowed.iter().find(|(k,s,e,_)| (*k,*s,*e)==(kind,from,event)).map(|(_,_,_,to)| *to);
+        for from in [
+            NotStarted,
+            AwaitingHuman,
+            ObservedSuccess,
+            ObservedFailure,
+            UnknownInteraction,
+            ReadyToPublish,
+            Publishing,
+            Published,
+            Verified,
+        ] {
+            for event in [
+                Begin,
+                ChildSuccess,
+                ChildFailure,
+                Interrupted,
+                IdentityAbsent,
+                IdentityObserved,
+                SignatureAbsent,
+                SignatureVerified,
+                SignatureRejected,
+                BeginPublish,
+                PublishIncomplete,
+                PublishComplete,
+                RevalidatePublished,
+            ] {
+                let expected = allowed
+                    .iter()
+                    .find(|(k, s, e, _)| (*k, *s, *e) == (kind, from, event))
+                    .map(|(_, _, _, to)| *to);
                 match expected {
-                    Some(to) => assert_eq!(next_stage(kind,from,event).unwrap(), to, "{kind:?} {from:?} {event:?}"),
-                    None => assert_eq!(next_stage(kind,from,event).unwrap_err().code, ErrorCode::Interrupted, "{kind:?} {from:?} {event:?}"),
+                    Some(to) => assert_eq!(
+                        next_stage(kind, from, event).unwrap(),
+                        to,
+                        "{kind:?} {from:?} {event:?}"
+                    ),
+                    None => assert_eq!(
+                        next_stage(kind, from, event).unwrap_err().code,
+                        ErrorCode::Interrupted,
+                        "{kind:?} {from:?} {event:?}"
+                    ),
                 }
             }
         }
@@ -382,9 +451,25 @@ fn transition_table_refuses_every_undeclared_kind_state_event_combination() {
     let fixture = Fixture::new();
     let mut signed = fixture.signed();
     let before = serde_json::to_vec(signed.record()).unwrap();
-    assert_eq!(workflow::sign(&mut signed,&fixture.tool,&fixture.policy,PromptMode::BatchFixture,OperatorAction::Confirmed).unwrap_err().code, ErrorCode::Interrupted);
+    assert_eq!(
+        workflow::sign(
+            &mut signed,
+            &fixture.tool,
+            &fixture.policy,
+            PromptMode::BatchFixture,
+            OperatorAction::Confirmed
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Interrupted
+    );
     assert_eq!(serde_json::to_vec(signed.record()).unwrap(), before);
-    assert_eq!(workflow::publish_enrollment(&mut signed,&fixture.tool,&fixture.policy).unwrap_err().code, ErrorCode::Invalid);
+    assert_eq!(
+        workflow::publish_enrollment(&mut signed, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Invalid
+    );
     assert_eq!(serde_json::to_vec(signed.record()).unwrap(), before);
 }
 
@@ -392,7 +477,7 @@ fn transition_table_refuses_every_undeclared_kind_state_event_combination() {
 #[trace("FR-004-AC-8", "FR-004-AC-6", "FR-004-AC-9")]
 fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
     let fixture = Fixture::new();
-    for change in [0,1,2,3,4] {
+    for change in [0, 1, 2, 3, 4] {
         let pending = fixture.request();
         let id = pending.record().session_id;
         let path = pending.directory().join("session.json");
@@ -406,56 +491,120 @@ fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
             _ => unreachable!(),
         }
         drop(pending);
-        session::atomic_write(&path,&serde_json::to_vec(&record).unwrap()).unwrap();
-        assert!(Session::open(&fixture.root,id).is_err(), "malformed checkpoint {change} accepted");
+        session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(
+            Session::open(&fixture.root, id).is_err(),
+            "malformed checkpoint {change} accepted"
+        );
     }
     let mut signed = fixture.signed();
     std::fs::remove_file(signed.signature_path()).unwrap();
-    assert_eq!(workflow::resume(&mut signed,&fixture.tool,&fixture.policy).unwrap_err().code, ErrorCode::Artifact);
+    assert_eq!(
+        workflow::resume(&mut signed, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Artifact
+    );
     let mut pending = fixture.request();
     let wrong = ix_signet::openssh::OpenSsh::new(std::path::Path::new("/usr/bin/false")).unwrap();
-    assert_eq!(workflow::resume(&mut pending,&wrong,&fixture.policy).unwrap_err().code, ErrorCode::Identity);
+    assert_eq!(
+        workflow::resume(&mut pending, &wrong, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Identity
+    );
     let public = fixture.enrollment.public_key.clone();
     let original = std::fs::read(&public).unwrap();
-    let mut changed = original.clone(); changed.extend_from_slice(b" ");
-    session::atomic_write(&public,&changed).unwrap();
-    assert_eq!(workflow::resume(&mut pending,&fixture.tool,&fixture.policy).unwrap_err().code, ErrorCode::Artifact);
-    session::atomic_write(&public,&original).unwrap();
-    workflow::resume(&mut pending,&fixture.tool,&fixture.policy).unwrap();
-    assert_eq!(pending.record().stage,Stage::NotStarted);
+    let mut changed = original.clone();
+    changed.extend_from_slice(b" ");
+    session::atomic_write(&public, &changed).unwrap();
+    assert_eq!(
+        workflow::resume(&mut pending, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Artifact
+    );
+    session::atomic_write(&public, &original).unwrap();
+    workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(pending.record().stage, Stage::NotStarted);
 }
 
 #[test]
 #[trace("FR-004-AC-10", "FR-005-AC-5", "FR-004-AC-5")]
 fn interrupted_publication_reconciles_exact_intent_without_implicit_writes() {
     let fixture = Fixture::new();
-    let mut enrollment = workflow::begin_enrollment(&fixture.root,&fixture.tool,SignerMode::Software,"second").unwrap();
-    workflow::run_enrollment(&mut enrollment,&fixture.tool,PromptMode::BatchFixture,None).unwrap();
-    assert_eq!(enrollment.record().stage,Stage::ReadyToPublish);
+    let mut enrollment =
+        workflow::begin_enrollment(&fixture.root, &fixture.tool, SignerMode::Software, "second")
+            .unwrap();
+    workflow::run_enrollment(
+        &mut enrollment,
+        &fixture.tool,
+        PromptMode::BatchFixture,
+        None,
+    )
+    .unwrap();
+    assert_eq!(enrollment.record().stage, Stage::ReadyToPublish);
     let selected_dir = fixture.directory.path().join("selected-policy");
     let selected = LocalPolicy::new(&selected_dir);
-    workflow::publish_enrollment(&mut enrollment,&fixture.tool,&selected).unwrap();
-    assert_eq!(enrollment.record().stage,Stage::Published);
+    workflow::publish_enrollment(&mut enrollment, &fixture.tool, &selected).unwrap();
+    assert_eq!(enrollment.record().stage, Stage::Published);
     let expected_metadata = std::fs::read(selected_dir.join("enrollment.json")).unwrap();
     std::fs::remove_file(selected_dir.join("enrollment.json")).unwrap();
-    let mut interrupted = rewrite_checkpoint(enrollment, |r| { r.stage=Stage::Publishing; r.enrollment.as_mut().unwrap().allowed_signers_digest.clear(); });
-    workflow::resume(&mut interrupted,&fixture.tool,&selected).unwrap();
-    assert_eq!(interrupted.record().stage,Stage::Publishing);
+    let mut interrupted = rewrite_checkpoint(enrollment, |r| {
+        r.stage = Stage::Publishing;
+        r.enrollment
+            .as_mut()
+            .unwrap()
+            .allowed_signers_digest
+            .clear();
+    });
+    workflow::resume(&mut interrupted, &fixture.tool, &selected).unwrap();
+    assert_eq!(interrupted.record().stage, Stage::Publishing);
     assert!(!selected_dir.join("enrollment.json").exists());
     let wrong_dir = fixture.directory.path().join("different-policy");
     session::private_dir(&wrong_dir).unwrap();
-    assert_eq!(workflow::publish_enrollment(&mut interrupted,&fixture.tool,&LocalPolicy::new(&wrong_dir)).unwrap_err().code,ErrorCode::Identity);
+    assert_eq!(
+        workflow::publish_enrollment(
+            &mut interrupted,
+            &fixture.tool,
+            &LocalPolicy::new(&wrong_dir)
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Identity
+    );
     assert!(!wrong_dir.join("allowed-signers").exists());
-    workflow::publish_enrollment(&mut interrupted,&fixture.tool,&selected).unwrap();
-    assert_eq!(interrupted.record().stage,Stage::Published);
-    assert_eq!(std::fs::read(selected_dir.join("enrollment.json")).unwrap(),expected_metadata);
-    assert_eq!(interrupted.record().operator_action,OperatorAction::Unknown);
-    let mut complete = rewrite_checkpoint(interrupted, |r| {r.stage=Stage::Publishing; r.enrollment.as_mut().unwrap().allowed_signers_digest.clear();});
-    workflow::resume(&mut complete,&fixture.tool,&selected).unwrap();
-    assert_eq!(complete.record().stage,Stage::Published);
-    session::atomic_write(&selected_dir.join("allowed-signers"),b"wrong bytes").unwrap();
-    assert_eq!(workflow::resume(&mut complete,&fixture.tool,&selected).unwrap_err().code,ErrorCode::Artifact);
-    assert_eq!(std::fs::read(selected_dir.join("allowed-signers")).unwrap(),b"wrong bytes");
+    workflow::publish_enrollment(&mut interrupted, &fixture.tool, &selected).unwrap();
+    assert_eq!(interrupted.record().stage, Stage::Published);
+    assert_eq!(
+        std::fs::read(selected_dir.join("enrollment.json")).unwrap(),
+        expected_metadata
+    );
+    assert_eq!(
+        interrupted.record().operator_action,
+        OperatorAction::Unknown
+    );
+    let mut complete = rewrite_checkpoint(interrupted, |r| {
+        r.stage = Stage::Publishing;
+        r.enrollment
+            .as_mut()
+            .unwrap()
+            .allowed_signers_digest
+            .clear();
+    });
+    workflow::resume(&mut complete, &fixture.tool, &selected).unwrap();
+    assert_eq!(complete.record().stage, Stage::Published);
+    session::atomic_write(&selected_dir.join("allowed-signers"), b"wrong bytes").unwrap();
+    assert_eq!(
+        workflow::resume(&mut complete, &fixture.tool, &selected)
+            .unwrap_err()
+            .code,
+        ErrorCode::Artifact
+    );
+    assert_eq!(
+        std::fs::read(selected_dir.join("allowed-signers")).unwrap(),
+        b"wrong bytes"
+    );
 }
 
 #[test]
@@ -465,23 +614,41 @@ fn replay_pruning_never_allows_clock_rollback_or_live_nonce_eviction() {
     let directory = fixture.directory.path().join("high-water");
     let store = ReplayStore::new(&directory).unwrap();
     let first = fixture.request().record().request.clone().unwrap();
-    store.consume(&first,"local",150).unwrap();
-    let mut later = fixture.statement(); later.issued_at=200; later.expires_at=Some(400);
-    let later = ix_signet::statement::Request::new(later,Profile::FullV1).unwrap();
-    store.consume(&later,"local",250).unwrap();
-    assert_eq!(store.consume(&first,"local",150).unwrap_err().code,ErrorCode::Policy);
+    store.consume(&first, "local", 150).unwrap();
+    let mut later = fixture.statement();
+    later.issued_at = 200;
+    later.expires_at = Some(400);
+    let later = ix_signet::statement::Request::new(later, Profile::FullV1).unwrap();
+    store.consume(&later, "local", 250).unwrap();
+    assert_eq!(
+        store.consume(&first, "local", 150).unwrap_err().code,
+        ErrorCode::Policy
+    );
     let path = directory.join("nonces.json");
-    let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted["high_water"],250);
-    assert_eq!(persisted["entries"].as_array().unwrap().len(),1);
-    let mut malformed = persisted.clone(); malformed["version"]=2.into();
-    session::atomic_write(&path,&serde_json::to_vec(&malformed).unwrap()).unwrap();
-    assert_eq!(store.consume(&later,"local",250).unwrap_err().code,ErrorCode::Invalid);
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(persisted["high_water"], 250);
+    assert_eq!(persisted["entries"].as_array().unwrap().len(), 1);
+    let mut malformed = persisted.clone();
+    malformed["version"] = 2.into();
+    session::atomic_write(&path, &serde_json::to_vec(&malformed).unwrap()).unwrap();
+    assert_eq!(
+        store.consume(&later, "local", 250).unwrap_err().code,
+        ErrorCode::Invalid
+    );
     let entries = (0..8192).map(|i| serde_json::json!({"key":ix_signet::statement::digest(i.to_string().as_bytes()),"expires_at":400})).collect::<Vec<_>>();
-    let full=serde_json::json!({"version":1,"high_water":250,"entries":entries});
-    session::atomic_write(&path,&serde_json::to_vec(&full).unwrap()).unwrap();
-    let mut next=fixture.statement(); next.issued_at=200; next.expires_at=Some(400);
-    let next=ix_signet::statement::Request::new(next,Profile::FullV1).unwrap();
-    assert_eq!(store.consume(&next,"local",250).unwrap_err().code,ErrorCode::Oversized);
-    assert_eq!(std::fs::read(&path).unwrap(),serde_json::to_vec(&full).unwrap());
+    let full = serde_json::json!({"version":1,"high_water":250,"entries":entries});
+    session::atomic_write(&path, &serde_json::to_vec(&full).unwrap()).unwrap();
+    let mut next = fixture.statement();
+    next.issued_at = 200;
+    next.expires_at = Some(400);
+    let next = ix_signet::statement::Request::new(next, Profile::FullV1).unwrap();
+    assert_eq!(
+        store.consume(&next, "local", 250).unwrap_err().code,
+        ErrorCode::Oversized
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        serde_json::to_vec(&full).unwrap()
+    );
 }

@@ -60,13 +60,9 @@ impl Enrollment {
             })?;
             validate_atom(reference)?;
         }
-        if std::fs::symlink_metadata(&self.handle)?
-            .file_type()
-            .is_symlink()
-            || std::fs::symlink_metadata(&self.public_key)?
-                .file_type()
-                .is_symlink()
-        {
+        let handle = std::fs::symlink_metadata(&self.handle)?;
+        let public = std::fs::symlink_metadata(&self.public_key)?;
+        if handle.file_type().is_symlink() || !handle.is_file() || public.file_type().is_symlink() || !public.is_file() {
             return Err(Error::new(
                 ErrorCode::Artifact,
                 "identity reference must not be a symlink",
@@ -106,9 +102,15 @@ impl LocalPolicy {
         }
     }
     /// Exact configured policy location; public requests cannot choose it.
-    pub fn directory(&self) -> &Path { &self.directory }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
     #[implements("FR-004-AC-10", "FR-005-AC-5")]
-    pub(crate) fn prepare(&self, tool: &OpenSsh, enrollment: &Enrollment) -> Result<PublicationIntent> {
+    pub(crate) fn prepare(
+        &self,
+        tool: &OpenSsh,
+        enrollment: &Enrollment,
+    ) -> Result<PublicationIntent> {
         private_dir(&self.directory)?;
         let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
         if std::fs::symlink_metadata(self.directory.join("enrollment.json")).is_ok()
@@ -120,67 +122,101 @@ impl LocalPolicy {
             ));
         }
         let (allowed, _) = policy_bytes(tool, enrollment)?;
-        Ok(PublicationIntent { directory: std::fs::canonicalize(&self.directory)?, allowed_signers_digest: digest(&allowed) })
+        Ok(PublicationIntent {
+            directory: std::fs::canonicalize(&self.directory)?,
+            allowed_signers_digest: digest(&allowed),
+        })
     }
     #[implements("FR-004-AC-10", "FR-005-AC-3", "FR-005-AC-5")]
-    pub(crate) fn publication(&self, tool: &OpenSsh, enrollment: &Enrollment, intent: &PublicationIntent, write_missing: bool) -> Result<Option<Enrollment>> {
+    pub(crate) fn publication(
+        &self,
+        tool: &OpenSsh,
+        enrollment: &Enrollment,
+        intent: &PublicationIntent,
+        write_missing: bool,
+    ) -> Result<Option<Enrollment>> {
         crate::session::check_private(&self.directory, true)?;
         if std::fs::canonicalize(&self.directory)? != intent.directory {
-            return Err(Error::new(ErrorCode::Identity, "publication destination differs from durable intent"));
+            return Err(Error::new(
+                ErrorCode::Identity,
+                "publication destination differs from durable intent",
+            ));
         }
         let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
         let (allowed, published) = policy_bytes(tool, enrollment)?;
         if digest(&allowed) != intent.allowed_signers_digest {
-            return Err(Error::new(ErrorCode::Identity, "publication identity differs from durable intent"));
+            return Err(Error::new(
+                ErrorCode::Identity,
+                "publication identity differs from durable intent",
+            ));
         }
         let metadata = serde_json::to_vec_pretty(&published)?;
-        let mut complete = true;
-        for (name, expected) in [("allowed-signers", allowed.as_slice()), ("enrollment.json", metadata.as_slice())] {
+        let mut missing = Vec::new();
+        for (name, expected) in [
+            ("allowed-signers", allowed.as_slice()),
+            ("enrollment.json", metadata.as_slice()),
+        ] {
             let path = self.directory.join(name);
             match std::fs::symlink_metadata(&path) {
-                Ok(_) => if read_private(&path)? != expected { return Err(Error::new(ErrorCode::Artifact, "publication artifact differs; refusing overwrite")); },
+                Ok(_) => {
+                    if read_private(&path)? != expected {
+                        return Err(Error::new(
+                            ErrorCode::Artifact,
+                            "publication artifact differs; refusing overwrite",
+                        ));
+                    }
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if write_missing { crate::session::write_new(&path, expected)?; } else { complete = false; }
+                    missing.push((path, expected));
                 }
                 Err(error) => return Err(error.into()),
             }
         }
         if write_missing {
+            for (path, expected) in &missing { crate::session::write_new(path, expected)?; }
             #[cfg(unix)]
             std::fs::File::open(&self.directory)?.sync_all()?;
         }
-        Ok(complete.then_some(published))
+        Ok((write_missing || missing.is_empty()).then_some(published))
     }
 }
 fn policy_bytes(tool: &OpenSsh, enrollment: &Enrollment) -> Result<(Vec<u8>, Enrollment)> {
-        enrollment.validate(tool)?;
-        let public = String::from_utf8(read_bounded(&enrollment.public_key)?)
-            .map_err(|_| Error::new(ErrorCode::Identity, "public identity is not text"))?;
-        let public = public.trim_end_matches(['\r', '\n']);
-        if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                "public identity must contain one ASCII OpenSSH record",
-            ));
-        }
-        let namespaces = "git,signet.ea-approval.v1,signet.manual-attestation.v1,signet.relay-instruction.v1,signet.cli-approval.v1";
-        let allowed = format!(
-            "{} namespaces=\"{namespaces}\" {public}\n",
-            enrollment.principal
-        )
-        .into_bytes();
-        let mut enrollment = enrollment.clone();
-        enrollment.allowed_signers_digest = digest(&allowed);
-        Ok((allowed, enrollment))
+    enrollment.validate(tool)?;
+    let public = String::from_utf8(read_bounded(&enrollment.public_key)?)
+        .map_err(|_| Error::new(ErrorCode::Identity, "public identity is not text"))?;
+    let public = public.trim_end_matches(['\r', '\n']);
+    if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
+        return Err(Error::new(
+            ErrorCode::Identity,
+            "public identity must contain one ASCII OpenSSH record",
+        ));
+    }
+    let namespaces = "git,signet.ea-approval.v1,signet.manual-attestation.v1,signet.relay-instruction.v1,signet.cli-approval.v1";
+    let allowed = format!(
+        "{} namespaces=\"{namespaces}\" {public}\n",
+        enrollment.principal
+    )
+    .into_bytes();
+    let mut enrollment = enrollment.clone();
+    enrollment.allowed_signers_digest = digest(&allowed);
+    Ok((allowed, enrollment))
 }
 impl IdentityPolicy for LocalPolicy {
     #[implements("FR-005-AC-3")]
     fn snapshot(&self) -> Result<IdentitySnapshot> {
-        let refusal = || Error::new(ErrorCode::Identity, "local trust policy is absent, malformed or inaccessible");
+        let refusal = || {
+            Error::new(
+                ErrorCode::Identity,
+                "local trust policy is absent, malformed or inaccessible",
+            )
+        };
         crate::session::check_private(&self.directory, true).map_err(|_| refusal())?;
         let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
-        let allowed_signers = read_private(&self.directory.join("allowed-signers")).map_err(|_| refusal())?;
-        let enrollment: Enrollment = decode(&read_private(&self.directory.join("enrollment.json")).map_err(|_| refusal())?).map_err(|_| refusal())?;
+        let allowed_signers =
+            read_private(&self.directory.join("allowed-signers")).map_err(|_| refusal())?;
+        let enrollment: Enrollment =
+            decode(&read_private(&self.directory.join("enrollment.json")).map_err(|_| refusal())?)
+                .map_err(|_| refusal())?;
         validate_atom(&enrollment.principal)?;
         validate_text(&enrollment.allowed_signers_digest)?;
         if enrollment.version != 1

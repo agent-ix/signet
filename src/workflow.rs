@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
 use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, SignerMode, Verification};
 use crate::session::{
-    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore, Session, SessionRecord, Stage, Transition,
+    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
+    Session, SessionRecord, Stage, Transition,
 };
 use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
 use crate::{Error, ErrorCode, Result};
@@ -91,6 +92,9 @@ pub fn begin_enrollment(
     principal: &str,
 ) -> Result<Session> {
     validate_atom(principal)?;
+    if mode == SignerMode::MacosNative && !cfg!(target_os = "macos") {
+        return Err(Error::new(ErrorCode::Unqualified,"native provider requires the measured macOS route"));
+    }
     Session::create(
         root,
         new_record(tool, OperationKind::Enroll, mode, principal),
@@ -115,7 +119,8 @@ pub fn run_enrollment(
     prompt: PromptMode,
     native: Option<NativeImport<'_>>,
 ) -> Result<()> {
-    if session.record().kind != OperationKind::Enroll || session.record().stage != Stage::NotStarted {
+    if session.record().kind != OperationKind::Enroll || session.record().stage != Stage::NotStarted
+    {
         return Err(Error::new(
             ErrorCode::Interrupted,
             "enrollment has already been attempted; resume only inspects artifacts",
@@ -125,6 +130,10 @@ pub fn run_enrollment(
     if session.record().mode == SignerMode::MacosNative {
         let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
         validate_atom(native.identity_reference)?;
+        for path in [native.handle, native.public_key] {
+            let metadata = std::fs::symlink_metadata(path)?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() { return Err(Error::new(ErrorCode::Artifact,"native identity reference must be a regular nonsymlink file")); }
+        }
         let handle = std::fs::canonicalize(native.handle)?;
         let public_key = std::fs::canonicalize(native.public_key)?;
         if tool.fingerprint(&public_key)? != native.expected_fingerprint {
@@ -149,7 +158,8 @@ pub fn run_enrollment(
         session.save()?;
     }
     session.transition(Transition::Begin)?;
-    session.record_mut().pending_action = "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
+    session.record_mut().pending_action =
+        "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
     session.save()?;
     if session.record().mode == SignerMode::MacosNative {
         session.record_mut().command_exit = Some(0);
@@ -167,7 +177,10 @@ pub fn run_enrollment(
             }
         }
     }
-    observe_attempt(session, AttemptOutcome::Completed(session.record().command_exit))?;
+    observe_attempt(
+        session,
+        AttemptOutcome::Completed(session.record().command_exit),
+    )?;
     session.save()?;
     reconcile_enrollment(session, tool)
 }
@@ -225,9 +238,19 @@ pub fn publish_enrollment(
             "no exact public identity is available",
         )
     })?;
-    if session.record().stage == Stage::Published { return Err(Error::new(ErrorCode::Interrupted, "enrollment already published")); }
+    if session.record().stage == Stage::Published {
+        return Err(Error::new(
+            ErrorCode::Interrupted,
+            "enrollment already published",
+        ));
+    }
     if let Some(intent) = &session.record().publication {
-        if std::fs::canonicalize(policy.directory())? != intent.directory { return Err(Error::new(ErrorCode::Identity, "publication target cannot change")); }
+        if std::fs::canonicalize(policy.directory())? != intent.directory {
+            return Err(Error::new(
+                ErrorCode::Identity,
+                "publication target cannot change",
+            ));
+        }
     } else {
         let intent = policy.prepare(tool, &enrollment)?;
         session.transition(Transition::BeginPublish)?;
@@ -235,22 +258,44 @@ pub fn publish_enrollment(
         session.save()?;
     }
     reconcile_publication(session, tool, true)?;
-    session.record().enrollment.clone().ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))
+    session
+        .record()
+        .enrollment
+        .clone()
+        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))
 }
 
 #[implements("FR-004-AC-10", "FR-005-AC-5")]
 fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: bool) -> Result<()> {
     session.check_artifacts()?;
-    let enrollment = session.record().enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))?;
-    let intent = session.record().publication.as_ref().ok_or_else(|| Error::new(ErrorCode::Invalid, "publication intent missing"))?;
-    let result = LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
+    let enrollment = session
+        .record()
+        .enrollment
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))?;
+    let intent = session
+        .record()
+        .publication
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::Invalid, "publication intent missing"))?;
+    let result =
+        LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
     if let Some(enrollment) = result {
         session.record_mut().enrollment = Some(enrollment);
-        let event = if session.record().stage == Stage::Published { Transition::RevalidatePublished } else { Transition::PublishComplete };
+        let event = if session.record().stage == Stage::Published {
+            Transition::RevalidatePublished
+        } else {
+            Transition::PublishComplete
+        };
         session.transition(event)?;
         session.record_mut().pending_action = "Enrollment published. Create a request using this exact fingerprint; class remains operator-declared.".into();
     } else {
-        if session.record().stage == Stage::Published { return Err(Error::new(ErrorCode::Artifact, "published policy artifact disappeared")); }
+        if session.record().stage == Stage::Published {
+            return Err(Error::new(
+                ErrorCode::Artifact,
+                "published policy artifact disappeared",
+            ));
+        }
         session.transition(Transition::PublishIncomplete)?;
         session.record_mut().pending_action = "Policy publication was interrupted. Explicitly continue enrollment publication using this same selected policy destination; resume never writes missing policy files.".into();
     }
@@ -296,7 +341,13 @@ pub fn begin_request(
     record.request_digest = Some(digest(&bytes));
     record.request = Some(request);
     record.enrollment = Some(snapshot.enrollment);
-    record.public_key_digest = Some(digest(&session::read_bounded(&record.enrollment.as_ref().ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?.public_key)?));
+    record.public_key_digest = Some(digest(&session::read_bounded(
+        &record
+            .enrollment
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?
+            .public_key,
+    )?));
     let session = Session::create(root, record)?;
     session::write_new(&session.payload_path(), &bytes)?;
     session::write_new(&claim, session.record().session_id.to_string().as_bytes())?;
@@ -305,7 +356,10 @@ pub fn begin_request(
 fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     let selected = &session.record().provenance;
     let actual = provenance(tool, session.record().mode);
-    if selected.keygen != actual.keygen || selected.version != actual.version || selected.provider != actual.provider {
+    if selected.keygen != actual.keygen
+        || selected.version != actual.version
+        || selected.provider != actual.provider
+    {
         return Err(Error::new(
             ErrorCode::Identity,
             "selected tool differs from session provenance",
@@ -314,7 +368,9 @@ fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     Ok(())
 }
 fn observe_attempt(session: &mut Session, outcome: AttemptOutcome) -> Result<()> {
-    if let Some(event) = outcome.transition() { session.transition(event)?; }
+    if let Some(event) = outcome.transition() {
+        session.transition(event)?;
+    }
     Ok(())
 }
 /// Run one explicit signature; never replay after an attempted operation.
@@ -346,9 +402,7 @@ pub fn sign(
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
     let snapshot = policy.snapshot()?;
-    if snapshot.enrollment.fingerprint != enrollment.fingerprint
-        || snapshot.enrollment.allowed_signers_digest != enrollment.allowed_signers_digest
-    {
+    if snapshot.enrollment != *enrollment {
         return Err(Error::new(
             ErrorCode::Identity,
             "current policy differs from the selected signing identity",
@@ -466,6 +520,9 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
     }
     seal_owned(session)?;
     session.check_artifacts()?;
+    if session.record().enrollment.as_ref() != Some(&policy.snapshot()?.enrollment) {
+        return Err(Error::new(ErrorCode::Identity,"current policy differs from immutable session identity"));
+    }
     if !session.signature_path().exists() {
         session.transition(Transition::SignatureAbsent)?;
         session.record_mut().pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
