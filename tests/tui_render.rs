@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 //! Backend-independent visual and navigation contracts, using the production renderer.
-use std::{fmt::Write, path::Path};
+use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 use crossterm::event::KeyCode;
 use ix_signet::tui::{self, Controls, Dashboard, Interaction, Screen, ScreenKind, Section, Tone};
@@ -286,6 +286,118 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
     assert_eq!(
         tui::safe_text("untrusted\x1b[31m\rforged"),
         "untrusted\\u{1b}[31m\\rforged"
+    );
+}
+
+#[test]
+#[trace("FR-007-AC-6")]
+fn narrow_confirmation_reaches_every_exact_and_wrapped_row_in_both_directions() {
+    let exact = [
+        "Signet statement v1",
+        "Purpose: CLI approval",
+        "Command: echo approved",
+        "Audience: local",
+        "Principal: preview-operator",
+        "Long field: alpha-00 alpha-01 alpha-02 alpha-03 alpha-04 alpha-05 alpha-06 alpha-07",
+        "Arguments: beta-00 beta-01 beta-02 beta-03 beta-04 beta-05 beta-06 beta-07",
+        "Spacing:  keep  these  spaces",
+        "Nonce: public-fixture",
+        "Expires: public-fixture",
+    ]
+    .join("\n");
+    // Hand-derived rows at the 46-column interior width, including both wrapped
+    // fields. Comparing full visible rows catches skipped and clipped fragments.
+    let expected = [
+        "Signet statement v1",
+        "Purpose: CLI approval",
+        "Command: echo approved",
+        "Audience: local",
+        "Principal: preview-operator",
+        "Long field: alpha-00 alpha-01 alpha-02",
+        "alpha-03 alpha-04 alpha-05 alpha-06 alpha-07",
+        "Arguments: beta-00 beta-01 beta-02 beta-03",
+        "beta-04 beta-05 beta-06 beta-07",
+        "Spacing:  keep  these  spaces",
+        "Nonce: public-fixture",
+        "Expires: public-fixture",
+    ];
+    let mut app = Dashboard {
+        screen: Screen::choice(
+            ScreenKind::Confirm,
+            "Review the exact request",
+            vec![
+                Section::Heading("EXACT REQUEST".into()),
+                Section::ExactText(exact.clone()),
+            ],
+            &["Sign this exact request", "Back"],
+        ),
+        color: true,
+        ..Dashboard::default()
+    };
+    let visible_rows = |buffer: &Buffer| -> BTreeSet<String> {
+        buffer
+            .content()
+            .chunks(48)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect()
+    };
+    let first = render(&app, 48, 12);
+    let mut down = visible_rows(&first);
+    let mut previous = first.clone();
+    let mut steps = 0;
+    let mut reached_bottom = false;
+    for _ in 0..128 {
+        assert_eq!(app.interact(KeyCode::PageDown), Interaction::Pending);
+        steps += 1;
+        let buffer = render(&app, 48, 12);
+        assert!(
+            text(&buffer).contains("Sign this exact request"),
+            "confirmation action scrolled away"
+        );
+        down.extend(visible_rows(&buffer));
+        if steps == 2 {
+            let visible = visible_rows(&buffer);
+            assert!(visible.contains("Purpose: CLI approval"));
+            assert!(visible.contains("Command: echo approved"));
+            if let Some(directory) = std::env::var_os("SIGNET_TUI_PREVIEW_DIR") {
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(
+                    Path::new(&directory).join("confirm-48x12-scrolled-color.svg"),
+                    svg(&buffer),
+                )
+                .unwrap();
+            }
+        }
+        if buffer == previous {
+            reached_bottom = true;
+            break;
+        }
+        previous = buffer;
+    }
+    assert!(
+        reached_bottom,
+        "narrow confirmation never reached its final detail row"
+    );
+    for row in expected {
+        assert!(down.contains(row), "PageDown skipped exact row: {row}");
+    }
+    let mut up = visible_rows(&previous);
+    for _ in 0..steps {
+        assert_eq!(app.interact(KeyCode::PageUp), Interaction::Pending);
+        up.extend(visible_rows(&render(&app, 48, 12)));
+    }
+    for row in expected {
+        assert!(up.contains(row), "PageUp skipped exact row: {row}");
+    }
+    assert_eq!(
+        render(&app, 48, 12),
+        first,
+        "PageUp did not restore the initial confirmation"
+    );
+    assert!(
+        app.screen.sections.contains(&Section::ExactText(exact)),
+        "scrolling changed the exact signing text"
     );
 }
 

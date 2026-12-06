@@ -233,12 +233,13 @@ impl Dashboard {
         }
         Interaction::Pending
     }
-    /// Scroll details in every interactive view; returns whether the key matched.
+    /// Scroll one rendered row so even a one-row viewport cannot skip details.
+    /// Returns whether the key matched.
     #[implements("FR-007-AC-6")]
     pub fn scroll_key(&mut self, key: KeyCode) -> bool {
         match key {
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(4),
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(4),
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(1),
             _ => return false,
         }
         true
