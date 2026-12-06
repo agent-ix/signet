@@ -206,14 +206,18 @@ mod tests {
                 rgb[i..i + 3].copy_from_slice(&tone);
             }
         }
+        for (x, y) in [(2, 3), (2, 4), (3, 2)] {
+            let i = (y * 12 + x) * 3;
+            rgb[i..i + 3].copy_from_slice(&[40, 40, 40]);
+        }
         let (crop, points) = encode(&rgb, 12, 12).unwrap();
         assert_eq!(
             crop,
             Crop {
-                left: 3,
-                top: 3,
-                width: 7,
-                height: 7
+                left: 2,
+                top: 2,
+                width: 8,
+                height: 8
             }
         );
         assert_eq!(
