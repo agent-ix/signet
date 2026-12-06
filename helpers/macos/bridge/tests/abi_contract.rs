@@ -15,7 +15,8 @@ fn code(result: &SignetHelperResult) -> &str {
     "FR-009-AC-3",
     "FR-009-AC-4",
     "FR-009-AC-5",
-    "FR-009-AC-6"
+    "FR-009-AC-6",
+    "FR-011-AC-7"
 )]
 fn generated_abi_refuses_bad_ranges_and_stale_operations_without_partial_output() {
     let vectors: serde_json::Value =
