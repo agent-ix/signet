@@ -13,6 +13,13 @@ enum QualificationInputFailure: Error {
     case unrepresentableNativeCode
 }
 
+func unsignedConstant(_ value: Int32) throws -> UInt32 {
+    guard let converted = UInt32(exactly: value) else {
+        throw QualificationInputFailure.unrepresentableLength
+    }
+    return converted
+}
+
 func errorCode(_ result: SignetHelperResult) -> String {
     var bytes = result.code
     return withUnsafeBytes(of: &bytes) { raw in
@@ -26,7 +33,8 @@ final class PreparedOperation {
 
     // Trace: FR-009-AC-1, FR-009-AC-2, FR-009-AC-3
     init(request: Data, expectedFingerprint: String) throws {
-        let version = signet_helper_v1_check_version(SIGNET_HELPER_ABI_VERSION)
+        let abi = try unsignedConstant(SIGNET_HELPER_ABI_VERSION)
+        let version = signet_helper_v1_check_version(abi)
         guard version.ok else { throw HelperFailure(code: errorCode(version)) }
         guard let requestLength = UInt32(exactly: request.count),
               let fingerprintLength = UInt32(exactly: expectedFingerprint.utf8.count) else {
@@ -36,7 +44,7 @@ final class PreparedOperation {
         let result = request.withUnsafeBytes { requestBytes in
             fingerprint.withUnsafeBufferPointer { fingerprintBytes in
                 signet_helper_v1_prepare(
-                    SIGNET_HELPER_ABI_VERSION,
+                    abi,
                     requestBytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
                     requestLength, fingerprintBytes.baseAddress, fingerprintLength)
             }
@@ -129,11 +137,11 @@ enum Qualification {
             }
             let selector: UInt32
             switch arguments[0] {
-            case "rendered": selector = SIGNET_HELPER_VIEW_RENDERED
-            case "request": selector = SIGNET_HELPER_VIEW_REQUEST
-            case "statement": selector = SIGNET_HELPER_VIEW_STATEMENT
-            case "binding": selector = SIGNET_HELPER_VIEW_BINDING
-            case "namespace": selector = SIGNET_HELPER_VIEW_NAMESPACE
+            case "rendered": selector = try unsignedConstant(SIGNET_HELPER_VIEW_RENDERED)
+            case "request": selector = try unsignedConstant(SIGNET_HELPER_VIEW_REQUEST)
+            case "statement": selector = try unsignedConstant(SIGNET_HELPER_VIEW_STATEMENT)
+            case "binding": selector = try unsignedConstant(SIGNET_HELPER_VIEW_BINDING)
+            case "namespace": selector = try unsignedConstant(SIGNET_HELPER_VIEW_NAMESPACE)
             default:
                 FileHandle.standardError.write(Data("unknown qualification view\n".utf8))
                 exit(2)
