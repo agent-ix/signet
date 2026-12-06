@@ -209,6 +209,21 @@ struct RunResult {
     exit: Option<i32>,
     result: Result<Qualification>,
 }
+struct Deadlines {
+    phase: tokio::time::Instant,
+    overall: tokio::time::Instant,
+}
+struct Invocation<'a> {
+    socket: &'a Path,
+    public: &'a Path,
+    payload: &'a Path,
+    tool: &'a Path,
+    namespace: &'a str,
+}
+struct RunControl {
+    cancel: CancellationToken,
+    shutdown: CancellationToken,
+}
 
 /// Execute a real stock OpenSSH child through the software qualification agent.
 ///
@@ -269,8 +284,10 @@ pub fn qualify(
     ix_signet::session::write_new(&public, selection.public_key())?;
     let namespace = selection.namespace().to_owned();
     let child_tool = tool.path().to_owned();
+    let shutdown = CancellationToken::new();
     let result = std::thread::scope(|scope| {
         let runtime_cancel = cancel.clone();
+        let runtime_shutdown = shutdown.clone();
         let runtime_limits = limits.clone();
         let thread = scope.spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -279,15 +296,20 @@ pub fn qualify(
             match runtime {
                 Ok(runtime) => runtime.block_on(run(
                     listener,
-                    &socket,
-                    &public,
-                    &payload,
-                    &child_tool,
-                    &namespace,
+                    Invocation {
+                        socket: &socket,
+                        public: &public,
+                        payload: &payload,
+                        tool: &child_tool,
+                        namespace: &namespace,
+                    },
                     approved,
                     key,
                     events,
-                    runtime_cancel,
+                    RunControl {
+                        cancel: runtime_cancel,
+                        shutdown: runtime_shutdown,
+                    },
                     overall,
                     runtime_limits,
                 )),
@@ -314,11 +336,11 @@ pub fn qualify(
                         &selection,
                         OperatorAction::Unknown,
                     )
-                    .and_then(|ticket| {
+                    .map(|ticket| {
                         if grant.send(()).is_err() {
-                            cancel.cancel();
+                            shutdown.cancel();
                         }
-                        Ok(ticket)
+                        ticket
                     })
                 }
             }
@@ -329,10 +351,12 @@ pub fn qualify(
             })),
         };
         if admission.is_err() {
-            cancel.cancel();
+            shutdown.cancel();
         }
-        let RunResult { exit, result } =
-            thread.join().map_err(|_| failure(ErrorCode::Interrupted))?;
+        let RunResult { exit, result } = thread.join().unwrap_or_else(|_| RunResult {
+            exit: None,
+            result: Err(failure(ErrorCode::Interrupted)),
+        });
         match admission {
             Ok(ticket) => {
                 let evidence = match &result {
@@ -371,7 +395,14 @@ pub fn qualify(
     });
     let cleanup = endpoint.close().map_err(Error::from);
     match (result, cleanup) {
-        (Err(error), _) => Err(error),
+        (Err(mut error), Err(cleanup)) => {
+            error.context.insert(
+                "endpoint_cleanup_failure".into(),
+                cleanup.code.as_str().into(),
+            );
+            Err(error)
+        }
+        (Err(error), Ok(())) => Err(error),
         (Ok(_), Err(error)) => Err(error),
         (Ok(report), Ok(())) => Ok(report),
     }
@@ -403,10 +434,13 @@ async fn serve(
     events: mpsc::Sender<GrantRequest>,
     cancel: CancellationToken,
     stop: CancellationToken,
-    mut end: tokio::time::Instant,
-    overall: tokio::time::Instant,
+    deadlines: Deadlines,
     limits: Limits,
 ) -> Result<Qualification> {
+    let Deadlines {
+        phase: mut end,
+        overall,
+    } = deadlines;
     let mut stats = Qualification::default();
     let mut signed = false;
     #[cfg(test)]
@@ -505,22 +539,25 @@ async fn serve(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[implements("FR-011-AC-4", "FR-011-AC-5", "FR-011-AC-6")]
 async fn run(
     listener: std::os::unix::net::UnixListener,
-    socket: &Path,
-    public: &Path,
-    payload: &Path,
-    tool: &Path,
-    namespace: &str,
+    invocation: Invocation<'_>,
     approved: Approved,
     key: SoftwareKey,
     events: mpsc::Sender<GrantRequest>,
-    cancel: CancellationToken,
+    control: RunControl,
     overall: Instant,
     limits: Limits,
 ) -> RunResult {
+    let RunControl { cancel, shutdown } = control;
+    let Invocation {
+        socket,
+        public,
+        payload,
+        tool,
+        namespace,
+    } = invocation;
     let mut exit = None;
     let result = async {
         let listener = UnixListener::from_std(listener)?;
@@ -529,16 +566,20 @@ async fn run(
         let mut child = Command::new(tool).args(["-Y", "sign", "-f"]).arg(public).args(["-n", namespace, "-O", "hashalg=sha512"]).arg(payload)
             .env_remove("SSH_SK_PROVIDER").env_remove("SSH_ASKPASS").env_remove("DISPLAY").env("SSH_ASKPASS_REQUIRE", "never").env("SSH_AUTH_SOCK", socket)
             .env("LC_ALL", "C").env("TZ", "UTC").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| failure(ErrorCode::Unavailable))?;
-        let stdout = child.stdout.take().ok_or_else(|| failure(ErrorCode::Unavailable))?;
-        let stderr = child.stderr.take().ok_or_else(|| failure(ErrorCode::Unavailable))?;
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            child.start_kill()?;
+            let _ = child.wait().await?;
+            return Err(failure(ErrorCode::Unavailable));
+        };
         let mut io = Box::pin(async move { tokio::try_join!(drain(stdout), drain(stderr)) });
         let mut io_done = false;
-        let mut server = tokio::spawn(serve(listener, approved, key, events, cancel.clone(), stop.clone(), end, tokio::time::Instant::from_std(overall), limits.clone()));
+        let mut server = tokio::spawn(serve(listener, approved, key, events, cancel.clone(), stop.clone(), Deadlines { phase: end, overall: tokio::time::Instant::from_std(overall) }, limits.clone()));
         let mut server_done = None;
         let outcome = loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Err(failure(ErrorCode::Cancelled)),
+                _ = shutdown.cancelled() => break Err(failure(ErrorCode::Interrupted)),
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout)),
                 observed = child.wait() => { match observed { Ok(status) => { exit = status.code(); break Ok(()); }, Err(error) => break Err(error.into()) } },
                 result = &mut io, if !io_done => { io_done = true; match result { Ok(_) => {}, Err(error) => break Err(error) } },

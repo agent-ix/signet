@@ -163,3 +163,38 @@ fn failed_save_grants_no_ticket_and_abandoned_ticket_never_replays() {
     assert_eq!(reopened.record().stage, Stage::UnknownInteraction);
     assert!(!reopened.signature_path().exists());
 }
+
+#[test]
+#[trace("FR-011-AC-1", "FR-011-AC-2")]
+fn completion_save_failure_reports_storage_and_preserves_original_failure_code() {
+    let fixture = Fixture::new();
+    let mut selected = fixture.request();
+    let selection = workflow::prepare_sign(&selected, &fixture.tool, &fixture.policy).unwrap();
+    let checkpoint = selected.directory().join("session.json");
+    let ticket = workflow::begin_sign_work(
+        &mut selected,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    std::fs::remove_file(&checkpoint).unwrap();
+    std::fs::create_dir(&checkpoint).unwrap();
+    let error = ticket
+        .complete(
+            &fixture.tool,
+            &fixture.policy,
+            CompletionEvidence::unknown(
+                Some(0),
+                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert_eq!(
+        error.context.get("operation_failure").map(String::as_str),
+        Some("cancelled")
+    );
+    assert!(selected.record().verification.is_none());
+}

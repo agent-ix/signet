@@ -18,22 +18,27 @@ pub struct SignSelection {
 }
 impl SignSelection {
     /// Exact common canonical Request bytes.
+    #[implements("FR-011-AC-1", "FR-011-AC-3")]
     pub fn signing_bytes(&self) -> &[u8] {
         &self.bytes
     }
     /// Selected public OpenSSH record; this is not a private key handle.
+    #[implements("FR-011-AC-3")]
     pub fn public_key(&self) -> &[u8] {
         &self.public_key
     }
     /// Exact independently enrolled fingerprint.
+    #[implements("FR-011-AC-3")]
     pub fn fingerprint(&self) -> &str {
         &self.enrollment.fingerprint
     }
     /// Common namespace selected by the request purpose.
+    #[implements("FR-011-AC-3")]
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
     /// Declared route, independent of native trust or key possession.
+    #[implements("FR-011-AC-6")]
     pub fn mode(&self) -> SignerMode {
         self.enrollment.mode
     }

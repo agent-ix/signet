@@ -276,8 +276,10 @@ impl Agent {
             send,
             cancel.clone(),
             stop.clone(),
-            end,
-            overall,
+            Deadlines {
+                phase: end,
+                overall,
+            },
             limits,
         ));
         Self {
