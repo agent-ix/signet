@@ -15,17 +15,19 @@ use ratatui::{
 
 fn screens() -> Vec<(&'static str, Screen)> {
     vec![
-        ("welcome", Screen::new(ScreenKind::Welcome, "Start a workflow", vec![
-            Section::Heading("WELCOME ABOARD".into()),
-            Section::Text("Start with Setup to inspect local capabilities, then enroll one signer.".into()),
-            Section::Heading("PICK UP WHERE YOU LEFT OFF".into()),
-            Section::Text("Status & resume inspects saved artifacts without repeating a device operation.".into())])),
+        ("overview", Screen::new(ScreenKind::Overview, "", vec![
+            Section::Field { label: "Configured as".into(), value: "preview-operator".into() },
+            Section::Text("Create a request for this configured signer.".into())])),
+        ("overview-unconfigured", Screen::new(ScreenKind::Overview, "", vec![
+            Section::Field { label: "Configured as".into(), value: "Not configured".into() },
+            Section::Text("Enroll a signer to create your first request.".into())])),
         ("setup", Screen::new(ScreenKind::Setup, "Local capabilities", vec![
-            Section::Heading("TOOLS & PROVIDERS".into()),
-            Section::Field { label: "OpenSSH".into(), value: "OpenSSH fixture · public preview".into() },
-            Section::Status { label: "Software".into(), value: "available".into(), tone: Tone::Positive },
-            Section::Field { label: "YubiKey prerequisites".into(), value: "FIDO-capable OpenSSH, connected device and local terminal; no hardware measurement".into() },
-            Section::Status { label: "Trusted display".into(), value: "unavailable".into(), tone: Tone::Caution }])),
+            Section::Status { label: "Software".into(), value: "Ready".into(), tone: Tone::Positive },
+            Section::Status { label: "Security key".into(), value: "Requirements not checked".into(), tone: Tone::Neutral },
+            Section::Status { label: "macOS identity".into(), value: "Import existing identity".into(), tone: Tone::Neutral },
+            Section::Status { label: "Trusted display".into(), value: "Unavailable".into(), tone: Tone::Caution },
+            Section::Note("OpenSSH  fixture-version\nTool     /preview/keygen".into()),
+            Section::Text("Enroll a signer.".into())])),
         ("form", Screen::form("Expected verifier audience", "preview-audience")),
         ("choice", Screen::choice(ScreenKind::Choice, "Choose your signer", vec![],
             &["Software key", "YubiKey · touch", "YubiKey · user verification", "YubiKey · no required touch", "macOS native · existing identity"])),
@@ -87,7 +89,15 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                         ScreenKind::Confirm | ScreenKind::Error => 3,
                         ScreenKind::Session => 5,
                         ScreenKind::Evidence => 4,
-                        ScreenKind::Welcome | ScreenKind::Setup | ScreenKind::Progress => 0,
+                        ScreenKind::Overview => {
+                            if name == "overview-unconfigured" {
+                                1
+                            } else {
+                                2
+                            }
+                        }
+                        ScreenKind::Setup => 1,
+                        ScreenKind::Progress => 0,
                     },
                     screen: screen.clone(),
                     color,
@@ -99,6 +109,8 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                     visible.contains("S I G N E T"),
                     "{name}/{width}: header missing"
                 );
+                assert!(!visible.contains("WORKFLOW"));
+                assert!(!visible.contains("Start a workflow"));
                 assert!(!visible.contains("Secrets stay in OpenSSH"));
                 assert!(!visible.contains("A valid signature does not prove trusted display"));
                 let expected = match app.screen.controls {
@@ -222,7 +234,7 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
     let visible = text(&render(&app, 48, 12));
     assert!(visible.contains("A long option"));
     assert!(visible.contains("END"), "selected option was clipped");
-    app.screen = Screen::new(ScreenKind::Welcome, "Start", vec![]);
+    app.screen = Screen::new(ScreenKind::Overview, "Start", vec![]);
     app.selected = 0;
     assert_eq!(app.key(KeyCode::Down), None);
     assert_eq!(app.selected, 1);
@@ -240,7 +252,7 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         .map(|n| format!("line {n:02}:  unchanged  spacing\n"))
         .collect::<String>();
     for kind in [
-        ScreenKind::Welcome,
+        ScreenKind::Overview,
         ScreenKind::Form,
         ScreenKind::Choice,
         ScreenKind::Confirm,
@@ -250,7 +262,7 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
             ScreenKind::Choice | ScreenKind::Confirm => {
                 Screen::choice(kind, "Exact details", vec![], &["Continue", "Back"])
             }
-            ScreenKind::Welcome => Screen::new(kind, "Exact details", vec![]),
+            ScreenKind::Overview => Screen::new(kind, "Exact details", vec![]),
             _ => unreachable!("only interactive screen kinds above"),
         };
         screen.sections = vec![Section::ExactText(exact.clone())];
@@ -272,7 +284,11 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         }
     }
     let mut app = Dashboard {
-        screen: screens().remove(4).1,
+        screen: screens()
+            .into_iter()
+            .find(|(_, screen)| screen.kind == ScreenKind::Progress)
+            .unwrap()
+            .1,
         color: true,
         ..Dashboard::default()
     };
@@ -436,6 +452,99 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
                 cell.bg
             );
         }
+    }
+}
+
+#[test]
+#[trace("FR-007-AC-8", "FR-007-AC-9")]
+fn orbital_frames_change_only_reserved_space_and_narrow_controls_stay_clear() {
+    fn dots(buffer: &Buffer) -> usize {
+        buffer
+            .content()
+            .iter()
+            .filter(|cell| {
+                cell.symbol()
+                    .chars()
+                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+            })
+            .count()
+    }
+    for (name, screen) in screens() {
+        let mut app = Dashboard {
+            selected: 1,
+            screen,
+            color: true,
+            ..Dashboard::default()
+        };
+        let first = render(&app, 100, 32);
+        assert!(
+            dots(&first) > 20,
+            "{name}: reserved orbital illustration missing"
+        );
+        let hero = matches!(app.screen.kind, ScreenKind::Overview | ScreenKind::Progress);
+        for y in 0..32 {
+            for x in 0..100 {
+                if first[(x, y)]
+                    .symbol()
+                    .chars()
+                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+                {
+                    assert_eq!(x >= 28, hero, "{name}: duplicate or misplaced orbital art");
+                }
+            }
+        }
+        app.tick = 20;
+        let later = render(&app, 100, 32);
+        assert_ne!(first, later, "{name}: illustration did not animate");
+        for y in 2..32 {
+            for x in 0..100 {
+                let a = &first[(x, y)];
+                let b = &later[(x, y)];
+                if a != b {
+                    let is_dot = |s: &str| {
+                        s == " " || s.chars().all(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+                    };
+                    assert!(
+                        is_dot(a.symbol()) && is_dot(b.symbol()),
+                        "{name}: art changed UI text at {x}/{y}"
+                    );
+                }
+            }
+        }
+        let narrow = render(&app, 48, 12);
+        assert_eq!(dots(&narrow), 0, "{name}: narrow details were used for art");
+        assert!(!text(&narrow).contains("WORKFLOW"));
+        app.color = false;
+        let mono = render(&app, 100, 32);
+        assert!(dots(&mono) > 20);
+        assert!(mono
+            .content()
+            .iter()
+            .all(|c| c.fg == Color::Reset && c.bg == Color::Reset));
+    }
+    for (principal, selected, keycap) in [
+        ("Not configured", 1, "Enroll"),
+        ("preview-operator", 2, "Create request"),
+    ] {
+        let app = Dashboard {
+            selected,
+            screen: Screen::new(
+                ScreenKind::Overview,
+                "",
+                vec![Section::Field {
+                    label: "Configured as".into(),
+                    value: principal.into(),
+                }],
+            ),
+            ..Dashboard::default()
+        };
+        let buffer = render(&app, 100, 32);
+        let footer: String = (0..100).map(|x| buffer[(x, 31)].symbol()).collect();
+        assert!(footer.contains("Enter"));
+        assert!(
+            footer.contains(keycap),
+            "Enter did not name selected action"
+        );
     }
 }
 

@@ -213,17 +213,40 @@ fn policy_bytes(tool: &OpenSsh, enrollment: &Enrollment) -> Result<(Vec<u8>, Enr
     enrollment.allowed_signers_digest = digest(&allowed);
     Ok((allowed, enrollment))
 }
-impl IdentityPolicy for LocalPolicy {
-    #[implements("FR-005-AC-3")]
-    fn snapshot(&self) -> Result<IdentitySnapshot> {
-        let refusal = || {
-            Error::new(
-                ErrorCode::Identity,
-                "local trust policy is absent, malformed or inaccessible",
-            )
-        };
-        crate::session::check_private(&self.directory, true).map_err(|_| refusal())?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+fn policy_refusal() -> Error {
+    Error::new(
+        ErrorCode::Identity,
+        "local trust policy is absent, malformed or inaccessible",
+    )
+}
+impl LocalPolicy {
+    /// Advisory metadata only: no directory creation, lock, tool or key access.
+    /// Authorizing operations must still use IdentityPolicy::snapshot.
+    #[cfg(feature = "cli")]
+    #[implements("FR-007-AC-9")]
+    pub(crate) fn inspect(&self) -> Result<Option<IdentitySnapshot>> {
+        match std::fs::symlink_metadata(&self.directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(policy_refusal()),
+            Ok(_) => crate::session::check_private(&self.directory, true)
+                .map_err(|_| policy_refusal())?,
+        }
+        let mut absent = 0;
+        for name in ["allowed-signers", "enrollment.json"] {
+            match std::fs::symlink_metadata(self.directory.join(name)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => absent += 1,
+                Err(_) => return Err(policy_refusal()),
+                Ok(_) => {}
+            }
+        }
+        if absent == 2 {
+            return Ok(None);
+        }
+        self.read_snapshot().map(Some)
+    }
+    #[implements("FR-005-AC-3", "FR-007-AC-9")]
+    fn read_snapshot(&self) -> Result<IdentitySnapshot> {
+        let refusal = policy_refusal;
         let allowed_signers =
             read_private(&self.directory.join("allowed-signers")).map_err(|_| refusal())?;
         let enrollment: Enrollment =
@@ -245,5 +268,13 @@ impl IdentityPolicy for LocalPolicy {
             allowed_signers,
             enrollment,
         })
+    }
+}
+impl IdentityPolicy for LocalPolicy {
+    #[implements("FR-005-AC-3", "FR-007-AC-9")]
+    fn snapshot(&self) -> Result<IdentitySnapshot> {
+        crate::session::check_private(&self.directory, true).map_err(|_| policy_refusal())?;
+        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+        self.read_snapshot()
     }
 }

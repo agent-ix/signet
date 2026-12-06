@@ -13,7 +13,7 @@ use std::{
 };
 
 #[test]
-#[trace("FR-007-AC-1", "FR-007-AC-7")]
+#[trace("FR-007-AC-1", "FR-007-AC-7", "FR-007-AC-8", "FR-007-AC-9")]
 fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back() {
     let home = tempfile::tempdir().unwrap();
     let pair = portable_pty::native_pty_system()
@@ -45,22 +45,25 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     let mut output = Vec::new();
     // These are actual wizard routes. The sole session is created before its
     // OpenSSH confirmation, and Esc leaves it not_started without spawning a child.
-    for (marker, keys) in [
-        ("WELCOME ABOARD", "j\r"),
+    for (step, (marker, keys)) in [
+        ("Not configured", "\r"),
         ("Choose your signer", "\x1b"),
-        ("WELCOME ABOARD", "\r"),
+        ("Not configured", "\r"),
         ("Choose your signer", "\r"),
         ("Principal to authorize", "\x1b"),
-        ("WELCOME ABOARD", "\r"),
+        ("Not configured", "\r"),
         ("Choose your signer", "\r"),
         ("Principal to authorize", "\r"),
         ("Continue to OpenSSH", "\x1b"),
-        ("WELCOME ABOARD", "jjjj\r"),
+        ("Not configured", "jjjj\r"),
         ("Choose a session", "\x1b"),
-        ("WELCOME ABOARD", "\x1b"),
-    ] {
+        ("Not configured", "\x1b"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !terminal_screen(&output).contains(marker) {
+        while !complete_screen(&output).contains(marker) {
             if Instant::now() >= deadline {
                 child.kill().unwrap();
                 panic!(
@@ -70,6 +73,34 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             }
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
                 output.extend(chunk);
+            }
+        }
+        if matches!(step, 0 | 3 | 4) {
+            // Observe idle animation in the real main, choice and form loops;
+            // no input is sent until the actual Braille art changes.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut initial = None;
+            loop {
+                let screen = complete_screen(&output);
+                let art: String = screen
+                    .chars()
+                    .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+                    .collect();
+                if screen.contains(marker) && art.chars().count() > 20 {
+                    match &initial {
+                        None => initial = Some(art),
+                        Some(first) if *first != art => break,
+                        _ => {}
+                    }
+                }
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("idle art did not advance at {marker}");
+                }
+                if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                    output.extend(chunk);
+                }
             }
         }
         writer.write_all(keys.as_bytes()).unwrap();
@@ -114,6 +145,17 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ix_signet::session::Stage::NotStarted
     );
     assert!(!home.path().join("policy").exists());
+}
+
+fn complete_screen(output: &[u8]) -> String {
+    // Ratatui finishes each draw by hiding the cursor. Ignore partial writes:
+    // receiving the rest of one frame is not evidence of idle animation.
+    let end = output
+        .windows(6)
+        .rposition(|bytes| bytes == b"\x1b[?25l")
+        .map(|start| start + 6)
+        .unwrap_or(0);
+    terminal_screen(&output[..end])
 }
 
 // Crossterm renders cell differences with absolute cursor moves and SGR. Read
