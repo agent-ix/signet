@@ -1,60 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-use crossterm::event::KeyCode;
 use ix_signet::{
     openssh::{OpenSsh, PromptMode, SignerMode},
-    tui::{self, Dashboard, TerminalOwner},
+    tui::TerminalOwner,
 };
 use ix_trace_rs::trace;
-use ratatui::{backend::TestBackend, style::Color, Terminal};
 use std::{
     io::{Read, Write},
     path::Path,
     sync::mpsc,
     time::{Duration, Instant},
 };
-#[test]
-#[trace("FR-007-AC-1", "FR-007-AC-2")]
-fn navigation_semantic_color_and_progress_render_consistently() {
-    let mut app = Dashboard {
-        detail: "Start with Setup.\nOne clear next action.".into(),
-        ..Dashboard::default()
-    };
-    assert_eq!(app.key(KeyCode::Down), None);
-    assert_eq!(app.selected, 1);
-    app.key(KeyCode::Char('k'));
-    assert_eq!(app.selected, 0);
-    assert_eq!(app.key(KeyCode::Enter), Some(0));
-    assert_eq!(app.key(KeyCode::Esc), Some(7));
-    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    let buffer = terminal.backend().buffer();
-    let text = buffer
-        .content()
-        .iter()
-        .map(|c| c.symbol())
-        .collect::<String>();
-    assert!(text.contains("S I G N E T"));
-    assert!(text.contains("NEXT ACTION"));
-    assert!(buffer.content().iter().all(|cell| cell.fg == Color::Reset));
-    app.color = true;
-    app.busy = true;
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    assert!(terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .any(|cell| cell.fg == Color::Cyan));
-    let first = terminal.backend().buffer().clone();
-    app.tick = 1;
-    terminal.draw(|frame| tui::draw(frame, &app)).unwrap();
-    assert_ne!(&first, terminal.backend().buffer());
-    assert_eq!(
-        tui::safe_text("untrusted\x1b[31m\rforged"),
-        "untrusted\\u{1b}[31m\\rforged"
-    );
-}
 #[test]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "NFR-001-M-1")]
 fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel() {

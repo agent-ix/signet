@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! One presentation model and IX palette for all terminal workflows.
+use crossterm::event::KeyCode;
+use ix_trace_rs::implements;
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    Frame,
+};
+
+pub(super) const ACTIONS: [&str; 8] = [
+    "Setup & capabilities",
+    "Enroll a signer",
+    "Create a request",
+    "Sign a request",
+    "Verify a response",
+    "Status & resume",
+    "Export evidence",
+    "Exit",
+];
+const ORBIT: [(&str, u8); 4] = [("⋅", 60), ("∘", 67), ("⊙", 75), ("∘", 117)];
+
+/// Workflow context; presentation never derives it from arbitrary message text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScreenKind {
+    /// Entry point and next steps.
+    #[default]
+    Welcome,
+    /// Read-only prerequisite information.
+    Setup,
+    /// Public text entry, never a secret prompt.
+    Form,
+    /// Selection of a signer, purpose or session.
+    Choice,
+    /// Noninteractive work is running.
+    Progress,
+    /// Explicit approval before an operation.
+    Confirm,
+    /// Completed local operation and its next action.
+    Result,
+    /// Typed operation refusal or failure.
+    Error,
+    /// Durable state and recovery information.
+    Session,
+    /// Independent verification facts or public export information.
+    Evidence,
+}
+impl ScreenKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Welcome => "NEXT ACTION",
+            Self::Setup => "CAPABILITIES",
+            Self::Form => "PUBLIC INPUT",
+            Self::Choice => "SELECT",
+            Self::Progress => "WORKING",
+            Self::Confirm => "REVIEW & CONFIRM",
+            Self::Result => "RESULT",
+            Self::Error => "ATTENTION",
+            Self::Session => "SESSION",
+            Self::Evidence => "EVIDENCE",
+        }
+    }
+}
+/// Explicit display emphasis, supplied by the workflow from typed facts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tone {
+    /// Informational state; no success or trust assertion.
+    Neutral,
+    /// A specific named check succeeded.
+    Positive,
+    /// Unavailable, unknown or requiring an operator decision.
+    Caution,
+    /// A specific check failed or an operation returned an error.
+    Negative,
+}
+/// Semantic content shared by workflow producers, the renderer and previews.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Section {
+    /// Local subsection title.
+    Heading(String),
+    /// Ordinary explanatory text, with terminal escapes removed for display.
+    Text(String),
+    /// A named value; neither member determines a status tone.
+    Field {
+        /// Public label.
+        label: String,
+        /// Public value.
+        value: String,
+    },
+    /// One explicit evidence fact, with a label and a redundant glyph.
+    Status {
+        /// Fact being reported.
+        label: String,
+        /// Fact's displayed value.
+        value: String,
+        /// Emphasis chosen by the fact's producer.
+        tone: Tone,
+    },
+    /// Opaque signing text. It is never parsed into styled fields or rewritten.
+    ExactText(String),
+    /// Supporting explanation, visually subordinate to values.
+    Note(String),
+}
+/// Active controls are pinned outside the scrollable detail region.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Controls {
+    /// Dashboard workflow navigation.
+    #[default]
+    Menu,
+    /// One public, editable value; OpenSSH owns every secret prompt.
+    Input {
+        /// Current public input.
+        value: String,
+    },
+    /// Keyboard selection; selected rows remain visible even in a narrow view.
+    Choices {
+        /// Public option labels.
+        options: Vec<String>,
+        /// Current option index.
+        selected: usize,
+    },
+    /// No interactive action while noninteractive work runs.
+    Wait,
+}
+/// Result of a public-field or choice key, consumed by the interactive loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Interaction {
+    /// Keep editing or navigating the current view.
+    Pending,
+    /// Submit the current public value or selected choice.
+    Submit,
+    /// Return to the dashboard before an operation starts.
+    Back,
+}
+/// Complete display state; it contains no authoritative cryptographic decision.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Screen {
+    /// Workflow context.
+    pub kind: ScreenKind,
+    /// Public panel title.
+    pub title: String,
+    /// Explicit semantic content, in reading order.
+    pub sections: Vec<Section>,
+    /// Active controls and contextual help.
+    pub controls: Controls,
+}
+impl Screen {
+    /// Build a noninteractive result or detail screen using dashboard controls.
+    pub fn new(kind: ScreenKind, title: &str, sections: Vec<Section>) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            sections,
+            controls: Controls::Menu,
+        }
+    }
+    /// Build a public-field form, keeping its value separate from instructions.
+    #[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-6")]
+    pub fn form(label: &str, value: &str) -> Self {
+        Self {
+            kind: ScreenKind::Form,
+            title: label.into(),
+            sections: vec![Section::Text("Enter a public value, then continue.".into())],
+            controls: Controls::Input {
+                value: value.into(),
+            },
+        }
+    }
+    /// Build a choice or confirmation screen with separately scrollable details.
+    #[implements("FR-007-AC-5", "FR-007-AC-6")]
+    pub fn choice(kind: ScreenKind, title: &str, sections: Vec<Section>, options: &[&str]) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            sections,
+            controls: Controls::Choices {
+                options: options.iter().map(|s| (*s).into()).collect(),
+                selected: 0,
+            },
+        }
+    }
+}
+/// Pure UI state shared by the interactive loop and backend-independent previews.
+#[derive(Default)]
+pub struct Dashboard {
+    /// Selected dashboard action index.
+    pub selected: usize,
+    /// Typed current workflow view.
+    pub screen: Screen,
+    /// Whether explicit foreground/background colors are permitted.
+    pub color: bool,
+    /// Progress tick while noninteractive work runs.
+    pub tick: usize,
+    /// Vertical detail offset, controlled by Page Up/Down.
+    pub scroll: u16,
+}
+impl Dashboard {
+    /// Handle the same public input and selection keys used by terminal workflows.
+    #[implements("FR-007-AC-1", "FR-007-AC-6", "FR-007-AC-7")]
+    pub fn interact(&mut self, key: KeyCode) -> Interaction {
+        if self.scroll_key(key) {
+            return Interaction::Pending;
+        }
+        if key == KeyCode::Esc {
+            return Interaction::Back;
+        }
+        match &mut self.screen.controls {
+            Controls::Input { value } => match key {
+                KeyCode::Enter if !value.is_empty() => return Interaction::Submit,
+                KeyCode::Backspace => {
+                    value.pop();
+                }
+                KeyCode::Char(c) if (' '..='~').contains(&c) && value.len() < 4096 => value.push(c),
+                _ => {}
+            },
+            Controls::Choices { options, selected } if !options.is_empty() => match key {
+                KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1) % options.len(),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *selected = (*selected + options.len() - 1) % options.len()
+                }
+                KeyCode::Enter => return Interaction::Submit,
+                _ => {}
+            },
+            Controls::Choices { .. } | Controls::Menu | Controls::Wait => {}
+        }
+        Interaction::Pending
+    }
+    /// Scroll details in every interactive view; returns whether the key matched.
+    #[implements("FR-007-AC-6")]
+    pub fn scroll_key(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_add(4),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(4),
+            _ => return false,
+        }
+        true
+    }
+    /// Apply dashboard navigation; returns the selected action on Enter.
+    #[implements("FR-007-AC-1", "FR-007-AC-6")]
+    pub fn key(&mut self, key: KeyCode) -> Option<usize> {
+        if self.scroll_key(key) {
+            return None;
+        }
+        match key {
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.selected = (self.selected + 1) % ACTIONS.len()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.selected = (self.selected + ACTIONS.len() - 1) % ACTIONS.len()
+            }
+            KeyCode::Enter => return Some(self.selected),
+            KeyCode::Esc | KeyCode::Char('q') => return Some(7),
+            _ => {}
+        }
+        None
+    }
+}
+
+// Indexed orbital blues match ix-ui-cli; layered surfaces follow cloud-command.
+struct Palette {
+    color: bool,
+}
+impl Palette {
+    fn base(&self) -> Style {
+        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(10, 16, 28))
+    }
+    fn panel(&self) -> Style {
+        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(17, 27, 43))
+    }
+    fn pair(&self, fg: Color, bg: Color) -> Style {
+        if self.color {
+            Style::default().fg(fg).bg(bg)
+        } else {
+            Style::default()
+        }
+    }
+    fn ink(&self, fg: Color) -> Style {
+        if self.color {
+            Style::default().fg(fg)
+        } else {
+            Style::default()
+        }
+    }
+    fn heading(&self) -> Style {
+        self.ink(Color::Indexed(117)).add_modifier(Modifier::BOLD)
+    }
+    fn label(&self) -> Style {
+        self.ink(Color::Indexed(67))
+    }
+    fn selected(&self) -> Style {
+        if self.color {
+            self.pair(Color::Rgb(10, 16, 28), Color::Indexed(75))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        }
+    }
+    fn keycap(&self) -> Style {
+        if self.color {
+            self.pair(Color::Rgb(10, 16, 28), Color::Indexed(117))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        }
+    }
+    fn tone(&self, tone: Tone) -> (&'static str, Style) {
+        let (glyph, color) = match tone {
+            Tone::Neutral => ("·", Color::Indexed(67)),
+            Tone::Positive => ("✓", Color::Indexed(117)),
+            Tone::Caution => ("!", Color::Indexed(215)),
+            Tone::Negative => ("×", Color::Indexed(167)),
+        };
+        (glyph, self.ink(color).add_modifier(Modifier::BOLD))
+    }
+    fn block(&self, title: String) -> Block<'static> {
+        Block::default()
+            .title(Line::styled(title, self.heading()))
+            .borders(Borders::ALL)
+            .style(self.panel())
+            .border_style(self.ink(Color::Indexed(60)))
+    }
+}
+/// Escape untrusted paths/tool output before terminal placement.
+#[implements("FR-007-AC-6")]
+pub fn safe_text(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c == '\n' || (' '..='~').contains(&c) || matches!(c, '↑' | '↓' | '›' | '…' | '·')
+            {
+                c.to_string().chars().collect::<Vec<_>>()
+            } else {
+                c.escape_default().collect()
+            }
+        })
+        .collect()
+}
+#[implements("FR-007-AC-5", "FR-007-AC-6")]
+fn section_lines(sections: &[Section], palette: &Palette) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for section in sections {
+        match section {
+            Section::Heading(text) => lines.push(Line::styled(safe_text(text), palette.heading())),
+            Section::Text(text) | Section::ExactText(text) => {
+                lines.extend(safe_text(text).split('\n').map(|s| Line::raw(s.to_owned())));
+            }
+            Section::Note(text) => lines.extend(
+                safe_text(text)
+                    .split('\n')
+                    .map(|s| Line::styled(s.to_owned(), palette.label())),
+            ),
+            Section::Field { label, value } => {
+                lines.push(Line::styled(safe_text(label), palette.label()));
+                lines.extend(
+                    safe_text(value)
+                        .split('\n')
+                        .map(|s| Line::raw(format!("  {s}"))),
+                );
+            }
+            Section::Status { label, value, tone } => {
+                let (glyph, style) = palette.tone(*tone);
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{glyph} {}  ", safe_text(label)), style),
+                    Span::raw(safe_text(value)),
+                ]));
+            }
+        }
+        lines.push(Line::raw(""));
+    }
+    lines
+}
+#[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6")]
+fn help(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palette) {
+    let keys = match controls {
+        Controls::Menu => vec![
+            ("↑↓/jk", "Move"),
+            ("Enter", "Open"),
+            ("PgUp/Dn", "Details"),
+            ("Esc/q", "Exit"),
+        ],
+        Controls::Input { .. } => vec![
+            ("Enter", "Continue"),
+            ("⌫", "Edit"),
+            ("PgUp/Dn", "Details"),
+            ("Esc", "Cancel"),
+        ],
+        Controls::Choices { .. } => vec![
+            ("↑↓/jk", "Select"),
+            ("Enter", "Choose"),
+            ("PgUp/Dn", "Details"),
+            ("Esc", "Cancel"),
+        ],
+        Controls::Wait => vec![("…", "Working · please wait")],
+    };
+    let mut lines = Vec::new();
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for (key, label) in keys {
+        let width = key.chars().count() + label.len() + 5;
+        if used + width > usize::from(area.width) && !spans.is_empty() {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            used = 0;
+        }
+        spans.push(Span::styled(format!(" {key} "), palette.keycap()));
+        spans.push(Span::raw(format!(" {label}  ")));
+        used += width;
+    }
+    lines.push(Line::from(spans));
+    frame.render_widget(Paragraph::new(lines).style(palette.base()), area);
+}
+#[implements("FR-007-AC-5", "FR-007-AC-6")]
+fn draw_controls(frame: &mut Frame<'_>, area: Rect, controls: &Controls, palette: &Palette) {
+    match controls {
+        Controls::Input { value } => {
+            // Keep the insertion end visible without changing the actual public input.
+            let width = usize::from(area.width.saturating_sub(5));
+            let value = safe_text(value);
+            let tail: String = value
+                .chars()
+                .rev()
+                .take(width)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            frame.render_widget(
+                Paragraph::new(format!("› {tail}▏"))
+                    .style(palette.selected())
+                    .block(palette.block(" EDIT PUBLIC VALUE ".into())),
+                area,
+            );
+        }
+        Controls::Choices { options, selected } => {
+            let items: Vec<_> = options
+                .iter()
+                .map(|s| ListItem::new(safe_text(s)))
+                .collect();
+            let mut state = ListState::default();
+            state.select(
+                (!options.is_empty()).then_some((*selected).min(options.len().saturating_sub(1))),
+            );
+            frame.render_stateful_widget(
+                List::new(items)
+                    .highlight_symbol("› ")
+                    .highlight_style(palette.selected())
+                    .block(palette.block(" CHOOSE ".into())),
+                area,
+                &mut state,
+            );
+        }
+        Controls::Menu | Controls::Wait => {}
+    }
+}
+/// Render all workflow screens through one backend-independent palette and layout.
+#[implements("FR-007-AC-1", "FR-007-AC-2", "FR-007-AC-5", "FR-007-AC-6")]
+pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
+    let palette = Palette { color: app.color };
+    let area = frame.area();
+    frame.render_widget(Block::default().style(palette.base()), area);
+    if area.width < 20 || area.height < 7 {
+        frame.render_widget(
+            Paragraph::new("SIGNET\nEnlarge terminal\nEsc cancels").style(palette.heading()),
+            area,
+        );
+        return;
+    }
+    let footer_height = if area.width < 72 { 2 } else { 1 };
+    let regions = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(footer_height),
+    ])
+    .split(area);
+    let (orbit, tone) = ORBIT[app.tick % ORBIT.len()];
+    let header = Line::from(vec![
+        Span::styled(format!(" {orbit} "), palette.ink(Color::Indexed(tone))),
+        Span::styled("S I G N E T", palette.heading()),
+        Span::styled("  /  ", palette.label()),
+        Span::raw(app.screen.kind.label()),
+    ]);
+    frame.render_widget(
+        Paragraph::new(vec![
+            header,
+            Line::styled("   Human presence · exact meaning", palette.label()),
+        ]),
+        regions[0],
+    );
+    let detail = if area.width >= 90 {
+        let columns =
+            Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).split(regions[1]);
+        let items: Vec<_> = ACTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ListItem::new(format!("{:02} {name}", i + 1)))
+            .collect();
+        let mut state = ListState::default();
+        state.select(Some(app.selected.min(ACTIONS.len() - 1)));
+        frame.render_stateful_widget(
+            List::new(items)
+                .highlight_symbol("› ")
+                .highlight_style(palette.selected())
+                .block(palette.block(" WORKFLOW ".into())),
+            columns[0],
+            &mut state,
+        );
+        columns[1]
+    } else {
+        regions[1]
+    };
+    let controls_height = match &app.screen.controls {
+        Controls::Input { .. } => 3,
+        Controls::Choices { options, .. } => u16::try_from(options.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+            .min(detail.height.saturating_sub(3))
+            .max(3),
+        Controls::Menu | Controls::Wait => 0,
+    }
+    .min(detail.height);
+    let panels =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(controls_height)]).split(detail);
+    let mut block = palette.block(format!(" {} ", safe_text(&app.screen.title)));
+    if app.screen.kind == ScreenKind::Error {
+        block = block.border_style(palette.ink(Color::Indexed(167)));
+    }
+    let inner = block.inner(panels[0]);
+    let paragraph =
+        Paragraph::new(section_lines(&app.screen.sections, &palette)).wrap(Wrap { trim: false });
+    let count = paragraph.line_count(inner.width);
+    let max_scroll = count.saturating_sub(usize::from(inner.height));
+    let scroll = usize::from(app.scroll).min(max_scroll);
+    if max_scroll > 0 {
+        block = block.title_bottom(Line::styled(
+            format!(" {}/{} · PgUp/Dn ", scroll + 1, max_scroll + 1),
+            palette.label(),
+        ));
+    }
+    frame.render_widget(block, panels[0]);
+    frame.render_widget(
+        paragraph.scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        inner,
+    );
+    draw_controls(frame, panels[1], &app.screen.controls, &palette);
+    help(frame, regions[2], &app.screen.controls, &palette);
+}
