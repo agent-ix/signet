@@ -908,6 +908,7 @@ fn direct_publication_refuses_tool_path_or_version_drift_before_mutation() {
             }
         });
         let before = std::fs::read(selected.directory().join("session.json")).unwrap();
+        let memory_before = serde_json::to_vec(selected.record()).unwrap();
         let target = fixture
             .directory
             .path()
@@ -923,8 +924,8 @@ fn direct_publication_refuses_tool_path_or_version_drift_before_mutation() {
             before
         );
         assert_eq!(
-            serde_json::to_vec_pretty(selected.record()).unwrap(),
-            before
+            serde_json::to_vec(selected.record()).unwrap(),
+            memory_before
         );
         assert!(!target.exists());
     }
