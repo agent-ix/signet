@@ -63,7 +63,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     .enumerate()
     {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !terminal_screen(&output).contains(marker) {
+        while !complete_screen(&output).contains(marker) {
             if Instant::now() >= deadline {
                 child.kill().unwrap();
                 panic!(
@@ -81,11 +81,12 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut initial = None;
             loop {
-                let art: String = terminal_screen(&output)
+                let screen = complete_screen(&output);
+                let art: String = screen
                     .chars()
                     .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
                     .collect();
-                if art.chars().count() > 20 {
+                if screen.contains(marker) && art.chars().count() > 20 {
                     match &initial {
                         None => initial = Some(art),
                         Some(first) if *first != art => break,
@@ -144,6 +145,17 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ix_signet::session::Stage::NotStarted
     );
     assert!(!home.path().join("policy").exists());
+}
+
+fn complete_screen(output: &[u8]) -> String {
+    // Ratatui finishes each draw by hiding the cursor. Ignore partial writes:
+    // receiving the rest of one frame is not evidence of idle animation.
+    let end = output
+        .windows(6)
+        .rposition(|bytes| bytes == b"\x1b[?25l")
+        .map(|start| start + 6)
+        .unwrap_or(0);
+    terminal_screen(&output[..end])
 }
 
 // Crossterm renders cell differences with absolute cursor moves and SGR. Read
