@@ -1,0 +1,28 @@
+[package]
+name = "signet-macos-qualification"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[features]
+default = []
+software-fixture = []
+
+[dependencies]
+ix-signet = { path = "../../..", default-features = false, features = ["runtime"] }
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
+ssh-agent-lib = { version = "=0.6.0", default-features = false }
+ssh-encoding = "=0.2.0"
+ssh-key = { version = "=0.6.7", features = ["p256", "getrandom"] }
+signature = "=2.2.0"
+rand_core = { version = "=0.6.4", features = ["getrandom"] }
+tokio = { version = "=1.54.1", features = ["rt", "net", "time", "process", "io-util", "sync", "macros"] }
+tokio-util = { version = "=0.7.20", features = ["codec", "rt"] }
+futures-util = { version = "=0.3.32", features = ["sink"] }
+tempfile = "=3.23.0"
+
+[dev-dependencies]
+serde_json = "1.0.151"
+uuid = { version = "1.18", features = ["v4"] }

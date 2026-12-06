@@ -17,6 +17,9 @@ use crate::session::{
 use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
 use crate::{Error, ErrorCode, Result};
 
+mod sign_work;
+pub use sign_work::{begin_sign_work, prepare_sign, CompletionEvidence, SignSelection, WorkTicket};
+
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
 pub struct SetupReport {
@@ -401,7 +404,9 @@ fn observe_attempt(session: &mut Session, outcome: AttemptOutcome) -> Result<()>
     "FR-004-AC-5",
     "FR-004-AC-7",
     "FR-004-AC-8",
-    "FR-004-AC-12"
+    "FR-004-AC-12",
+    "FR-011-AC-1",
+    "FR-011-AC-2"
 )]
 pub fn sign(
     session: &mut Session,
@@ -410,55 +415,21 @@ pub fn sign(
     prompt: PromptMode,
     action: OperatorAction,
 ) -> Result<()> {
-    if session.record().kind != OperationKind::Sign || session.record().stage != Stage::NotStarted {
-        return Err(Error::new(
-            ErrorCode::Interrupted,
-            "sign was already attempted; resume verifies existing artifacts without replay",
-        ));
-    }
-    session.check_request_claim()?;
-    ensure_tool(session, tool)?;
-    session.check_artifacts()?;
-    let enrollment = session
-        .record()
-        .enrollment
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
-    enrollment.validate(tool)?;
-    let request = session
-        .record()
-        .request
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
-    let snapshot = policy.snapshot()?;
-    if snapshot.enrollment != *enrollment {
-        return Err(Error::new(
-            ErrorCode::Identity,
-            "current policy differs from the selected signing identity",
-        ));
-    }
-    let mode = enrollment.mode;
-    let key = enrollment.handle.clone();
-    let namespace = request.statement.purpose.namespace();
-    session.transition(Transition::Begin)?;
-    session.record_mut().operator_action = action;
-    session.record_mut().pending_action = "OpenSSH: enter the local file passphrase, then FIDO PIN/biometric if requested, then touch. Never paste secrets into Signet.".into();
-    session.save()?;
-    let result = tool.sign(mode, &key, &session.payload_path(), namespace, prompt);
-    seal_owned(session)?;
-    match result {
-        Ok(exit) => {
-            session.record_mut().command_exit = exit;
-            observe_attempt(session, AttemptOutcome::Completed(exit))?;
-        }
-        Err(error) => {
-            observe_attempt(session, AttemptOutcome::OutcomeUnknown)?;
-            session.save()?;
-            return Err(error);
-        }
-    }
-    session.save()?;
-    resume(session, tool, policy)
+    let selection = prepare_sign(session, tool, policy)?;
+    let payload = session.payload_path();
+    let ticket = begin_sign_work(session, tool, policy, &selection, action)?;
+    let result = tool.sign(
+        selection.enrollment.mode,
+        &selection.enrollment.handle,
+        &payload,
+        selection.namespace(),
+        prompt,
+    );
+    let evidence = match result {
+        Ok(exit) => CompletionEvidence::observed(exit),
+        Err(error) => CompletionEvidence::unknown(None, error),
+    };
+    ticket.complete(tool, policy, evidence)
 }
 /// Safe public observations shared by CLI responses and evidence exports.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

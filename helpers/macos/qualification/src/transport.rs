@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+use std::{path::Path, process::Stdio, sync::{mpsc, Arc}, time::{Duration, Instant}};
+use futures_util::{SinkExt, StreamExt};
+use ix_signet::{identity::IdentityPolicy, openssh::{OpenSsh, SignerMode}, session::{OperatorAction, Session}, workflow::{self, CompletionEvidence, SignSelection}, Error, ErrorCode, Result};
+use ix_trace_rs::implements;
+use signature::Signer;
+use ssh_agent_lib::proto::{Identity, PublicCredential, Request, Response, SignRequest};
+use ssh_encoding::{Decode, Encode, Reader};
+use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, SshSig};
+use tokio::{io::{AsyncRead, AsyncReadExt}, net::UnixListener, process::Command, sync::oneshot};
+use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken};
+
+const FRAME_LIMIT: usize = 16 * 1024;
+const OUTPUT_LIMIT: usize = 64 * 1024;
+
+fn failure(code: ErrorCode) -> Error { Error::new(code, "software agent qualification refused or interrupted") }
+
+/// Fresh in-memory software P256 fixture; never a keychain/native key.
+pub struct SoftwareKey(Arc<PrivateKey>);
+impl SoftwareKey {
+    /// Generate a software-only fixture. Secret material is never exported.
+    #[implements("FR-011-AC-6")]
+    pub fn generate() -> Result<Self> {
+        PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 })
+            .map(|key| Self(Arc::new(key))).map_err(|_| failure(ErrorCode::Unavailable))
+    }
+    /// Public record for explicitly declared Software enrollment.
+    #[implements("FR-011-AC-6")]
+    pub fn public_key(&self) -> Result<String> {
+        self.0.public_key().to_openssh().map_err(|_| failure(ErrorCode::Identity))
+    }
+}
+
+/// Monotonic operation budgets. Zero durations deliberately expire immediately.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Whole operation including preparation and verification.
+    pub overall: Duration,
+    /// Synchronous common preflight, clamped OpenSSH commands.
+    pub preparation: Duration,
+    /// Socket admission and each read/write before the single grant.
+    pub waiting: Duration,
+    /// Signing-port reply.
+    pub reply: Duration,
+    /// Common signature reconciliation.
+    pub verification: Duration,
+    /// Endpoint/child/task teardown.
+    pub teardown: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self { overall: Duration::from_secs(180), preparation: Duration::from_secs(15), waiting: Duration::from_secs(15), reply: Duration::from_secs(120), verification: Duration::from_secs(15), teardown: Duration::from_secs(5) }
+    }
+}
+/// Software transport observations; these do not assert hardware or display trust.
+#[derive(Debug, Default)]
+pub struct Qualification {
+    /// Number of durable grants actually issued.
+    pub tickets: usize,
+    /// Number of software private-key calls.
+    pub callbacks: usize,
+    /// Connections accepted, including failed requests.
+    pub connections: usize,
+    /// Frame bodies received, including rejected messages.
+    pub frames: usize,
+}
+
+struct Approved {
+    identity: Vec<u8>,
+    sign: Vec<u8>,
+    credential: PublicCredential,
+    data: Vec<u8>,
+}
+#[implements("FR-011-AC-3", "FR-011-AC-4")]
+fn encode(value: &impl Encode) -> Result<Vec<u8>> {
+    let len = value.encoded_len().map_err(|_| failure(ErrorCode::Invalid))?;
+    if len > FRAME_LIMIT { return Err(failure(ErrorCode::Oversized)); }
+    let mut bytes = Vec::with_capacity(len);
+    value.encode(&mut bytes).map_err(|_| failure(ErrorCode::Invalid))?;
+    Ok(bytes)
+}
+impl Approved {
+    #[implements("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-6")]
+    fn new(selection: &SignSelection, key: &SoftwareKey) -> Result<Self> {
+        if selection.mode() != SignerMode::Software { return Err(failure(ErrorCode::Unqualified)); }
+        let public = ssh_key::PublicKey::from_openssh(std::str::from_utf8(selection.public_key()).map_err(|_| failure(ErrorCode::Identity))?).map_err(|_| failure(ErrorCode::Identity))?;
+        if public.key_data() != key.0.public_key().key_data() || public.fingerprint(HashAlg::Sha256).to_string() != selection.fingerprint() {
+            return Err(failure(ErrorCode::Identity));
+        }
+        let credential = PublicCredential::Key(public.key_data().clone());
+        let data = SshSig::signed_data(selection.namespace(), HashAlg::Sha512, selection.signing_bytes()).map_err(|_| failure(ErrorCode::Invalid))?;
+        let sign = encode(&Request::SignRequest(SignRequest { credential: credential.clone(), data: data.clone(), flags: 0 }))?;
+        Ok(Self { identity: encode(&Request::RequestIdentities)?, sign, credential, data })
+    }
+    #[implements("FR-011-AC-3", "FR-011-AC-4")]
+    fn decode(&self, frame: &[u8]) -> Result<Request> {
+        if frame != self.identity && frame != self.sign { return Err(failure(ErrorCode::Invalid)); }
+        let mut reader = frame;
+        let request = Request::decode(&mut reader).map_err(|_| failure(ErrorCode::Invalid))?;
+        reader.finish(()).map_err(|_| failure(ErrorCode::Invalid))?;
+        match &request {
+            Request::RequestIdentities => {},
+            Request::SignRequest(sign) if sign.credential == self.credential && sign.data == self.data && sign.flags == 0 => {},
+            _ => return Err(failure(ErrorCode::Invalid)),
+        }
+        Ok(request)
+    }
+}
+
+type GrantRequest = oneshot::Sender<()>;
+struct RunResult { exit: Option<i32>, result: Result<Qualification> }
+
+/// Execute a real stock OpenSSH child through the software qualification agent.
+///
+/// Call from a synchronous thread, or offload this whole call from an async
+/// consumer. The scoped runtime owns sockets/tasks; this thread owns Session.
+#[implements("FR-011-AC-1", "FR-011-AC-2", "FR-011-AC-5", "FR-011-AC-6")]
+pub fn qualify(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy, key: SoftwareKey, cancel: CancellationToken, limits: Limits) -> Result<Qualification> {
+    if cancel.is_cancelled() { return Err(failure(ErrorCode::Cancelled)); }
+    let overall = Instant::now().checked_add(limits.overall).ok_or_else(|| failure(ErrorCode::Invalid))?;
+    let preparation = overall.min(Instant::now().checked_add(limits.preparation).ok_or_else(|| failure(ErrorCode::Invalid))?);
+    let prepared_tool = tool.clone().with_deadline(preparation);
+    let selection = workflow::prepare_sign(session, &prepared_tool, policy)?;
+    let approved = Approved::new(&selection, &key)?;
+    // JSON escaping a bounded ASCII SSHSIG can add at most two bytes per byte.
+    if selection.signing_bytes().len().checked_add(2 * 65536 + 1024).is_none_or(|size| size > 1048576) { return Err(failure(ErrorCode::Oversized)); }
+    if cancel.is_cancelled() || Instant::now() >= preparation { return Err(failure(if cancel.is_cancelled() { ErrorCode::Cancelled } else { ErrorCode::Timeout })); }
+    let endpoint = tempfile::Builder::new().prefix("signet-agent-").tempdir()?;
+    let socket = endpoint.path().join("agent.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    let (events, receive) = mpsc::sync_channel::<GrantRequest>(1);
+    let payload = session.payload_path();
+    let public = endpoint.path().join("selected.pub");
+    ix_signet::session::write_new(&public, selection.public_key())?;
+    let namespace = selection.namespace().to_owned();
+    let child_tool = tool.path().to_owned();
+    std::thread::scope(|scope| {
+        let runtime_cancel = cancel.clone();
+        let runtime_limits = limits.clone();
+        let thread = scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            match runtime {
+                Ok(runtime) => runtime.block_on(run(listener, &socket, &public, &payload, &child_tool, &namespace, approved, key, events, runtime_cancel, overall, runtime_limits)),
+                Err(_) => RunResult { exit: None, result: Err(failure(ErrorCode::Unavailable)) },
+            }
+        });
+        let grant = receive.recv_timeout(overall.saturating_duration_since(Instant::now()));
+        let admission = match grant {
+            Ok(grant) => {
+                if cancel.is_cancelled() { Err(failure(ErrorCode::Cancelled)) }
+                else if Instant::now() >= overall { Err(failure(ErrorCode::Timeout)) }
+                else {
+                    workflow::begin_sign_work(session, &tool.clone().with_deadline(overall.min(Instant::now() + limits.preparation)), policy, &selection, OperatorAction::Unknown).and_then(|ticket| {
+                        if grant.send(()).is_err() { cancel.cancel(); }
+                        Ok(ticket)
+                    })
+                }
+            },
+            Err(_) => Err(failure(if cancel.is_cancelled() { ErrorCode::Cancelled } else { ErrorCode::Interrupted })),
+        };
+        if admission.is_err() { cancel.cancel(); }
+        let RunResult { exit, result } = thread.join().map_err(|_| failure(ErrorCode::Interrupted))?;
+        match admission {
+            Ok(ticket) => {
+                let evidence = match &result {
+                    Ok(_) if !cancel.is_cancelled() => CompletionEvidence::observed(exit),
+                    _ => {
+                        let error = result.err().unwrap_or_else(|| failure(ErrorCode::Cancelled));
+                        let evidence = CompletionEvidence::unknown(exit, error);
+                        let evidence = if cancel.is_cancelled() { evidence.with_operator_action(OperatorAction::CancelAttempted) } else { evidence };
+                        return ticket.complete(tool, policy, evidence).and(Err(failure(ErrorCode::Interrupted)));
+                    }
+                };
+                ticket.complete(&tool.clone().with_deadline(overall.min(Instant::now() + limits.verification)), policy, evidence)?;
+                let mut report = result?;
+                report.tickets = 1;
+                Ok(report)
+            },
+            Err(error) => match result { Err(transport) if error.code == ErrorCode::Interrupted => Err(transport), _ => Err(error) },
+        }
+    })
+}
+
+#[implements("FR-011-AC-5")]
+async fn drain(mut input: impl AsyncRead + Unpin) -> Result<()> {
+    let mut count = 0usize;
+    let mut bytes = [0u8; 4096];
+    loop {
+        let read = input.read(&mut bytes).await?;
+        if read == 0 { return Ok(()); }
+        count = count.checked_add(read).ok_or_else(|| failure(ErrorCode::Oversized))?;
+        if count > OUTPUT_LIMIT { return Err(failure(ErrorCode::Oversized)); }
+    }
+}
+
+#[implements("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-5", "FR-011-AC-6")]
+async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, events: mpsc::SyncSender<GrantRequest>, cancel: CancellationToken, stop: CancellationToken, end: tokio::time::Instant, limits: Limits) -> Result<Qualification> {
+    let mut stats = Qualification::default();
+    let mut signed = false;
+    loop {
+        let (socket, _) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+            _ = stop.cancelled() => return Ok(stats),
+            _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
+            accepted = listener.accept() => accepted?,
+        };
+        stats.connections += 1;
+        if stats.connections > 4 { return Err(failure(ErrorCode::Oversized)); }
+        let mut framed = LengthDelimitedCodec::builder().max_frame_length(FRAME_LIMIT).new_framed(socket);
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                _ = stop.cancelled() => return Ok(stats),
+                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
+                frame = framed.next() => frame,
+            };
+            let Some(frame) = frame else { break; };
+            let frame = frame.map_err(|_| failure(ErrorCode::Invalid))?;
+            stats.frames += 1;
+            if stats.frames > 8 { return Err(failure(ErrorCode::Oversized)); }
+            let response = match approved.decode(&frame)? {
+                Request::RequestIdentities => Response::IdentitiesAnswer(vec![Identity { credential: approved.credential.clone(), comment: "software qualification only".into() }]),
+                Request::SignRequest(_) if !signed => {
+                    signed = true;
+                    let (grant, admitted) = oneshot::channel();
+                    events.try_send(grant).map_err(|_| failure(ErrorCode::Interrupted))?;
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                        _ = stop.cancelled() => return Ok(stats),
+                        _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
+                        result = admitted => result.map_err(|_| failure(ErrorCode::Interrupted))?,
+                    }
+                    let key = Arc::clone(&key.0);
+                    let data = approved.data.clone();
+                    stats.callbacks += 1;
+                    let mut signing = tokio::task::spawn_blocking(move || key.try_sign(&data).map_err(|_| failure(ErrorCode::Signature)));
+                    let reply_end = (tokio::time::Instant::now() + limits.reply).min(end);
+                    let signature = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => { let _ = signing.await; return Err(failure(ErrorCode::Cancelled)); },
+                        _ = stop.cancelled() => { let _ = signing.await; return Ok(stats); },
+                        _ = tokio::time::sleep_until(reply_end) => { let _ = signing.await; return Err(failure(ErrorCode::Timeout)); },
+                        signature = &mut signing => signature.map_err(|_| failure(ErrorCode::Interrupted))??,
+                    };
+                    Response::SignResponse(signature)
+                },
+                _ => return Err(failure(ErrorCode::Invalid)),
+            };
+            let bytes = encode(&response)?;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                _ = stop.cancelled() => return Ok(stats),
+                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
+                sent = framed.send(bytes.into()) => sent.map_err(|_| failure(ErrorCode::Interrupted))?,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[implements("FR-011-AC-4", "FR-011-AC-5", "FR-011-AC-6")]
+async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: &Path, payload: &Path, tool: &Path, namespace: &str, approved: Approved, key: SoftwareKey, events: mpsc::SyncSender<GrantRequest>, cancel: CancellationToken, overall: Instant, limits: Limits) -> RunResult {
+    let mut exit = None;
+    let result = async {
+        let listener = UnixListener::from_std(listener)?;
+        let end = tokio::time::Instant::from_std(overall.min(Instant::now() + limits.waiting));
+        let stop = CancellationToken::new();
+        let mut child = Command::new(tool).args(["-Y", "sign", "-f"]).arg(public).args(["-n", namespace, "-O", "hashalg=sha512"]).arg(payload)
+            .env_remove("SSH_SK_PROVIDER").env_remove("SSH_ASKPASS").env_remove("DISPLAY").env("SSH_ASKPASS_REQUIRE", "never").env("SSH_AUTH_SOCK", socket)
+            .env("LC_ALL", "C").env("TZ", "UTC").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| failure(ErrorCode::Unavailable))?;
+        let stdout = child.stdout.take().ok_or_else(|| failure(ErrorCode::Unavailable))?;
+        let stderr = child.stderr.take().ok_or_else(|| failure(ErrorCode::Unavailable))?;
+        let mut io = Box::pin(async move { tokio::try_join!(drain(stdout), drain(stderr)) });
+        let mut io_done = false;
+        let mut server = tokio::spawn(serve(listener, approved, key, events, cancel.clone(), stop.clone(), end, limits.clone()));
+        let mut server_done = None;
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break Err(failure(ErrorCode::Cancelled)),
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout)),
+                observed = child.wait() => { exit = observed?.code(); break Ok(()); },
+                result = &mut io, if !io_done => { io_done = true; match result { Ok(_) => {}, Err(error) => break Err(error) } },
+                result = &mut server => { server_done = Some(result); break Err(failure(ErrorCode::Interrupted)); },
+            }
+        };
+        stop.cancel();
+        if child.try_wait()?.is_none() { child.start_kill()?; }
+        let observed = child.wait().await?;
+        if exit.is_none() { exit = observed.code(); }
+        let stats = match server_done { Some(result) => result, None => server.await }.map_err(|_| failure(ErrorCode::Interrupted))?;
+        let drained = if io_done { Ok(()) } else { tokio::time::timeout(limits.teardown, &mut io).await.map_err(|_| failure(ErrorCode::Timeout))?.map(|_| ()) };
+        outcome?;
+        drained?;
+        let stats = stats?;
+        if exit != Some(0) || stats.callbacks != 1 { return Err(failure(ErrorCode::Signature)); }
+        Ok(stats)
+    }.await;
+    RunResult { exit, result }
+}
