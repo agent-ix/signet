@@ -289,7 +289,7 @@ async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: 
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout)),
                 observed = child.wait() => { exit = observed?.code(); break Ok(()); },
                 result = &mut io, if !io_done => { io_done = true; match result { Ok(_) => {}, Err(error) => break Err(error) } },
-                result = &mut server => { server_done = Some(result); break Err(failure(ErrorCode::Interrupted)); },
+                result = &mut server => { server_done = Some(result); break Ok(()); },
             }
         };
         stop.cancel();
@@ -306,3 +306,6 @@ async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: 
     }.await;
     RunResult { exit, result }
 }
+
+#[cfg(test)]
+mod tests;
