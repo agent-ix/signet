@@ -16,7 +16,7 @@ One shared definition of signing statements, verification evidence and resumable
 
 ### 2.1 In Scope
 
-Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existing native Mac identities, local trust, durable sessions and CLI/TUI.
+Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existing native Mac identities, local trust, durable sessions and CLI/TUI. A [macOS qualification boundary](functional/FR-009-macos-qualification.md) exposes common preparation through a generated C ABI and Swift client while refusing native signing.
 
 ### 2.2 Out of Scope
 
