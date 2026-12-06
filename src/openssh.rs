@@ -133,6 +133,18 @@ pub enum EvidencedGesture {
     /// No established presence evidence.
     None,
 }
+/// EA wire-compatible gesture envelope for accepted verdicts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct GestureEvidence {
+    /// Signature-derived gesture, independent of any declared action.
+    pub evidenced: EvidencedGesture,
+}
+impl GestureEvidence {
+    /// Empty gesture evidence, preserving the existing EA wire spelling.
+    pub const NONE: Self = Self {
+        evidenced: EvidencedGesture::None,
+    };
+}
 impl EvidencedGesture {
     /// Stable legacy wire spelling.
     pub const fn as_str(self) -> &'static str {

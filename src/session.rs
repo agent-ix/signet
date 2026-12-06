@@ -356,7 +356,7 @@ impl Session {
         self.directory.join("request.json.sig")
     }
     /// Atomically persist the checkpoint and sync its directory.
-    #[implements("FR-004-AC-1")]
+    #[implements("FR-004-AC-1", "FR-004-AC-8")]
     pub fn save(&mut self) -> Result<()> {
         validate_record(&self.record)?;
         let old = &self.persisted;
@@ -413,7 +413,7 @@ impl Session {
         Ok(())
     }
     /// Refuse modified immutable request/signature artifacts.
-    #[implements("FR-004-AC-3", "FR-004-AC-6")]
+    #[implements("FR-004-AC-3", "FR-004-AC-6", "FR-004-AC-8")]
     pub fn check_artifacts(&self) -> Result<()> {
         if let Some(request) = &self.record.request {
             let expected = request.signing_bytes()?;

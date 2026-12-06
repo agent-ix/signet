@@ -203,14 +203,13 @@ fn artifact_identity_and_version_mismatches_refuse() {
     session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
     assert!(Session::open(&fixture.root, id).is_err());
     let empty = LocalPolicy::new(&fixture.directory.path().join("missing-policy"));
-    assert!(workflow::begin_request(
+    assert!(matches!(workflow::begin_request(
         &fixture.root,
         &fixture.tool,
         &empty,
         fixture.statement(),
         Profile::FullV1
-    )
-    .is_err());
+    ),Err(error) if error.code==ErrorCode::Identity));
 }
 #[test]
 #[trace("FR-004-AC-4", "FR-002-AC-2")]
@@ -655,4 +654,41 @@ fn replay_pruning_never_allows_clock_rollback_or_live_nonce_eviction() {
         std::fs::read(&path).unwrap(),
         serde_json::to_vec(&full).unwrap()
     );
+}
+
+#[test]
+#[trace("FR-005-AC-3", "FR-004-AC-8")]
+fn malformed_policy_and_changed_tool_version_refuse_before_an_attempt() {
+    use ix_signet::identity::IdentityPolicy;
+    let fixture = Fixture::new();
+    let path = fixture.policy.directory().join("enrollment.json");
+    let original = std::fs::read(&path).unwrap();
+    for field in ["version", "principal", "allowed_signers_digest", "extra"] {
+        let mut malformed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        malformed[field] = match field {
+            "version" => 2.into(),
+            "principal" => "invalid principal".into(),
+            "allowed_signers_digest" => "wrong digest".into(),
+            "extra" => true.into(),
+            _ => unreachable!(),
+        };
+        session::atomic_write(&path, &serde_json::to_vec(&malformed).unwrap()).unwrap();
+        assert!(
+            matches!(fixture.policy.snapshot(),Err(error) if error.code==ErrorCode::Identity),
+            "malformed trust field {field} was not an identity refusal"
+        );
+    }
+    session::atomic_write(&path, &original).unwrap();
+    let pending = fixture.request();
+    let mut altered = rewrite_checkpoint(pending, |r| {
+        r.provenance.version = "different tool version".into()
+    });
+    assert_eq!(
+        workflow::resume(&mut altered, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
+        ErrorCode::Identity
+    );
+    assert_eq!(altered.record().stage, Stage::NotStarted);
+    assert!(!altered.signature_path().exists());
 }

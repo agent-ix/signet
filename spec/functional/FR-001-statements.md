@@ -5,6 +5,9 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_type_statement', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_request', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_displaybinding', type: references}
 ---
 # FR-001: Canonical statements
 

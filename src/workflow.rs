@@ -115,7 +115,13 @@ pub struct NativeImport<'a> {
     pub expected_fingerprint: &'a str,
 }
 /// Run exactly one explicit enrollment, then verify the resulting public identity.
-#[implements("FR-004-AC-1", "FR-004-AC-2", "FR-005-AC-2")]
+#[implements(
+    "FR-004-AC-1",
+    "FR-004-AC-2",
+    "FR-004-AC-7",
+    "FR-004-AC-8",
+    "FR-005-AC-2"
+)]
 pub fn run_enrollment(
     session: &mut Session,
     tool: &OpenSsh,
@@ -192,7 +198,7 @@ pub fn run_enrollment(
     session.save()?;
     reconcile_enrollment(session, tool)
 }
-#[implements("FR-004-AC-2", "FR-004-AC-5")]
+#[implements("FR-004-AC-2", "FR-004-AC-5", "FR-004-AC-8", "FR-004-AC-9")]
 fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     seal_owned(session)?;
     session.check_artifacts()?;
@@ -230,7 +236,7 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     session.save()
 }
 /// Commit an observed exact identity to a new digest-bound local policy.
-#[implements("FR-005-AC-3")]
+#[implements("FR-005-AC-3", "FR-005-AC-5", "FR-004-AC-10")]
 pub fn publish_enrollment(
     session: &mut Session,
     tool: &OpenSsh,
@@ -361,6 +367,7 @@ pub fn begin_request(
     session::write_new(&claim, session.record().session_id.to_string().as_bytes())?;
     Ok(session)
 }
+#[implements("FR-004-AC-8")]
 fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     let selected = &session.record().provenance;
     let actual = provenance(tool, session.record().mode);
@@ -382,7 +389,13 @@ fn observe_attempt(session: &mut Session, outcome: AttemptOutcome) -> Result<()>
     Ok(())
 }
 /// Run one explicit signature; never replay after an attempted operation.
-#[implements("FR-004-AC-1", "FR-004-AC-2", "FR-004-AC-5")]
+#[implements(
+    "FR-004-AC-1",
+    "FR-004-AC-2",
+    "FR-004-AC-5",
+    "FR-004-AC-7",
+    "FR-004-AC-8"
+)]
 pub fn sign(
     session: &mut Session,
     tool: &OpenSsh,
@@ -520,7 +533,15 @@ pub fn verify(
     Ok(report)
 }
 /// Reconcile existing artifacts only. No generation/signature command is run.
-#[implements("FR-004-AC-2", "FR-004-AC-3", "FR-004-AC-5", "FR-002-AC-3")]
+#[implements(
+    "FR-004-AC-2",
+    "FR-004-AC-3",
+    "FR-004-AC-5",
+    "FR-004-AC-7",
+    "FR-004-AC-8",
+    "FR-004-AC-9",
+    "FR-002-AC-3"
+)]
 pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
     ensure_tool(session, tool)?;
     if session.record().kind == OperationKind::Enroll {

@@ -6,6 +6,8 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 pub use crate::openssh::AuthenticatorClass;
+/// Canonical legacy fingerprint predicate shared with the statement model.
+pub use crate::statement::is_fingerprint as is_ssh_sha256_fingerprint;
 
 /// Existing EA adjacent-metadata protocol; this is declaration, not attestation.
 pub const AUTHENTICATOR_ENROLLMENT_PROTOCOL: &str =

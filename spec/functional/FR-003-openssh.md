@@ -5,6 +5,9 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_type_authenticatorclass', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_flags', type: references}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
 ---
 # FR-003: OpenSSH evidence boundary
 

@@ -5,6 +5,9 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_request', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_response', type: references}
 ---
 # FR-006: CLI contract
 

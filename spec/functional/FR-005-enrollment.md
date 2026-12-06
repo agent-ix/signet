@@ -5,6 +5,7 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
 ---
 # FR-005: Setup and enrollment
 

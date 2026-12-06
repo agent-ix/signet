@@ -60,8 +60,14 @@ impl Enrollment {
             })?;
             validate_atom(reference)?;
         }
-        let handle = std::fs::symlink_metadata(&self.handle)?;
-        let public = std::fs::symlink_metadata(&self.public_key)?;
+        let missing = || {
+            Error::new(
+                ErrorCode::Identity,
+                "enrolled identity reference is absent or inaccessible",
+            )
+        };
+        let handle = std::fs::symlink_metadata(&self.handle).map_err(|_| missing())?;
+        let public = std::fs::symlink_metadata(&self.public_key).map_err(|_| missing())?;
         if handle.file_type().is_symlink()
             || !handle.is_file()
             || public.file_type().is_symlink()
@@ -223,8 +229,8 @@ impl IdentityPolicy for LocalPolicy {
         let enrollment: Enrollment =
             decode(&read_private(&self.directory.join("enrollment.json")).map_err(|_| refusal())?)
                 .map_err(|_| refusal())?;
-        validate_atom(&enrollment.principal)?;
-        validate_text(&enrollment.allowed_signers_digest)?;
+        validate_atom(&enrollment.principal).map_err(|_| refusal())?;
+        validate_text(&enrollment.allowed_signers_digest).map_err(|_| refusal())?;
         if enrollment.version != 1
             || !is_fingerprint(&enrollment.fingerprint)
             || enrollment.allowed_signers_digest != digest(&allowed_signers)

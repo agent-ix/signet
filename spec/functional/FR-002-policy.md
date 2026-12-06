@@ -5,6 +5,7 @@ type: FR
 relationships:
   - target: ix://agent-ix/signet/US-001
     type: satisfies
+  - {target: 'ix://agent-ix/signet/signet_type_request', type: references}
 ---
 # FR-002: Audience time and replay policy
 
