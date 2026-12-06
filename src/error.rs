@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Stable failures; explanations never contain secret-bearing process output.
+#[cfg(feature = "cli")]
+use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 /// Recoverable conditions callers may distinguish.
@@ -91,6 +93,8 @@ impl ErrorCode {
             .find(|value| value.as_str() == code)
     }
     /// Shared CLI exit classification.
+    #[cfg(feature = "cli")]
+    #[implements("FR-006-AC-2", "FR-009-AC-3")]
     pub const fn outcome(self) -> ix_cli_kit::exit::Outcome {
         use ix_cli_kit::exit::Outcome;
         match self {

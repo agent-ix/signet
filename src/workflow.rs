@@ -46,13 +46,16 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
         next_action: "Enroll one signer. Local file passphrase protects the handle; FIDO PIN/biometric verifies you; touch establishes presence.",
     })
 }
+#[implements("FR-004-AC-1", "FR-009-AC-2", "FR-009-AC-3")]
 fn provenance(tool: &OpenSsh, mode: SignerMode) -> Provenance {
     Provenance {
         keygen: tool.path().to_owned(),
         version: tool.version().unwrap_or_else(|_| "unknown".into()),
         provider: (mode == SignerMode::MacosNative)
             .then(|| PathBuf::from("/usr/lib/ssh-keychain.dylib")),
-        signet_revision: env!("SIGNET_SOURCE_REVISION").to_owned(),
+        signet_revision: option_env!("SIGNET_SOURCE_REVISION")
+            .unwrap_or("unknown")
+            .to_owned(),
     }
 }
 fn new_record(

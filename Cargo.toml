@@ -16,27 +16,56 @@ path = "src/lib.rs"
 [[bin]]
 name = "signet"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+runtime = ["dep:serde_json", "dep:serde_jcs", "dep:sha2", "dep:thiserror", "dep:uuid", "dep:tempfile"]
+cli = ["runtime", "dep:ix-cli-kit", "dep:clap", "dep:ratatui", "dep:crossterm", "dep:signal-hook"]
+
+[[test]]
+name = "statement_vectors"
+required-features = ["runtime"]
+
+[[test]]
+name = "session_resume"
+required-features = ["runtime"]
+
+[[test]]
+name = "openssh_contract"
+required-features = ["runtime"]
+
+[[test]]
+name = "cli_contract"
+required-features = ["cli"]
+
+[[test]]
+name = "tui_flow"
+required-features = ["cli"]
 
 [dependencies]
-ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587" }
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587", optional = true }
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-serde_jcs = "0.2.0"
-sha2 = "0.10.9"
-thiserror = "2.0.20"
-uuid = { version = "1.18", features = ["v4", "serde"] }
-tempfile = "3.23"
-clap = { version = "4.6", features = ["derive"] }
-ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-crossterm = "0.29"
-signal-hook = "0.3.18"
+serde_json = { version = "1.0.151", optional = true }
+serde_jcs = { version = "0.2.0", optional = true }
+sha2 = { version = "0.10.9", optional = true }
+thiserror = { version = "2.0.20", optional = true }
+uuid = { version = "1.18", features = ["v4", "serde"], optional = true }
+tempfile = { version = "3.23", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"], optional = true }
+crossterm = { version = "0.29", optional = true }
+signal-hook = { version = "0.3.18", optional = true }
 
 [build-dependencies]
-ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587" }
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587", optional = true }
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
 
 [dev-dependencies]
 portable-pty = "0.9"
+serde_json = "1.0.151"
+tempfile = "3.23"
 
 [profile.release]
 lto = "thin"

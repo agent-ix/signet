@@ -30,6 +30,9 @@ The last command opens the guided interface on a local terminal.
 The [source protocol contract](docs/protocol.md) and [literal vectors](tests/vectors/statements.json)
 define the request and response boundary.
 
+Library consumers can disable default features for the pure shared observation/enrollment model.
+Enable `runtime` for process, statement and session APIs; the default `cli` feature adds the terminal product.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
 
 ## License
