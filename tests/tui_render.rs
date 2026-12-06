@@ -18,6 +18,9 @@ fn screens() -> Vec<(&'static str, Screen)> {
         ("overview", Screen::new(ScreenKind::Overview, "", vec![
             Section::Field { label: "Configured as".into(), value: "preview-operator".into() },
             Section::Text("Create a request for this configured signer.".into())])),
+        ("overview-unconfigured", Screen::new(ScreenKind::Overview, "", vec![
+            Section::Field { label: "Configured as".into(), value: "Not configured".into() },
+            Section::Text("Enroll a signer to create your first request.".into())])),
         ("setup", Screen::new(ScreenKind::Setup, "Local capabilities", vec![
             Section::Status { label: "Software".into(), value: "Ready".into(), tone: Tone::Positive },
             Section::Status { label: "Security key".into(), value: "Requirements not checked".into(), tone: Tone::Neutral },
@@ -86,7 +89,13 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                         ScreenKind::Confirm | ScreenKind::Error => 3,
                         ScreenKind::Session => 5,
                         ScreenKind::Evidence => 4,
-                        ScreenKind::Overview => 2,
+                        ScreenKind::Overview => {
+                            if name == "overview-unconfigured" {
+                                1
+                            } else {
+                                2
+                            }
+                        }
                         ScreenKind::Setup => 1,
                         ScreenKind::Progress => 0,
                     },
@@ -275,7 +284,11 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         }
     }
     let mut app = Dashboard {
-        screen: screens().remove(4).1,
+        screen: screens()
+            .into_iter()
+            .find(|(_, screen)| screen.kind == ScreenKind::Progress)
+            .unwrap()
+            .1,
         color: true,
         ..Dashboard::default()
     };
