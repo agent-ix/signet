@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Resolve a separate consumer so provider dev-dependencies cannot inflate its closure.
+//! Resolve a separate host consumer so provider dev-dependencies cannot inflate its closure.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -9,8 +9,27 @@ use std::process::Command;
 use ix_trace_rs::trace;
 use serde_json::Value;
 
+fn compiler_host() -> String {
+    let output = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("-vV")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "compiler host query failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let version = String::from_utf8(output.stdout).unwrap();
+    version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("compiler host triple missing")
+        .to_owned()
+}
 fn consumer_metadata(selection: &str) -> Value {
     let directory = tempfile::tempdir().unwrap();
+    let host = compiler_host();
     let provider = serde_json::to_string(env!("CARGO_MANIFEST_DIR")).unwrap();
     let features = match selection {
         "observation" => "default-features = false",
@@ -30,6 +49,8 @@ fn consumer_metadata(selection: &str) -> Value {
             "metadata",
             "--format-version=1",
             "--offline",
+            "--filter-platform",
+            &host,
             "--manifest-path",
         ])
         .arg(directory.path().join("Cargo.toml"))
