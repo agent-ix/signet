@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-use std::{path::Path, process::Stdio, sync::{mpsc, Arc}, time::{Duration, Instant}};
+use std::{path::Path, process::Stdio, sync::Arc, time::{Duration, Instant}};
 use futures_util::{SinkExt, StreamExt};
 use ix_signet::{identity::IdentityPolicy, openssh::{OpenSsh, SignerMode}, session::{OperatorAction, Session}, workflow::{self, CompletionEvidence, SignSelection}, Error, ErrorCode, Result};
 use ix_trace_rs::implements;
@@ -8,7 +8,7 @@ use signature::Signer;
 use ssh_agent_lib::proto::{Identity, PublicCredential, Request, Response, SignRequest};
 use ssh_encoding::{Decode, Encode, Reader};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, SshSig};
-use tokio::{io::{AsyncRead, AsyncReadExt}, net::UnixListener, process::Command, sync::oneshot};
+use tokio::{io::{AsyncRead, AsyncReadExt}, net::UnixListener, process::Command, sync::{mpsc, oneshot}};
 use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken};
 
 const FRAME_LIMIT: usize = 16 * 1024;
@@ -117,6 +117,7 @@ struct RunResult { exit: Option<i32>, result: Result<Qualification> }
 /// consumer. The scoped runtime owns sockets/tasks; this thread owns Session.
 #[implements("FR-011-AC-1", "FR-011-AC-2", "FR-011-AC-5", "FR-011-AC-6")]
 pub fn qualify(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy, key: SoftwareKey, cancel: CancellationToken, limits: Limits) -> Result<Qualification> {
+    if tokio::runtime::Handle::try_current().is_ok() { return Err(failure(ErrorCode::Invalid)); }
     if cancel.is_cancelled() { return Err(failure(ErrorCode::Cancelled)); }
     let overall = Instant::now().checked_add(limits.overall).ok_or_else(|| failure(ErrorCode::Invalid))?;
     let preparation = overall.min(Instant::now().checked_add(limits.preparation).ok_or_else(|| failure(ErrorCode::Invalid))?);
@@ -132,7 +133,7 @@ pub fn qualify(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolic
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    let (events, receive) = mpsc::sync_channel::<GrantRequest>(1);
+    let (events, mut receive) = mpsc::channel::<GrantRequest>(1);
     let payload = session.payload_path();
     let public = endpoint.path().join("selected.pub");
     ix_signet::session::write_new(&public, selection.public_key())?;
@@ -148,9 +149,9 @@ pub fn qualify(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolic
                 Err(_) => RunResult { exit: None, result: Err(failure(ErrorCode::Unavailable)) },
             }
         });
-        let grant = receive.recv_timeout(overall.saturating_duration_since(Instant::now()));
+        let grant = receive.blocking_recv();
         let admission = match grant {
-            Ok(grant) => {
+            Some(grant) => {
                 if cancel.is_cancelled() { Err(failure(ErrorCode::Cancelled)) }
                 else if Instant::now() >= overall { Err(failure(ErrorCode::Timeout)) }
                 else {
@@ -160,7 +161,7 @@ pub fn qualify(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolic
                     })
                 }
             },
-            Err(_) => Err(failure(if cancel.is_cancelled() { ErrorCode::Cancelled } else { ErrorCode::Interrupted })),
+            None => Err(failure(if cancel.is_cancelled() { ErrorCode::Cancelled } else { ErrorCode::Interrupted })),
         };
         if admission.is_err() { cancel.cancel(); }
         let RunResult { exit, result } = thread.join().map_err(|_| failure(ErrorCode::Interrupted))?;
@@ -198,7 +199,7 @@ async fn drain(mut input: impl AsyncRead + Unpin) -> Result<()> {
 }
 
 #[implements("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-5", "FR-011-AC-6")]
-async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, events: mpsc::SyncSender<GrantRequest>, cancel: CancellationToken, stop: CancellationToken, end: tokio::time::Instant, limits: Limits) -> Result<Qualification> {
+async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, events: mpsc::Sender<GrantRequest>, cancel: CancellationToken, stop: CancellationToken, mut end: tokio::time::Instant, overall: tokio::time::Instant, limits: Limits) -> Result<Qualification> {
     let mut stats = Qualification::default();
     let mut signed = false;
     loop {
@@ -237,6 +238,7 @@ async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, eve
                         _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
                         result = admitted => result.map_err(|_| failure(ErrorCode::Interrupted))?,
                     }
+                    end = overall;
                     let key = Arc::clone(&key.0);
                     let data = approved.data.clone();
                     stats.callbacks += 1;
@@ -259,7 +261,7 @@ async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, eve
                 _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
                 _ = stop.cancelled() => return Ok(stats),
                 _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
-                sent = framed.send(bytes.into()) => sent.map_err(|_| failure(ErrorCode::Interrupted))?,
+                sent = framed.send(bytes.as_slice()) => sent.map_err(|_| failure(ErrorCode::Interrupted))?,
             }
         }
     }
@@ -267,7 +269,7 @@ async fn serve(listener: UnixListener, approved: Approved, key: SoftwareKey, eve
 
 #[allow(clippy::too_many_arguments)]
 #[implements("FR-011-AC-4", "FR-011-AC-5", "FR-011-AC-6")]
-async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: &Path, payload: &Path, tool: &Path, namespace: &str, approved: Approved, key: SoftwareKey, events: mpsc::SyncSender<GrantRequest>, cancel: CancellationToken, overall: Instant, limits: Limits) -> RunResult {
+async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: &Path, payload: &Path, tool: &Path, namespace: &str, approved: Approved, key: SoftwareKey, events: mpsc::Sender<GrantRequest>, cancel: CancellationToken, overall: Instant, limits: Limits) -> RunResult {
     let mut exit = None;
     let result = async {
         let listener = UnixListener::from_std(listener)?;
@@ -280,25 +282,29 @@ async fn run(listener: std::os::unix::net::UnixListener, socket: &Path, public: 
         let stderr = child.stderr.take().ok_or_else(|| failure(ErrorCode::Unavailable))?;
         let mut io = Box::pin(async move { tokio::try_join!(drain(stdout), drain(stderr)) });
         let mut io_done = false;
-        let mut server = tokio::spawn(serve(listener, approved, key, events, cancel.clone(), stop.clone(), end, limits.clone()));
+        let mut server = tokio::spawn(serve(listener, approved, key, events, cancel.clone(), stop.clone(), end, tokio::time::Instant::from_std(overall), limits.clone()));
         let mut server_done = None;
         let outcome = loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Err(failure(ErrorCode::Cancelled)),
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout)),
-                observed = child.wait() => { exit = observed?.code(); break Ok(()); },
+                observed = child.wait() => { match observed { Ok(status) => { exit = status.code(); break Ok(()); }, Err(error) => break Err(error.into()) } },
                 result = &mut io, if !io_done => { io_done = true; match result { Ok(_) => {}, Err(error) => break Err(error) } },
                 result = &mut server => { server_done = Some(result); break Ok(()); },
             }
         };
         stop.cancel();
-        if child.try_wait()?.is_none() { child.start_kill()?; }
-        let observed = child.wait().await?;
-        if exit.is_none() { exit = observed.code(); }
+        let reaped = async {
+            if child.try_wait()?.is_none() { child.start_kill()?; }
+            let observed = child.wait().await?;
+            if exit.is_none() { exit = observed.code(); }
+            Ok::<_, Error>(())
+        }.await;
         let stats = match server_done { Some(result) => result, None => server.await }.map_err(|_| failure(ErrorCode::Interrupted))?;
-        let drained = if io_done { Ok(()) } else { tokio::time::timeout(limits.teardown, &mut io).await.map_err(|_| failure(ErrorCode::Timeout))?.map(|_| ()) };
+        let drained = if io_done { Ok(()) } else { match tokio::time::timeout(limits.teardown, &mut io).await { Ok(result) => result.map(|_| ()), Err(_) => Err(failure(ErrorCode::Timeout)) } };
         outcome?;
+        reaped?;
         drained?;
         let stats = stats?;
         if exit != Some(0) || stats.callbacks != 1 { return Err(failure(ErrorCode::Signature)); }
