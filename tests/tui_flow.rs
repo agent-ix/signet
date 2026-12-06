@@ -28,7 +28,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     command.arg("--home");
     command.arg(home.path());
     command.env("TERM", "xterm-256color");
-    command.env("NO_COLOR", "1");
+    command.env_remove("NO_COLOR");
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().unwrap();
@@ -63,7 +63,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     .enumerate()
     {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !complete_screen(&output).contains(marker) {
+        while !complete_screen(&output).text.contains(marker) {
             if Instant::now() >= deadline {
                 child.kill().unwrap();
                 panic!(
@@ -76,27 +76,45 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             }
         }
         if matches!(step, 0 | 3 | 4) {
-            // Observe idle animation in the real main, choice and form loops;
-            // no input is sent until the actual Braille art changes.
+            // Main proves color-only shimmer from complete RGB frames. Forms
+            // and choices hide undersized art but keep the shared idle cadence.
             let deadline = Instant::now() + Duration::from_secs(3);
-            let mut initial = None;
+            let mut initial: Option<ScreenCapture> = None;
             loop {
                 let screen = complete_screen(&output);
-                let art: String = screen
-                    .chars()
-                    .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
-                    .collect();
-                if screen.contains(marker) && art.chars().count() > 20 {
-                    match &initial {
-                        None => initial = Some(art),
-                        Some(first) if *first != art => break,
-                        _ => {}
+                if screen.text.contains(marker) && (step != 0 || screen.art.len() > 150) {
+                    if let Some(first) = &initial {
+                        let mask = |capture: &ScreenCapture| {
+                            capture
+                                .art
+                                .iter()
+                                .map(|p| (p.row, p.column, p.glyph))
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(
+                            mask(first),
+                            mask(&screen),
+                            "idle shimmer moved signet face/band dots"
+                        );
+                        if step == 0 {
+                            assert!(
+                                screen.art.iter().all(|p| p.foreground.is_some()),
+                                "color frame omitted RGB art evidence"
+                            );
+                            if first.art != screen.art {
+                                break;
+                            }
+                        } else if first.text.lines().next() != screen.text.lines().next() {
+                            break;
+                        }
+                    } else {
+                        initial = Some(screen);
                     }
                 }
                 if Instant::now() >= deadline {
                     child.kill().unwrap();
                     child.wait().unwrap();
-                    panic!("idle art did not advance at {marker}");
+                    panic!("idle complete color frame did not advance at {marker}");
                 }
                 if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
                     output.extend(chunk);
@@ -147,7 +165,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     assert!(!home.path().join("policy").exists());
 }
 
-fn complete_screen(output: &[u8]) -> String {
+fn complete_screen(output: &[u8]) -> ScreenCapture {
     // Ratatui finishes each draw by hiding the cursor. Ignore partial writes:
     // receiving the rest of one frame is not evidence of idle animation.
     let end = output
@@ -160,8 +178,10 @@ fn complete_screen(output: &[u8]) -> String {
 
 // Crossterm renders cell differences with absolute cursor moves and SGR. Read
 // those cells rather than searching raw chunks, which can omit unchanged letters.
-fn terminal_screen(output: &[u8]) -> String {
+fn terminal_screen(output: &[u8]) -> ScreenCapture {
     let mut cells = vec![vec![' '; 100]; 32];
+    let mut colors = vec![vec![None; 100]; 32];
+    let mut foreground = None;
     let (mut row, mut column) = (0usize, 0usize);
     let text = String::from_utf8_lossy(output);
     let mut chars = text.chars();
@@ -184,6 +204,9 @@ fn terminal_screen(output: &[u8]) -> String {
                                 .unwrap_or(1)
                                 .saturating_sub(1);
                         }
+                        if code == 'm' {
+                            set_foreground(&parameters, &mut foreground);
+                        }
                         break;
                     }
                     parameters.push(code);
@@ -192,14 +215,74 @@ fn terminal_screen(output: &[u8]) -> String {
         } else if c >= ' ' && !c.is_control() {
             if let Some(cell) = cells.get_mut(row).and_then(|line| line.get_mut(column)) {
                 *cell = c;
+                if let Some(color) = colors.get_mut(row).and_then(|line| line.get_mut(column)) {
+                    *color = foreground;
+                }
             }
             column = column.saturating_add(1);
         }
     }
-    cells
-        .into_iter()
-        .flat_map(|row| row.into_iter().chain(['\n']))
-        .collect()
+    let text = cells
+        .iter()
+        .flat_map(|row| row.iter().copied().chain(['\n']))
+        .collect();
+    let mut art = Vec::new();
+    for (row, line) in cells.iter().enumerate() {
+        for (column, glyph) in line.iter().enumerate() {
+            if ('\u{2801}'..='\u{28ff}').contains(glyph) {
+                art.push(ColoredDot {
+                    row,
+                    column,
+                    glyph: *glyph,
+                    foreground: colors[row][column],
+                });
+            }
+        }
+    }
+    ScreenCapture { text, art }
+}
+#[derive(Debug, Eq, PartialEq)]
+struct ColoredDot {
+    row: usize,
+    column: usize,
+    glyph: char,
+    foreground: Option<[u8; 3]>,
+}
+struct ScreenCapture {
+    text: String,
+    art: Vec<ColoredDot>,
+}
+fn set_foreground(parameters: &str, foreground: &mut Option<[u8; 3]>) {
+    let mut values = parameters.split(';').filter_map(|s| s.parse::<u16>().ok());
+    while let Some(code) = values.next() {
+        match code {
+            0 | 39 => *foreground = None,
+            38 | 48 => match values.next() {
+                Some(2) => {
+                    let channels = [values.next(), values.next(), values.next()];
+                    if code == 38 {
+                        *foreground = match channels {
+                            [Some(r), Some(g), Some(b)] => {
+                                match (u8::try_from(r), u8::try_from(g), u8::try_from(b)) {
+                                    (Ok(r), Ok(g), Ok(b)) => Some([r, g, b]),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                    }
+                }
+                Some(5) => {
+                    values.next();
+                    if code == 38 {
+                        *foreground = None;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
 }
 
 #[test]

@@ -23,7 +23,8 @@ use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
 use crate::{workflow, Error, ErrorCode, Result};
 
-mod orbit;
+mod signet_art;
+mod signet_asset;
 mod view;
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 struct AnimationClock {
