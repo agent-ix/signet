@@ -422,13 +422,19 @@ impl OpenSsh {
         command.arg(payload);
         self.run_signing(command, mode, prompt)
     }
-    #[implements("NFR-001-AC-2", "NFR-001-AC-3")]
+    #[implements("NFR-001-AC-2", "NFR-001-AC-3", "FR-011-AC-5")]
     fn run_signing(
         &self,
         mut command: Command,
         mode: SignerMode,
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
+        if self.expired(Instant::now()) {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                "OpenSSH operation deadline expired before start",
+            ));
+        }
         match prompt {
             PromptMode::LocalTerminal => {
                 if !std::io::stdin().is_terminal()
@@ -588,8 +594,14 @@ impl OpenSsh {
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
-    #[implements("FR-003-AC-5")]
+    #[implements("FR-003-AC-5", "FR-011-AC-5")]
     fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+        if self.expired(Instant::now()) {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                "OpenSSH operation deadline expired before start",
+            ));
+        }
         let mut stdout = tempfile::tempfile()?;
         let mut stderr = tempfile::tempfile()?;
         command

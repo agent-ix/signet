@@ -160,6 +160,22 @@ fn exact_typed_admission_refuses_mutations_and_hostile_inner_lengths() {
     }))
     .unwrap();
     assert!(approved.decode(&wrong_key).is_err());
+    let mut builder = ssh_key::certificate::Builder::new(
+        vec![1; 32],
+        fixture.key.key.public_key().key_data().clone(),
+        100,
+        200,
+    )
+    .unwrap();
+    builder.valid_principal("operator").unwrap();
+    let certificate = builder.sign(fixture.key.key.as_ref()).unwrap();
+    let certificate_request = encode(&Request::SignRequest(SignRequest {
+        credential: PublicCredential::Cert(Box::new(certificate)),
+        data: approved.data.clone(),
+        flags: 0,
+    }))
+    .unwrap();
+    assert!(approved.decode(&certificate_request).is_err());
     assert_eq!(fixture.session.record().stage, Stage::NotStarted);
 }
 
