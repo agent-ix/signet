@@ -18,6 +18,13 @@ use crate::session::{
 };
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
+fn described<S: serde::Serializer>(
+    refusal: &Option<Error>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    refusal.as_ref().map(Refusal::from).serialize(serializer)
+}
+
 /// What a reconciliation left and observed.
 #[derive(Debug, Serialize)]
 pub struct Reconciled {
@@ -27,7 +34,8 @@ pub struct Reconciled {
     /// The tool that made this observation.
     pub tool_version: String,
     /// What the observation refuses; the saved state says what is offered.
-    pub refusal: Option<Refusal>,
+    #[serde(serialize_with = "described")]
+    pub refusal: Option<Error>,
 }
 
 fn interrupted(message: &'static str) -> Error {
@@ -76,7 +84,7 @@ pub(super) fn reconcile_at(
     Ok(Reconciled {
         session: SessionSummary::of(session.record()),
         tool_version: tool.version().unwrap_or_else(|_| "unknown".into()),
-        refusal: refusal.as_ref().map(Refusal::from),
+        refusal,
     })
 }
 

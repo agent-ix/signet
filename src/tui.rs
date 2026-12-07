@@ -18,15 +18,16 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
 use crate::acceptance::{self, PolicySources, SystemClock};
+use crate::attempt::ChildOutcome;
 use crate::capability::KeyCapability;
 use crate::enrollment::{EnrollmentPlan, KeyRequest};
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
-use crate::keys::{SignerMode, Tier};
-use crate::openssh::{OpenSsh, PromptMode};
+use crate::keys::{CompanionRule, KeyRole, SignerMode};
+use crate::openssh::{AuthenticatorClass, OpenSsh};
 use crate::replay::ReplayStore;
-use crate::session::{self, OperatorAction, Session};
-use crate::statement::{Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION};
+use crate::session::{self, EnrollStage, OperatorAction, Session, SessionView, SignStage, Stage};
+use crate::statement::{Profile, Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION};
 use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
 
 mod signet_art;
@@ -265,22 +266,8 @@ impl TerminalOwner {
     }
     #[implements("FR-007-AC-5", "FR-007-AC-7")]
     fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> FlowResult<Uuid> {
-        let mut ids = Vec::new();
-        if root.exists() {
-            let storage = Error::io_at(ErrorLayer::Session);
-            for entry in std::fs::read_dir(root).map_err(&storage)? {
-                let entry = entry.map_err(&storage)?;
-                if let Some(id) = entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|v| Uuid::parse_str(v).ok())
-                {
-                    ids.push(id);
-                }
-            }
-        }
-        ids.sort();
-        if ids.is_empty() {
+        let entries = workflow::list(root)?;
+        if entries.is_empty() {
             return Err(Error::new(
                 ErrorCode::Interrupted,
                 ErrorLayer::Session,
@@ -288,14 +275,21 @@ impl TerminalOwner {
             )
             .into());
         }
-        let names: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|entry| match &entry.summary {
+                Some(summary) => format!("{}  {}", entry.session_id, summary.stage.as_str()),
+                None => format!("{}  unreadable", entry.session_id),
+            })
+            .collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let selected = self.choose(
             app,
             "Choose a session (resume never repeats signing)",
             &refs,
         )?;
-        ids.get(selected).copied().ok_or_else(|| {
+        let id = entries.get(selected).map(|entry| entry.session_id);
+        id.ok_or_else(|| {
             Error::new(
                 ErrorCode::Invalid,
                 ErrorLayer::Session,
@@ -403,13 +397,7 @@ fn route_row(label: &str, route: &workflow::RouteReport) -> Section {
         KeyCapability::Unsupported => ("Not supported", Tone::Caution),
         KeyCapability::Undetermined => ("Not determined", Tone::Caution),
     };
-    let tier = match route.tier {
-        Tier::Rejected => "rejected",
-        Tier::Classical256 => "classical_256",
-        Tier::Classical384 => "classical_384",
-        Tier::PostQuantumDual => "post_quantum_dual",
-    };
-    status(label, &format!("{value} ({tier})"), tone)
+    status(label, &format!("{value} ({})", route.tier.as_str()), tone)
 }
 #[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-9")]
 fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
@@ -513,25 +501,40 @@ fn verification_screen(
     Screen::new(ScreenKind::Evidence, "Response verification", sections)
 }
 #[implements("FR-007-AC-5")]
-fn session_screen(record: &session::SessionRecord) -> Screen {
-    use session::Stage;
-    let tone = match record.stage {
-        Stage::Verified | Stage::Published => Tone::Positive,
-        Stage::ObservedFailure => Tone::Negative,
-        Stage::AwaitingHuman | Stage::UnknownInteraction | Stage::Publishing => Tone::Caution,
-        Stage::NotStarted | Stage::ObservedSuccess | Stage::ReadyToPublish => Tone::Neutral,
+fn session_screen(record: &session::SessionRecord, refusal: Option<&Error>) -> Screen {
+    let summary = workflow::SessionSummary::of(record);
+    let tone = match summary.stage {
+        Stage::Sign(SignStage::Verified) | Stage::Enroll(EnrollStage::Published) => Tone::Positive,
+        Stage::Sign(SignStage::ObservedFailure) | Stage::Enroll(EnrollStage::ObservedFailure) => {
+            Tone::Negative
+        }
+        Stage::Sign(SignStage::AwaitingHuman | SignStage::UnknownInteraction)
+        | Stage::Enroll(
+            EnrollStage::AwaitingHuman | EnrollStage::UnknownInteraction | EnrollStage::Publishing,
+        ) => Tone::Caution,
+        Stage::Sign(
+            SignStage::NotStarted | SignStage::PartiallySigned | SignStage::ObservedSuccess,
+        )
+        | Stage::Enroll(
+            EnrollStage::NotStarted
+            | EnrollStage::PartiallyEnrolled
+            | EnrollStage::ObservedSuccess
+            | EnrollStage::ReadyToPublish,
+        ) => Tone::Neutral,
     };
-    Screen::new(
-        ScreenKind::Session,
-        "Saved operation",
-        vec![
-            field("Session", record.session_id.to_string()),
-            status("Stage", &format!("{:?}", record.stage), tone),
-            field("Human report", format!("{:?}", record.operator_action)),
-            Section::Heading("NEXT ACTION".into()),
-            Section::Text(record.pending_action.clone()),
-        ],
-    )
+    let mut sections = vec![
+        field("Session", summary.session_id.to_string()),
+        status("Stage", summary.stage.as_str(), tone),
+        field("Human report", format!("{:?}", summary.operator_action)),
+    ];
+    if let Some(refusal) = refusal {
+        sections.push(status("Observation", &refusal.to_string(), Tone::Negative));
+    }
+    sections.extend([
+        Section::Heading("NEXT ACTION".into()),
+        Section::Text(summary.next_action.into()),
+    ]);
+    Screen::new(ScreenKind::Session, "Saved operation", sections)
 }
 #[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-6")]
 fn signing_confirmation(text: &str) -> Screen {
@@ -608,6 +611,195 @@ pub fn run(home: &Path, tool: &OpenSsh, verifier: &PolicySources) -> Result<()> 
     }
     Ok(())
 }
+/// The enrollment routes of the dashboard, software first. A platform P-256
+/// key is never preselected and always has a companion.
+const ROUTES: [(&str, SignerMode, Option<AuthenticatorClass>); 6] = [
+    ("Software key", SignerMode::Software, None),
+    ("YubiKey · touch", SignerMode::YubikeyTouch, None),
+    (
+        "YubiKey · user verification (PIN or biometric)",
+        SignerMode::YubikeyUv,
+        None,
+    ),
+    (
+        "YubiKey · no required touch",
+        SignerMode::YubikeyNoTouch,
+        None,
+    ),
+    (
+        "macOS native · import exact existing identity, with companion",
+        SignerMode::MacosNative,
+        None,
+    ),
+    (
+        "Windows Hello TPM security key · touch, with companion",
+        SignerMode::YubikeyTouch,
+        Some(AuthenticatorClass::WindowsHelloTpm),
+    ),
+];
+
+#[implements("FR-015-AC-1", "FR-015-AC-2")]
+fn route_plan(principal: &str, route: usize) -> Result<EnrollmentPlan> {
+    let (_, mode, class) = ROUTES.get(route).copied().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Request,
+            "unknown enrollment route",
+        )
+    })?;
+    let mut primary = KeyRequest::primary(mode);
+    if let Some(class) = class {
+        primary.declared_class = class;
+    }
+    let needs_companion =
+        CompanionRule::for_primary(Some(mode), primary.declared_class) == CompanionRule::Required;
+    let companion = needs_companion.then(|| KeyRequest {
+        role: KeyRole::Companion,
+        ..KeyRequest::primary(SignerMode::Software)
+    });
+    EnrollmentPlan::admit(principal, companion.into_iter().chain([primary]))
+}
+
+/// What the operator confirms before any key of the plan is created.
+#[implements("FR-005-AC-17", "FR-007-AC-5")]
+fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
+    let mut sections: Vec<Section> = plan.statement().into_iter().map(Section::Text).collect();
+    sections.push(Section::Note(
+        "OpenSSH will own the terminal. Its file-passphrase and FIDO PIN prompts do not echo. \
+         Touch is a separate physical action."
+            .into(),
+    ));
+    Screen::choice(
+        ScreenKind::Confirm,
+        "Continue to OpenSSH",
+        sections,
+        &["Continue to OpenSSH", "Back"],
+    )
+}
+
+#[implements("FR-007-AC-4", "FR-007-AC-5", "FR-007-AC-7", "FR-005-AC-17")]
+fn enroll_flow(
+    owner: &mut TerminalOwner,
+    app: &mut Dashboard,
+    root: &Path,
+    tool: &OpenSsh,
+    policy: &LocalPolicy,
+) -> FlowResult<Screen> {
+    let labels: Vec<&str> = ROUTES.iter().map(|route| route.0).collect();
+    let route = owner.choose(app, "Choose your signer", &labels)?;
+    let principal = owner.ask(app, "Principal to authorize", "operator")?;
+    let plan = route_plan(&principal, route)?;
+    let imports = plan
+        .keys()
+        .iter()
+        .any(|key| key.mode() == SignerMode::MacosNative);
+    let mut fields = Vec::new();
+    if imports {
+        for label in [
+            "Exact existing local native handle path",
+            "Exact matching public file path",
+            "Exact CTK identity reference (never a label)",
+            "Expected SHA256 public fingerprint",
+        ] {
+            fields.push(owner.ask(app, label, "")?);
+        }
+    }
+    if owner.choose_screen(app, enrollment_confirmation(&plan))? != 0 {
+        return Err(FlowError::Back);
+    }
+    let native = match fields.as_slice() {
+        [handle, public_key, reference, fingerprint] => Some(NativeImport {
+            handle: Path::new(handle),
+            public_key: Path::new(public_key),
+            identity_reference: reference,
+            expected_fingerprint: fingerprint,
+        }),
+        _ => None,
+    };
+    let mut session = workflow::begin_enrollment(root, tool, &plan, policy, native.as_ref())?;
+    while matches!(
+        session.stage(),
+        Stage::Enroll(EnrollStage::NotStarted | EnrollStage::PartiallyEnrolled)
+    ) {
+        let attempt = owner.with_child(|| {
+            workflow::enroll_step(&mut session, tool, policy, OperatorAction::Unknown)
+        })?;
+        if let Some(refusal) = attempt.refusal {
+            return Err(refusal.into());
+        }
+    }
+    let enrolled = owner.progress(
+        app,
+        "Checking exact public identity and publishing local trust…",
+        || workflow::publish_enrollment(&mut session, tool, policy),
+    )?;
+    Ok(Screen::new(
+        ScreenKind::Result,
+        "Signer enrolled",
+        vec![
+            field("Principal", enrolled.principal().to_owned()),
+            field("Fingerprint", enrolled.primary().public.fingerprint.clone()),
+            Section::Heading("NEXT ACTION".into()),
+            Section::Text("Create a request.".into()),
+            Section::Note("Declared class is separate from signature evidence.".into()),
+        ],
+    ))
+}
+
+/// Sign each remaining step after its own confirmation, recording the report
+/// of every attempt that reached OpenSSH.
+#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6", "FR-015-AC-8")]
+fn sign_flow(
+    owner: &mut TerminalOwner,
+    app: &mut Dashboard,
+    session: &mut Session,
+    tool: &OpenSsh,
+    policy: &LocalPolicy,
+) -> FlowResult<()> {
+    loop {
+        let text = workflow::signing_text(session)?;
+        if owner.choose_screen(app, signing_confirmation(&text))? != 0 {
+            return Err(FlowError::Back);
+        }
+        let attempt = owner.with_child(|| {
+            println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n");
+            workflow::sign_step(session, tool, policy, OperatorAction::Unknown)
+        })?;
+        if attempt.outcome != Some(ChildOutcome::NotSpawned) {
+            let report = owner.choose_screen(
+                app,
+                Screen::choice(
+                    ScreenKind::Choice,
+                    "Report your interaction",
+                    vec![Section::Note(
+                        "This report never changes cryptographic evidence.".into(),
+                    )],
+                    &[
+                        "Unknown / do not record a claim",
+                        "I completed the requested interaction",
+                        "I attempted cancellation",
+                    ],
+                ),
+            )?;
+            session.report_action(
+                [
+                    OperatorAction::Unknown,
+                    OperatorAction::Confirmed,
+                    OperatorAction::CancelAttempted,
+                ][report],
+            )?;
+        }
+        // A refused signature follows a completed interaction, so the report
+        // comes before the refusal.
+        if let Some(refusal) = attempt.refusal {
+            return Err(refusal.into());
+        }
+        if attempt.next.is_none() {
+            return Ok(());
+        }
+    }
+}
+
 #[implements("FR-007-AC-5", "FR-007-AC-7")]
 fn action_flow(
     owner: &mut TerminalOwner,
@@ -634,71 +826,7 @@ fn action_flow(
             }
             Ok(screen)
         }
-        1 => {
-            let selected = owner.choose(
-                app,
-                "Choose your signer",
-                &[
-                    "Software key",
-                    "YubiKey · touch",
-                    "YubiKey · user verification (PIN or biometric)",
-                    "YubiKey · no required touch",
-                    "macOS native · import exact existing identity",
-                ],
-            )?;
-            let mode = [
-                SignerMode::Software,
-                SignerMode::YubikeyTouch,
-                SignerMode::YubikeyUv,
-                SignerMode::YubikeyNoTouch,
-                SignerMode::MacosNative,
-            ][selected];
-            let principal = owner.ask(app, "Principal to authorize", "operator")?;
-            let plan = EnrollmentPlan::admit(&principal, [KeyRequest::primary(mode)])?;
-            let mut session = workflow::begin_enrollment(&root, tool, &plan)?;
-            if mode == SignerMode::MacosNative {
-                let handle = owner.ask(app, "Exact existing local native handle path", "")?;
-                let public = owner.ask(app, "Exact matching public file path", "")?;
-                let reference =
-                    owner.ask(app, "Exact CTK identity reference (never a label)", "")?;
-                let fingerprint = owner.ask(app, "Expected SHA256 public fingerprint", "")?;
-                workflow::run_enrollment(
-                    &mut session,
-                    tool,
-                    PromptMode::LocalTerminal,
-                    Some(NativeImport {
-                        handle: Path::new(&handle),
-                        public_key: Path::new(&public),
-                        identity_reference: &reference,
-                        expected_fingerprint: &fingerprint,
-                    }),
-                )?;
-            } else {
-                let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Continue to OpenSSH", vec![Section::Text("OpenSSH will now own the terminal. Its file-passphrase and FIDO PIN prompts do not echo. Touch is a separate physical action.".into())], &["Continue to OpenSSH", "Back"]))?;
-                if selected != 0 {
-                    return Err(FlowError::Back);
-                }
-                owner.with_child(|| {
-                    workflow::run_enrollment(&mut session, tool, PromptMode::LocalTerminal, None)
-                })?;
-            }
-            let enrolled = owner.progress(
-                app,
-                "Checking exact public identity and publishing local trust…",
-                || workflow::publish_enrollment(&mut session, tool, &policy),
-            )?;
-            Ok(Screen::new(
-                ScreenKind::Result,
-                "Signer enrolled",
-                vec![
-                    field("Principal", enrolled.principal().to_owned()),
-                    field("Fingerprint", enrolled.primary().public.fingerprint.clone()),
-                    Section::Heading("NEXT ACTION".into()),
-                    Section::Text("Create a request.".into()),
-                    Section::Note("Declared class is separate from signature evidence.".into()),
-                ],
-            ))
-        }
+        1 => enroll_flow(owner, app, &root, tool, &policy),
         2 => {
             let enrollment = policy.snapshot()?.enrollment;
             let purpose = owner.choose(
@@ -765,9 +893,10 @@ fn action_flow(
                 issued_at: now,
                 expires_at: now.checked_add(300),
             })?;
+            let request = Request::new(statement, Profile::FullV2)?;
             let session =
                 owner.progress(app, "Creating an immutable signing request…", || {
-                    workflow::begin_request(&root, tool, &policy, statement, Profile::FullV2)
+                    workflow::import_request(&root, tool, &policy, request)
                 })?;
             Ok(Screen::new(
                 ScreenKind::Result,
@@ -781,91 +910,63 @@ fn action_flow(
                 ],
             ))
         }
-        3 | 5 | 6 => {
+        3 => {
             let id = owner.select_session(app, &root)?;
             let mut session = Session::open(&root, id)?;
-            match action {
-                3 => {
-                    let text = workflow::signing_text(&session)?;
-                    let selected = owner.choose_screen(app, signing_confirmation(&text))?;
-                    if selected != 0 {
-                        return Err(FlowError::Back);
-                    }
-                    let signed = owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) });
-                    // A rejected signature follows a completed interaction, so the
-                    // operator still reports it before seeing the refusal.
-                    let refused = match signed {
-                        Ok(()) => None,
-                        Err(error) if session.record().stage == session::Stage::ObservedFailure => {
-                            Some(error)
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
-                    let report = owner.choose_screen(
-                        app,
-                        Screen::choice(
-                            ScreenKind::Choice,
-                            "Report your interaction",
-                            vec![Section::Note(
-                                "This report never changes cryptographic evidence.".into(),
-                            )],
-                            &[
-                                "Unknown / do not record a claim",
-                                "I completed the requested interaction",
-                                "I attempted cancellation",
-                            ],
-                        ),
-                    )?;
-                    session.report_action(
-                        [
-                            OperatorAction::Unknown,
-                            OperatorAction::Confirmed,
-                            OperatorAction::CancelAttempted,
-                        ][report],
-                    )?;
-                    if let Some(refused) = refused {
-                        return Err(refused.into());
-                    }
+            sign_flow(owner, app, &mut session, tool, &policy)?;
+            Ok(session_screen(session.record(), None))
+        }
+        5 => {
+            let id = owner.select_session(app, &root)?;
+            let mut session = Session::open(&root, id)?;
+            let reconciled = owner.progress(
+                app,
+                "Reconciling exact existing artifacts; no signing or creation…",
+                || workflow::reconcile(&mut session, tool, &policy),
+            )?;
+            if matches!(
+                session.stage(),
+                Stage::Enroll(EnrollStage::ReadyToPublish | EnrollStage::Publishing)
+            ) {
+                let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Publish recovered identity", vec![Section::Text("An exact public identity was recovered. Publishing it updates the selected local trust policy; key creation is never repeated.".into())], &["Publish this exact identity", "Leave it for later"]))?;
+                if selected == 0 {
+                    workflow::publish_enrollment(&mut session, tool, &policy)?;
                 }
-                5 => {
-                    owner.progress(
-                        app,
-                        "Reconciling exact existing artifacts; no signing or creation…",
-                        || workflow::resume(&mut session, tool, &policy),
-                    )?;
-                    if session.record().kind == session::OperationKind::Enroll
-                        && matches!(
-                            session.record().stage,
-                            session::Stage::ReadyToPublish | session::Stage::Publishing
-                        )
-                    {
-                        let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Publish recovered identity", vec![Section::Text("An exact public identity was recovered. Publishing it updates the selected local trust policy; key creation is never repeated.".into())], &["Publish this exact identity", "Leave it for later"]))?;
-                        if selected == 0 {
-                            workflow::publish_enrollment(&mut session, tool, &policy)?;
-                        }
-                    }
-                }
-                6 => {
-                    let path = owner.ask(app, "Fresh public evidence output path", "")?;
-                    let evidence = owner.progress(
-                        app,
-                        "Reverifying and selecting public evidence fields…",
-                        || workflow::export(&mut session, tool, &policy, &verifier.select()?),
-                    )?;
-                    session::write_new(
-                        Path::new(&path),
-                        &serde_json::to_vec_pretty(&evidence)
-                            .map_err(Error::json_at(ErrorLayer::Output))?,
-                        ErrorLayer::Output,
-                    )?;
-                    return Ok(Screen::new(ScreenKind::Evidence, "Public evidence exported", vec![
-                        field("Output", path), Section::Text("Only allowlisted request, signature and observations were included.".into()),
-                        Section::Note("Keep local trust anchors independently.".into()),
-                        Section::Heading("NEXT ACTION".into()), Section::Text("Return the public response to your requester.".into())]));
-                }
-                _ => {}
             }
-            Ok(session_screen(session.record()))
+            Ok(session_screen(
+                session.record(),
+                reconciled.refusal.as_ref(),
+            ))
+        }
+        6 => {
+            let id = owner.select_session(app, &root)?;
+            let session = SessionView::read(&root, id)?;
+            let path = owner.ask(app, "Fresh public evidence output path", "")?;
+            let evidence = owner.progress(
+                app,
+                "Reverifying and selecting public evidence fields…",
+                || workflow::export(&session, tool, &policy, &verifier.select()?),
+            )?;
+            session::write_new(
+                Path::new(&path),
+                &serde_json::to_vec_pretty(&evidence)
+                    .map_err(Error::json_at(ErrorLayer::Output))?,
+                ErrorLayer::Output,
+            )?;
+            Ok(Screen::new(
+                ScreenKind::Evidence,
+                "Public evidence exported",
+                vec![
+                    field("Output", path),
+                    Section::Text(
+                        "Only allowlisted request, signature and observations were included."
+                            .into(),
+                    ),
+                    Section::Note("Keep local trust anchors independently.".into()),
+                    Section::Heading("NEXT ACTION".into()),
+                    Section::Text("Return the public response to your requester.".into()),
+                ],
+            ))
         }
         4 => {
             let path = owner.ask(app, "Public response JSON file path", "")?;
@@ -911,7 +1012,7 @@ fn action_flow(
 mod tests {
     use super::*;
     use crate::enrollment::{EnrolledKey, Enrollment, PublicKey};
-    use crate::keys::{KeyRole, KeyType};
+    use crate::keys::KeyType;
     use crate::openssh::Flags;
     use ix_trace_rs::trace;
 

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
@@ -16,12 +17,15 @@ use ix_signet::{
     acceptance::{self, AcceptanceVerdict, PolicySources, SystemClock},
     enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
     identity::{LocalPolicy, NativeImport},
-    keys::SignerMode,
-    openssh::{OpenSsh, PromptMode},
+    keys::{KeyRole, SignerMode},
+    openssh::{AuthenticatorClass, OpenSsh},
     replay::ReplayStore,
-    session::{self, OperatorAction, Session, SessionRecord},
+    session::{self, EnrollStage, OperatorAction, Session, SessionView, SignStage, Stage},
     statement::{self, Profile, Request, Response, Statement},
-    workflow::{self, EvidenceExport, SetupReport},
+    workflow::{
+        self, ArchivedSession, EvidenceExport, Reconciled, SessionEntry, SessionSummary,
+        SetupReport,
+    },
     Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
@@ -63,41 +67,17 @@ struct Cli {
 enum Commands {
     /// Inspect prerequisites and explicit capability limits; no installation.
     Setup,
-    /// Generate one signer, or import an exact existing native identity.
-    Enroll {
-        #[arg(long, value_enum, default_value = "software")]
-        mode: SignerMode,
-        #[arg(long, required_unless_present = "session")]
-        principal: Option<String>,
-        /// Reconcile/publish an existing enrollment without recreating a key.
-        #[arg(long, conflicts_with = "principal")]
-        session: Option<Uuid>,
-        /// Fresh policy directory; defaults to the selected home/policy.
-        #[arg(long)]
-        policy: Option<PathBuf>,
-        /// Explicit unencrypted software fixture generation, no device prompts.
-        #[arg(long)]
-        batch_fixture: bool,
-        #[arg(long, requires_all = ["public_key", "identity", "fingerprint"])]
-        handle: Option<PathBuf>,
-        #[arg(long)]
-        public_key: Option<PathBuf>,
-        #[arg(long)]
-        identity: Option<String>,
-        #[arg(long)]
-        fingerprint: Option<String>,
-    },
+    /// Generate a signer's keys, or import an exact existing native identity.
+    Enroll(EnrollArguments),
     /// Build an immutable request from a strict statement JSON file.
     Request {
         #[arg(long)]
         statement: PathBuf,
         #[arg(long, value_enum, default_value = "full-v2")]
         profile: Profile,
-        #[arg(long)]
-        policy: Option<PathBuf>,
         /// Write the bare Request to a fresh file for transport.
         #[arg(long)]
-        output: Option<PathBuf>,
+        output: PathBuf,
     },
     /// Sign one pending session, or import a strict file-routed Request once.
     Sign {
@@ -107,12 +87,20 @@ enum Commands {
         request: Option<PathBuf>,
         #[arg(long)]
         policy: Option<PathBuf>,
-        #[arg(long)]
-        batch_fixture: bool,
         #[arg(long, value_enum, default_value = "unknown")]
         reported_action: OperatorAction,
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Return a failed or unknown signing attempt without a signature.
+    Retry {
+        #[arg(long)]
+        session: Uuid,
+    },
+    /// Move a session out of the listing; nothing in it is removed.
+    Archive {
+        #[arg(long)]
+        session: Uuid,
     },
     /// Verify and consume relay/CLI nonce with independently configured policy.
     Verify {
@@ -141,6 +129,33 @@ enum Commands {
         command: EvidenceCommand,
     },
 }
+#[derive(clap::Args)]
+struct EnrollArguments {
+    #[arg(long, value_enum, default_value = "software")]
+    mode: SignerMode,
+    /// Declared authenticator class; the mode's own class when absent.
+    #[arg(long, value_enum)]
+    class: Option<AuthenticatorClass>,
+    /// Add a passphrase-protected post-quantum companion key.
+    #[arg(long)]
+    companion: bool,
+    #[arg(long, required_unless_present = "session")]
+    principal: Option<String>,
+    /// Continue a saved enrollment without recreating a key.
+    #[arg(long, conflicts_with = "principal")]
+    session: Option<Uuid>,
+    /// Fresh policy directory; defaults to the selected home/policy.
+    #[arg(long)]
+    policy: Option<PathBuf>,
+    #[arg(long, requires_all = ["public_key", "identity", "fingerprint"])]
+    handle: Option<PathBuf>,
+    #[arg(long)]
+    public_key: Option<PathBuf>,
+    #[arg(long)]
+    identity: Option<String>,
+    #[arg(long)]
+    fingerprint: Option<String>,
+}
 #[derive(Subcommand)]
 enum EvidenceCommand {
     /// Public request/signature/observations only, no directory archiving.
@@ -166,39 +181,6 @@ struct Settings {
     verifier: PolicySources,
 }
 #[derive(Serialize)]
-struct SessionSummary {
-    version: u32,
-    session_id: Uuid,
-    operation_id: Uuid,
-    kind: session::OperationKind,
-    stage: session::Stage,
-    fingerprint: Option<String>,
-    operator_action: OperatorAction,
-    next_action: String,
-}
-impl From<&SessionRecord> for SessionSummary {
-    fn from(record: &SessionRecord) -> Self {
-        Self {
-            version: record.version,
-            session_id: record.session_id,
-            operation_id: record.operation_id,
-            kind: record.kind,
-            stage: record.stage,
-            fingerprint: record
-                .enrollment
-                .as_ref()
-                .map(|e| e.primary().public.fingerprint.clone()),
-            operator_action: record.operator_action,
-            next_action: record.pending_action.clone(),
-        }
-    }
-}
-#[derive(Serialize)]
-struct RequestResult {
-    session_id: Uuid,
-    request: Request,
-}
-#[derive(Serialize)]
 struct EnrollmentResult {
     session_id: Uuid,
     fingerprint: String,
@@ -210,12 +192,14 @@ struct EnrollmentResult {
 enum Output {
     Setup(SetupReport),
     Enrollment(EnrollmentResult),
-    Request(RequestResult),
+    Request(Request),
     Response(Response),
     Verification(Box<AcceptanceVerdict>),
     Session(SessionSummary),
-    Sessions(Vec<SessionSummary>),
-    Evidence(EvidenceExport),
+    Sessions(Vec<SessionEntry>),
+    Reconciled(Box<Reconciled>),
+    Archived(ArchivedSession),
+    Evidence(Box<EvidenceExport>),
 }
 #[implements("FR-006-AC-3")]
 fn settings(cli: &Cli) -> Result<Settings> {
@@ -292,19 +276,42 @@ fn settings(cli: &Cli) -> Result<Settings> {
 fn policy(home: &Path, selected: &Option<PathBuf>) -> LocalPolicy {
     LocalPolicy::new(selected.as_deref().unwrap_or(&home.join("policy")))
 }
-#[implements("FR-006-AC-1", "FR-006-AC-2")]
-fn prompt(cli: &Cli, batch: bool) -> Result<PromptMode> {
-    if batch {
-        return Ok(PromptMode::BatchFixture);
-    }
+/// Refuse a secret prompt before anything is created when no person is there.
+#[implements("FR-006-AC-2", "NFR-001-AC-2")]
+fn require_terminal(cli: &Cli) -> Result<()> {
     if cli.json
         || !std::io::stdin().is_terminal()
         || !streams::stdout_is_terminal()
         || !streams::stderr_is_terminal()
     {
-        return Err(Error::new(ErrorCode::Unqualified, ErrorLayer::Terminal, "human signing requires a local terminal; --batch-fixture is only for unencrypted software fixtures"));
+        return Err(Error::new(
+            ErrorCode::Terminal,
+            ErrorLayer::Terminal,
+            "secret prompts require a local terminal",
+        ));
     }
-    Ok(PromptMode::LocalTerminal)
+    Ok(())
+}
+/// A terminal interrupt reaches the child; this process survives to record it.
+struct SurviveInterrupt(signal_hook::SigId);
+impl SurviveInterrupt {
+    #[implements("FR-006-AC-7")]
+    fn hold() -> Result<Self> {
+        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())
+            .map(Self)
+            .map_err(|_| {
+                Error::new(
+                    ErrorCode::Terminal,
+                    ErrorLayer::Terminal,
+                    "cannot install the interrupt guard",
+                )
+            })
+    }
+}
+impl Drop for SurviveInterrupt {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.0);
+    }
 }
 fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
     if let Some(path) = path {
@@ -315,6 +322,86 @@ fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
         )?;
     }
     Ok(())
+}
+/// Sign every remaining step; each passes the whole guard again.
+#[implements("FR-006-AC-1", "FR-006-AC-7", "FR-015-AC-8")]
+fn sign_all(
+    session: &mut Session,
+    tool: &OpenSsh,
+    policy: &LocalPolicy,
+    action: OperatorAction,
+) -> Result<Response> {
+    loop {
+        streams::write_primary_stdout(workflow::signing_text(session)?.as_bytes())
+            .map_err(Error::io_at(ErrorLayer::Output))?;
+        let attempt = {
+            let _survive = SurviveInterrupt::hold()?;
+            workflow::sign_step(session, tool, policy, action)?
+        };
+        if let Some(refusal) = attempt.refusal {
+            return Err(refusal);
+        }
+        if let Some(response) = attempt.response {
+            return Ok(response);
+        }
+        if attempt.next.is_none() {
+            return workflow::response(session);
+        }
+    }
+}
+/// Enroll every remaining key and publish. A saved attempt is reconciled
+/// first; no key is generated twice.
+#[implements("FR-006-AC-1", "FR-006-AC-7", "FR-005-AC-16")]
+fn enroll_all(session: &mut Session, tool: &OpenSsh, policy: &LocalPolicy) -> Result<Enrollment> {
+    if matches!(
+        session.stage(),
+        Stage::Enroll(
+            EnrollStage::AwaitingHuman
+                | EnrollStage::ObservedSuccess
+                | EnrollStage::ObservedFailure
+                | EnrollStage::UnknownInteraction
+        )
+    ) {
+        if let Some(refusal) = workflow::reconcile(session, tool, policy)?.refusal {
+            return Err(refusal);
+        }
+    }
+    while matches!(
+        session.stage(),
+        Stage::Enroll(EnrollStage::NotStarted | EnrollStage::PartiallyEnrolled)
+    ) {
+        let attempt = {
+            let _survive = SurviveInterrupt::hold()?;
+            workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)?
+        };
+        if let Some(refusal) = attempt.refusal {
+            return Err(refusal);
+        }
+    }
+    if session.stage() == Stage::Enroll(EnrollStage::Published) {
+        if let Some(enrollment) = session.record().enrolling()?.enrollment()? {
+            return Ok(enrollment);
+        }
+    }
+    workflow::publish_enrollment(session, tool, policy)
+}
+/// The keys of a new enrollment, companion first.
+#[implements("FR-015-AC-1", "FR-015-AC-2")]
+fn plan(
+    principal: &str,
+    mode: SignerMode,
+    class: Option<AuthenticatorClass>,
+    companion: bool,
+) -> Result<EnrollmentPlan> {
+    let mut primary = KeyRequest::primary(mode);
+    if let Some(class) = class {
+        primary.declared_class = class;
+    }
+    let companion = companion.then(|| KeyRequest {
+        role: KeyRole::Companion,
+        ..KeyRequest::primary(SignerMode::Software)
+    });
+    EnrollmentPlan::admit(principal, companion.into_iter().chain([primary]))
 }
 #[implements("FR-006-AC-1", "FR-006-AC-5")]
 fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> {
@@ -329,138 +416,56 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
     };
     match command {
         Commands::Setup => Ok((Output::Setup(workflow::setup(&tool)?), Outcome::Ok)),
-        Commands::Enroll {
-            mode,
-            principal,
-            session: enrollment_session,
-            policy: selected,
-            batch_fixture,
-            handle,
-            public_key,
-            identity,
-            fingerprint,
-        } => {
-            let policy = policy(&settings.home, selected);
-            let mut session = if let Some(id) = enrollment_session {
-                Session::open(&root, *id)?
-            } else {
-                let principal = principal.as_deref().ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::Invalid,
-                        ErrorLayer::Request,
-                        "enrollment principal missing",
-                    )
-                })?;
-                let plan = EnrollmentPlan::admit(principal, [KeyRequest::primary(*mode)])?;
-                workflow::begin_enrollment(&root, &tool, &plan)?
-            };
-            let native = match (handle, public_key, identity, fingerprint) {
-                (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
-                    Some(NativeImport {
-                        handle,
-                        public_key,
-                        identity_reference: identity,
-                        expected_fingerprint: fingerprint,
-                    })
-                }
-                (None, None, None, None) => None,
-                _ => {
-                    return Err(Error::new(
-                        ErrorCode::Invalid,
-                        ErrorLayer::Request,
-                        "native import requires all exact identity fields",
-                    ))
-                }
-            };
-            if enrollment_session.is_some() {
-                workflow::resume(&mut session, &tool, &policy)?;
-            } else {
-                workflow::run_enrollment(
-                    &mut session,
-                    &tool,
-                    prompt(cli, *batch_fixture)?,
-                    native,
-                )?;
-            }
-            let enrolled: Enrollment = workflow::publish_enrollment(&mut session, &tool, &policy)?;
-            Ok((
-                Output::Enrollment(EnrollmentResult {
-                    session_id: session.record().session_id,
-                    fingerprint: enrolled.primary().public.fingerprint.clone(),
-                    principal: enrolled.principal().to_owned(),
-                    declared_class: enrolled.primary().public.declared_class,
-                }),
-                Outcome::Ok,
-            ))
-        }
+        Commands::Enroll(arguments) => enroll(cli, settings, &tool, arguments),
         Commands::Request {
             statement: path,
             profile,
-            policy: selected,
             output,
         } => {
             let statement = Statement::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-            let session = workflow::begin_request(
-                &root,
-                &tool,
-                &policy(&settings.home, selected),
-                statement,
-                *profile,
-            )?;
-            let request = session.record().request.clone().ok_or_else(|| {
-                Error::new(
-                    ErrorCode::Invalid,
-                    ErrorLayer::Session,
-                    "request checkpoint missing",
-                )
-            })?;
-            write_output(output, &request)?;
-            Ok((
-                Output::Request(RequestResult {
-                    session_id: session.record().session_id,
-                    request,
-                }),
-                Outcome::Ok,
-            ))
+            let request = workflow::create_request(statement, *profile, output)?;
+            Ok((Output::Request(request), Outcome::Ok))
         }
         Commands::Sign {
             session: id,
             request: path,
             policy: selected,
-            batch_fixture,
             reported_action,
             output,
         } => {
-            let prompt = prompt(cli, *batch_fixture)?;
+            require_terminal(cli)?;
             let policy = policy(&settings.home, selected);
-            let mut session = if let Some(id) = id {
-                Session::open(&root, *id)?
-            } else {
-                let path = path.as_ref().ok_or_else(|| {
-                    Error::new(
+            let mut session = match (id, path) {
+                (Some(id), _) => Session::open(&root, *id)?,
+                (None, Some(path)) => {
+                    let request =
+                        Request::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
+                    workflow::import_request(&root, &tool, &policy, request)?
+                }
+                (None, None) => {
+                    return Err(Error::new(
                         ErrorCode::Invalid,
                         ErrorLayer::Request,
                         "provide session or request",
-                    )
-                })?;
-                let request = Request::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-                workflow::begin_request(
-                    &root,
-                    &tool,
-                    &policy,
-                    request.statement().clone(),
-                    request.binding().profile,
-                )?
+                    ))
+                }
             };
-            if prompt == PromptMode::LocalTerminal {
-                streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())
-                    .map_err(Error::io_at(ErrorLayer::Output))?;
-            }
-            workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
-            let response = workflow::response(&session)?;
+            let response = sign_all(&mut session, &tool, &policy, *reported_action)?;
             write_output(output, &response)?;
             Ok((Output::Response(response), Outcome::Ok))
         }
+        Commands::Retry { session: id } => {
+            let mut session = Session::open(&root, *id)?;
+            workflow::retry(&mut session)?;
+            Ok((
+                Output::Session(SessionSummary::of(session.record())),
+                Outcome::Ok,
+            ))
+        }
+        Commands::Archive { session: id } => Ok((
+            Output::Archived(workflow::archive(&root, *id)?),
+            Outcome::Ok,
+        )),
         Commands::Verify {
             response: path,
             audience,
@@ -487,50 +492,32 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             Ok((Output::Verification(Box::new(verdict)), outcome))
         }
         Commands::Status { session: id } => {
-            if let Some(id) = id {
-                let session = Session::open(&root, *id)?;
-                Ok((
-                    Output::Session(SessionSummary::from(session.record())),
-                    Outcome::Ok,
-                ))
-            } else {
-                let mut records = Vec::new();
-                if root.exists() {
-                    let storage = Error::io_at(ErrorLayer::Session);
-                    for entry in std::fs::read_dir(&root).map_err(&storage)? {
-                        let entry = entry.map_err(&storage)?;
-                        if let Some(id) = entry
-                            .file_name()
-                            .to_str()
-                            .and_then(|v| Uuid::parse_str(v).ok())
-                        {
-                            let session = Session::open(&root, id)?;
-                            records.push(SessionSummary::from(session.record()));
-                        }
-                    }
+            let output = match id {
+                Some(id) => {
+                    Output::Session(SessionSummary::of(SessionView::read(&root, *id)?.record()))
                 }
-                records.sort_by_key(|record| record.session_id);
-                Ok((Output::Sessions(records), Outcome::Ok))
-            }
+                None => Output::Sessions(workflow::list(&root)?),
+            };
+            Ok((output, Outcome::Ok))
         }
         Commands::Resume {
             session: id,
             policy: selected,
         } => {
             let mut session = Session::open(&root, *id)?;
-            workflow::resume(&mut session, &tool, &policy(&settings.home, selected))?;
-            let outcome = if matches!(
-                session.record().stage,
-                session::Stage::UnknownInteraction | session::Stage::ObservedFailure
-            ) {
+            let reconciled =
+                workflow::reconcile(&mut session, &tool, &policy(&settings.home, selected))?;
+            let unfinished = matches!(
+                session.stage(),
+                Stage::Sign(SignStage::UnknownInteraction | SignStage::ObservedFailure)
+                    | Stage::Enroll(EnrollStage::UnknownInteraction | EnrollStage::ObservedFailure)
+            );
+            let outcome = if unfinished || reconciled.refusal.is_some() {
                 Outcome::Partial
             } else {
                 Outcome::Ok
             };
-            Ok((
-                Output::Session(SessionSummary::from(session.record())),
-                outcome,
-            ))
+            Ok((Output::Reconciled(Box::new(reconciled)), outcome))
         }
         Commands::Evidence {
             command:
@@ -540,17 +527,86 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                     output,
                 },
         } => {
-            let mut session = Session::open(&root, *id)?;
+            let session = SessionView::read(&root, *id)?;
             let evidence = workflow::export(
-                &mut session,
+                &session,
                 &tool,
                 &policy(&settings.home, selected),
                 &settings.verifier.select()?,
             )?;
             write_output(output, &evidence)?;
-            Ok((Output::Evidence(evidence), Outcome::Ok))
+            Ok((Output::Evidence(Box::new(evidence)), Outcome::Ok))
         }
     }
+}
+/// Enroll a new plan, or continue a saved enrollment.
+#[implements("FR-005-AC-17", "FR-006-AC-1", "FR-005-AC-13")]
+fn enroll(
+    cli: &Cli,
+    settings: &Settings,
+    tool: &OpenSsh,
+    arguments: &EnrollArguments,
+) -> Result<(Output, Outcome)> {
+    let root = settings.home.join("sessions");
+    // JSON mode never prompts.
+    if cli.json {
+        require_terminal(cli)?;
+    }
+    let policy = policy(&settings.home, &arguments.policy);
+    let mut session = if let Some(id) = arguments.session {
+        Session::open(&root, id)?
+    } else {
+        let principal = arguments.principal.as_deref().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "enrollment principal missing",
+            )
+        })?;
+        let plan = plan(
+            principal,
+            arguments.mode,
+            arguments.class,
+            arguments.companion,
+        )?;
+        for line in plan.statement() {
+            eprintln!("{line}");
+        }
+        let native = match (
+            &arguments.handle,
+            &arguments.public_key,
+            &arguments.identity,
+            &arguments.fingerprint,
+        ) {
+            (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
+                Some(NativeImport {
+                    handle,
+                    public_key,
+                    identity_reference: identity,
+                    expected_fingerprint: fingerprint,
+                })
+            }
+            (None, None, None, None) => None,
+            _ => {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "native import requires all exact identity fields",
+                ))
+            }
+        };
+        workflow::begin_enrollment(&root, tool, &plan, &policy, native.as_ref())?
+    };
+    let enrolled = enroll_all(&mut session, tool, &policy)?;
+    Ok((
+        Output::Enrollment(EnrollmentResult {
+            session_id: session.record().session_id,
+            fingerprint: enrolled.primary().public.fingerprint.clone(),
+            principal: enrolled.principal().to_owned(),
+            declared_class: enrolled.primary().public.declared_class,
+        }),
+        Outcome::Ok,
+    ))
 }
 #[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-4")]
 fn main() -> std::process::ExitCode {

@@ -400,9 +400,10 @@ impl Session {
     pub fn report_action(&mut self, action: OperatorAction) -> Result<()> {
         self.commit(|record| record.report(action))
     }
-    /// Write this attempt's copy of the request, or require it to be exact.
+    /// Write this attempt's copy of the request, or require it to be exact. An
+    /// agent route calls it before its child reads [`Checkpoint::payload_path`].
     #[implements("FR-004-AC-8", "FR-004-AC-17")]
-    pub(crate) fn write_attempt_request(&self) -> Result<()> {
+    pub fn write_attempt_request(&self) -> Result<()> {
         let bytes = self
             .record
             .signing()?
@@ -555,7 +556,7 @@ pub(crate) fn claim_request(
 }
 
 /// Where an archived session now is.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ArchivedSession {
     /// The archived session.
     pub session_id: Uuid,

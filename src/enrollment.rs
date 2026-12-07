@@ -86,6 +86,35 @@ impl EnrollmentPlan {
     pub const fn keys(&self) -> &KeyList<KeyChoice> {
         &self.keys
     }
+    /// What an operator is told before this plan is enrolled: each key's type
+    /// and tier, and the limits of a platform P-256 primary.
+    #[implements("FR-005-AC-17")]
+    pub fn statement(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for choice in self.keys.iter() {
+            let role = match choice.role() {
+                KeyRole::Primary => "primary",
+                KeyRole::Companion => "companion",
+            };
+            let tier = choice.key_type().tier().as_str();
+            lines.push(format!(
+                "{role} key: mode {}, declared {}, key type {}, tier {tier}",
+                choice.mode().as_str(),
+                choice.declared_class().as_str(),
+                choice.key_type().keygen_name(),
+            ));
+            let platform = choice.role() == KeyRole::Primary
+                && CompanionRule::for_primary(Some(choice.mode()), choice.declared_class())
+                    == CompanionRule::Required;
+            if platform {
+                lines.push(format!(
+                    "this primary key is tier {tier}: it needs a companion key, and a verifier \
+                     policy may grade it alone as below policy"
+                ));
+            }
+        }
+        lines
+    }
 }
 
 /// The public facts of one enrolled key. Mode and class are the approver's
