@@ -43,7 +43,7 @@ Response vectors hold real OpenSSH 10.6p2 signatures over the listed Request byt
 
 rv2-003 alone is a partial dual set: graded against an enrollment of sv2-003's two keys it is `incomplete`. A Response missing an enrolled role decodes and is admitted; only an unenrolled or repeated role, or entries out of signing order, refuse at admission. A complete dual set needs an `ed25519_sk` signature, made in the container harness by the fake FIDO provider.
 
-`built_in_policy` in the vectors file holds the RFC8785 bytes of the built-in default policy and its digest, the `policy_digest` of every verdict graded with no policy selected.
+`built_in_policy` in the vectors file holds the RFC8785 bytes of the built-in default policy and its digest, the `policy_digest` of every verdict graded with no policy selected. `policy_digest_vectors` PD-01 is a policy file omitting `cut_over` and `purpose_rules`; written with `null` and `[]` it gives the same bytes and digest.
 
 ### Grading vectors
 
