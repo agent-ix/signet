@@ -14,11 +14,12 @@ use ix_cli_kit::{
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
 use ix_signet::{
-    identity::{Enrollment, LocalPolicy},
+    enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
+    identity::{LocalPolicy, NativeImport},
     keys::SignerMode,
     openssh::{OpenSsh, PromptMode},
     session::{self, OperatorAction, ReplayStore, Session, SessionRecord},
-    statement::{self, Profile, Request, Response},
+    statement::{self, Profile, Request, Response, Statement},
     workflow::{self, EvidenceExport, PublicVerification, SetupReport},
     Error, ErrorCode, ErrorLayer, Result,
 };
@@ -86,7 +87,7 @@ enum Commands {
     Request {
         #[arg(long)]
         statement: PathBuf,
-        #[arg(long, value_enum, default_value = "full-v1")]
+        #[arg(long, value_enum, default_value = "full-v2")]
         profile: Profile,
         #[arg(long)]
         policy: Option<PathBuf>,
@@ -177,7 +178,10 @@ impl From<&SessionRecord> for SessionSummary {
             operation_id: record.operation_id,
             kind: record.kind,
             stage: record.stage,
-            fingerprint: record.enrollment.as_ref().map(|e| e.fingerprint.clone()),
+            fingerprint: record
+                .enrollment
+                .as_ref()
+                .map(|e| e.primary().public.fingerprint.clone()),
             operator_action: record.operator_action,
             next_action: record.pending_action.clone(),
         }
@@ -332,11 +336,12 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                         "enrollment principal missing",
                     )
                 })?;
-                workflow::begin_enrollment(&root, &tool, *mode, principal)?
+                let plan = EnrollmentPlan::admit(principal, [KeyRequest::primary(*mode)])?;
+                workflow::begin_enrollment(&root, &tool, &plan)?
             };
             let native = match (handle, public_key, identity, fingerprint) {
                 (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
-                    Some(workflow::NativeImport {
+                    Some(NativeImport {
                         handle,
                         public_key,
                         identity_reference: identity,
@@ -366,9 +371,9 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             Ok((
                 Output::Enrollment(EnrollmentResult {
                     session_id: session.record().session_id,
-                    fingerprint: enrolled.fingerprint,
-                    principal: enrolled.principal,
-                    declared_class: enrolled.declared_class,
+                    fingerprint: enrolled.primary().public.fingerprint.clone(),
+                    principal: enrolled.principal().to_owned(),
+                    declared_class: enrolled.primary().public.declared_class,
                 }),
                 Outcome::Ok,
             ))
@@ -379,10 +384,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             policy: selected,
             output,
         } => {
-            let statement = statement::decode(
-                &session::read_bounded(path, ErrorLayer::Request)?,
-                ErrorLayer::Request,
-            )?;
+            let statement = Statement::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
             let session = workflow::begin_request(
                 &root,
                 &tool,
@@ -426,17 +428,13 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                         "provide session or request",
                     )
                 })?;
-                let request: Request = statement::decode(
-                    &session::read_bounded(path, ErrorLayer::Request)?,
-                    ErrorLayer::Request,
-                )?;
-                request.validate()?;
+                let request = Request::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
                 workflow::begin_request(
                     &root,
                     &tool,
                     &policy,
-                    request.statement,
-                    request.binding.profile,
+                    request.statement().clone(),
+                    request.binding().profile,
                 )?
             };
             if prompt == PromptMode::LocalTerminal {
@@ -458,10 +456,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             audience,
             policy: selected,
         } => {
-            let response: Response = statement::decode(
-                &session::read_bounded(path, ErrorLayer::Request)?,
-                ErrorLayer::Request,
-            )?;
+            let response = Response::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| {

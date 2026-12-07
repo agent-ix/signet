@@ -9,14 +9,20 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capability::TypeRecognition;
-use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::keys::{KeyType, SignerMode};
+use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, PublicKey};
+use crate::identity::{
+    check_identity, signer_line, IdentityPolicy, ImportedIdentity, KeyReferences, LocalPolicy,
+    NativeImport,
+};
+use crate::keys::{KeyChoice, KeyRole, KeyType, SignerMode};
 use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, Verification};
 use crate::session::{
     self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
-    Session, SessionRecord, Stage, Transition,
+    Session, SessionRecord, Stage, Transition, SESSION_VERSION,
 };
-use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
+use crate::statement::{
+    digest, render, Profile, Request, Response, SignatureEntry, Statement, MAX_SIGNATURE,
+};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod sign_work;
@@ -94,19 +100,27 @@ fn provenance(tool: &OpenSsh, mode: SignerMode) -> Provenance {
         signet_revision: signet_revision.to_owned(),
     }
 }
+/// The facts of a session's one key, fixed at creation.
+struct SessionKey {
+    mode: SignerMode,
+    key_type: KeyType,
+    declared_class: AuthenticatorClass,
+}
 fn new_record(
     tool: &OpenSsh,
     kind: OperationKind,
-    mode: SignerMode,
+    key: SessionKey,
     principal: &str,
 ) -> SessionRecord {
     SessionRecord {
-        version: 1,
+        version: SESSION_VERSION,
         session_id: Uuid::nil(),
         operation_id: Uuid::new_v4(),
         kind,
         stage: Stage::NotStarted,
-        mode,
+        mode: key.mode,
+        key_type: key.key_type,
+        declared_class: key.declared_class,
         principal: principal.to_owned(),
         enrollment: None,
         request: None,
@@ -119,43 +133,38 @@ fn new_record(
         verification: None,
         operator_action: OperatorAction::Unknown,
         pending_action: "Ready for an explicit operation; resume never retries it".into(),
-        provenance: provenance(tool, mode),
+        provenance: provenance(tool, key.mode),
     }
 }
-/// Create an enrollment checkpoint before any key generation.
-#[implements("FR-004-AC-1", "FR-005-AC-2", "FR-005-AC-7")]
-pub fn begin_enrollment(
-    root: &Path,
-    tool: &OpenSsh,
-    mode: SignerMode,
-    principal: &str,
-) -> Result<Session> {
-    validate_atom(principal)?;
-    if mode == SignerMode::MacosNative && !cfg!(target_os = "macos") {
+/// One-step sessions hold one key. A companion needs its own signing step.
+#[implements("FR-005-AC-12")]
+fn single_key<T>(companion: Option<&T>) -> Result<()> {
+    if companion.is_some() {
         return Err(Error::new(
-            ErrorCode::Unqualified,
-            ErrorLayer::Provider,
-            "native provider requires the measured macOS route",
+            ErrorCode::Unavailable,
+            ErrorLayer::Session,
+            "dual enrollment and signing are not available in this build",
         ));
     }
-    if let Some(key_type) = mode.key_type() {
-        tool.require_key_type(key_type)?;
+    Ok(())
+}
+/// Create an enrollment checkpoint before any key generation.
+#[implements("FR-004-AC-1", "FR-005-AC-2", "FR-005-AC-7", "FR-015-AC-1")]
+pub fn begin_enrollment(root: &Path, tool: &OpenSsh, plan: &EnrollmentPlan) -> Result<Session> {
+    single_key(plan.keys().companion())?;
+    let choice: &KeyChoice = plan.keys().primary();
+    if choice.mode() != SignerMode::MacosNative {
+        tool.require_key_type(choice.key_type())?;
     }
+    let key = SessionKey {
+        mode: choice.mode(),
+        key_type: choice.key_type(),
+        declared_class: choice.declared_class(),
+    };
     Session::create(
         root,
-        new_record(tool, OperationKind::Enroll, mode, principal),
+        new_record(tool, OperationKind::Enroll, key, plan.principal()),
     )
-}
-/// Exact existing native identity selected by the operator, never an inventory label.
-pub struct NativeImport<'a> {
-    /// Existing local handle path; contents are never read.
-    pub handle: &'a Path,
-    /// Matching explicitly selected public file.
-    pub public_key: &'a Path,
-    /// Exact CTK identity hash/reference established outside Signet.
-    pub identity_reference: &'a str,
-    /// Independently selected fingerprint expected from the public file.
-    pub expected_fingerprint: &'a str,
 }
 /// Run exactly one explicit enrollment, then verify the resulting public identity.
 #[implements(
@@ -182,41 +191,8 @@ pub fn run_enrollment(
     ensure_tool(session, tool)?;
     if session.record().mode == SignerMode::MacosNative {
         let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, ErrorLayer::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
-        validate_atom(native.identity_reference).map_err(|error| error.at(ErrorLayer::Identity))?;
-        for path in [native.handle, native.public_key] {
-            let metadata =
-                std::fs::symlink_metadata(path).map_err(Error::io_at(ErrorLayer::Identity))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(Error::new(
-                    ErrorCode::Artifact,
-                    ErrorLayer::Identity,
-                    "native identity reference must be a regular nonsymlink file",
-                ));
-            }
-        }
-        let handle =
-            std::fs::canonicalize(native.handle).map_err(Error::io_at(ErrorLayer::Identity))?;
-        let public_key =
-            std::fs::canonicalize(native.public_key).map_err(Error::io_at(ErrorLayer::Identity))?;
-        if tool.fingerprint(&public_key)? != native.expected_fingerprint {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                ErrorLayer::Identity,
-                "native public identity does not match the selected fingerprint",
-            ));
-        }
-        let enrollment = Enrollment {
-            version: 1,
-            fingerprint: native.expected_fingerprint.to_owned(),
-            principal: session.record().principal.clone(),
-            handle,
-            public_key,
-            native_identity: Some(native.identity_reference.to_owned()),
-            mode: session.record().mode,
-            declared_class: session.record().mode.declared_class(),
-            allowed_signers_digest: String::new(),
-        };
-        enrollment.validate(tool)?;
+        let imported = ImportedIdentity::observe(tool, &native)?;
+        let enrollment = one_key_enrollment(session, tool, imported.into_parts())?;
         session.record_mut().enrollment = Some(enrollment);
         session.save()?;
     }
@@ -227,7 +203,12 @@ pub fn run_enrollment(
     if session.record().mode == SignerMode::MacosNative {
         session.record_mut().command_exit = Some(0);
     } else {
-        let result = tool.generate(session.record().mode, &session.key_path(), prompt);
+        let result = tool.generate(
+            session.record().mode,
+            session.record().key_type,
+            &session.key_path(),
+            prompt,
+        );
         seal_owned(session)?;
         match result {
             Ok(exit) => {
@@ -247,6 +228,48 @@ pub fn run_enrollment(
     session.save()?;
     reconcile_enrollment(session, tool)
 }
+/// Record the identity of a session's one key, only when the tool reads the
+/// planned key type from its public key.
+#[implements("FR-015-AC-4", "FR-005-AC-3", "FR-013-AC-1")]
+fn one_key_enrollment(
+    session: &Session,
+    tool: &OpenSsh,
+    references: KeyReferences,
+) -> Result<Enrollment> {
+    let record = session.record();
+    let (key_type, fingerprint) = tool.observe_public_key(&references.public_key)?;
+    if *key_type.get() != record.key_type {
+        return Err(Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Identity,
+            "public key type differs from the planned key type",
+        ));
+    }
+    let passphrase_protected = match references.native_identity {
+        // A native handle is never opened.
+        Some(_) => false,
+        None => tool.passphrase_protected(&references.handle)?,
+    };
+    let public = PublicKey {
+        role: KeyRole::Primary,
+        mode: record.mode,
+        key_type: record.key_type,
+        declared_class: record.declared_class,
+        fingerprint: fingerprint.get().clone(),
+        allowed_signers_line: signer_line(&record.principal, &references.public_key)?,
+    };
+    Enrollment::new(
+        &record.principal,
+        vec![EnrolledKey {
+            public,
+            handle: references.handle,
+            public_key: references.public_key,
+            native_identity: references.native_identity,
+            passphrase_protected,
+        }],
+    )
+    .map_err(|error| error.at(ErrorLayer::Identity))
+}
 #[implements("FR-004-AC-2", "FR-004-AC-5", "FR-004-AC-8", "FR-004-AC-9")]
 fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     seal_owned(session)?;
@@ -258,26 +281,20 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
         && session.key_path().is_file()
         && session.public_path().is_file()
     {
-        let fingerprint = tool.fingerprint(&session.public_path())?;
-        let enrollment = Enrollment {
-            version: 1,
-            fingerprint,
-            principal: session.record().principal.clone(),
+        let parts = KeyReferences {
             handle: std::fs::canonicalize(session.key_path())
                 .map_err(Error::io_at(ErrorLayer::Session))?,
             public_key: std::fs::canonicalize(session.public_path())
                 .map_err(Error::io_at(ErrorLayer::Session))?,
             native_identity: None,
-            mode: session.record().mode,
-            declared_class: session.record().mode.declared_class(),
-            allowed_signers_digest: String::new(),
         };
+        let enrollment = one_key_enrollment(session, tool, parts)?;
         session.record_mut().enrollment = Some(enrollment);
     }
     if let Some(enrollment) = &session.record().enrollment {
-        enrollment.validate(tool)?;
+        check_identity(enrollment, tool)?;
         let public_digest = digest(&session::read_bounded(
-            &enrollment.public_key,
+            &enrollment.primary().public_key,
             ErrorLayer::Identity,
         )?);
         session.record_mut().public_key_digest = Some(public_digest);
@@ -364,8 +381,7 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
     })?;
     let result =
         LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
-    if let Some(enrollment) = result {
-        session.record_mut().enrollment = Some(enrollment);
+    if result {
         let event = if session.record().stage == Stage::Published {
             Transition::RevalidatePublished
         } else {
@@ -396,23 +412,26 @@ pub fn begin_request(
     profile: Profile,
 ) -> Result<Session> {
     let snapshot = policy.snapshot()?;
-    snapshot.enrollment.validate(tool)?;
-    if statement.signer_fingerprint != snapshot.enrollment.fingerprint
-        || statement.principal != snapshot.enrollment.principal
+    let enrollment = &snapshot.enrollment;
+    if statement.fields().signers != enrollment.signers()
+        || statement.fields().principal != enrollment.principal()
     {
         return Err(Error::new(
             ErrorCode::Identity,
             ErrorLayer::Identity,
-            "request does not select the enrolled principal and fingerprint",
+            "request does not select the enrolled principal and signers",
         ));
     }
+    single_key(enrollment.keys().companion())?;
+    check_identity(enrollment, tool)?;
     let request = Request::new(statement, profile)?;
-    let mut record = new_record(
-        tool,
-        OperationKind::Sign,
-        snapshot.enrollment.mode,
-        &snapshot.enrollment.principal,
-    );
+    let primary = &enrollment.primary().public;
+    let key = SessionKey {
+        mode: primary.mode,
+        key_type: primary.key_type,
+        declared_class: primary.declared_class,
+    };
+    let mut record = new_record(tool, OperationKind::Sign, key, enrollment.principal());
     let bytes = request.signing_bytes()?;
     session::private_dir(root, ErrorLayer::Session)?;
     let _request_lock = session::lock_file(&root.join("requests.lock"), ErrorLayer::Session)?;
@@ -431,6 +450,7 @@ pub fn begin_request(
             .ok_or_else(|| {
                 Error::new(ErrorCode::Identity, ErrorLayer::Session, "identity missing")
             })?
+            .primary()
             .public_key,
         ErrorLayer::Identity,
     )?));
@@ -492,8 +512,8 @@ pub fn sign(
     let payload = session.payload_path();
     let ticket = begin_sign_work(session, tool, policy, &selection, action)?;
     let result = tool.sign(
-        selection.enrollment.mode,
-        &selection.enrollment.handle,
+        selection.mode(),
+        &selection.enrollment.primary().handle,
         &payload,
         selection.namespace(),
         prompt,
@@ -531,52 +551,35 @@ pub struct PublicVerification {
     /// Policy and replay consumption actually accepted this request.
     pub accepted: bool,
 }
-/// The key type verification must be able to handle, from local policy only.
-/// An imported identity declares no type, so the tool must instead read its
-/// enrolled public key where that file is present.
-#[implements("FR-003-AC-12")]
-fn expected_key_type(tool: &OpenSsh, enrollment: &Enrollment) -> Result<Option<KeyType>> {
-    if let Some(key_type) = enrollment.mode.key_type() {
-        return Ok(Some(key_type));
-    }
-    if !enrollment.public_key.is_file() {
-        return Ok(None);
-    }
-    if tool.try_fingerprint(&enrollment.public_key)?.is_some() {
-        return Ok(None);
-    }
-    Err(Error::new(
-        ErrorCode::Unavailable,
-        ErrorLayer::Tool,
-        format!(
-            "selected ssh-keygen {} cannot read the enrolled public key {}: \
-             it does not support the key type or the file is damaged",
-            tool.path().display(),
-            enrollment.public_key.display()
-        ),
-    ))
-}
 #[implements("FR-003-AC-4", "FR-001-AC-5", "FR-003-AC-12")]
 fn inspect(
     response: &Response,
     tool: &OpenSsh,
     policy: &dyn IdentityPolicy,
 ) -> Result<(PublicVerification, Verification)> {
-    response.validate()?;
     let snapshot = policy.snapshot()?;
-    let s = &response.request.statement;
+    let statement = response.request().statement();
+    let fields = statement.fields();
+    let key = &snapshot.enrollment.primary().public;
+    let [entry] = response.signatures() else {
+        return Err(Error::new(
+            ErrorCode::Unavailable,
+            ErrorLayer::Session,
+            "dual enrollment and signing are not available in this build",
+        ));
+    };
     let observation = tool.verify_raw(
-        &response.request.signing_bytes()?,
-        response.signature.as_bytes(),
-        s.purpose.namespace(),
-        &s.principal,
-        &s.signer_fingerprint,
-        expected_key_type(tool, &snapshot.enrollment)?,
+        &response.request().signing_bytes()?,
+        entry.signature.as_bytes(),
+        fields.purpose.namespace(),
+        &fields.principal,
+        &key.fingerprint,
+        Some(key.key_type),
         &snapshot.allowed_signers,
     )?;
     let trusted = observation.principal_trusted
-        && snapshot.enrollment.fingerprint == s.signer_fingerprint
-        && snapshot.enrollment.principal == s.principal;
+        && snapshot.enrollment.signers() == fields.signers
+        && snapshot.enrollment.principal() == fields.principal;
     let report = PublicVerification {
         signature_valid: observation.signature_valid,
         principal_trusted: trusted,
@@ -584,7 +587,7 @@ fn inspect(
         flags: observation.flags,
         user_present: observation.flags.user_present(),
         user_verified: observation.flags.user_verified(),
-        declared_class: trusted.then_some(snapshot.enrollment.declared_class),
+        declared_class: trusted.then_some(key.declared_class),
         display_digest_bound: true,
         helper_enrollment_trusted: false,
         trusted_display: false,
@@ -602,10 +605,10 @@ pub fn verify(
     now: u64,
     replay: &ReplayStore,
 ) -> Result<PublicVerification> {
-    response.request.statement.check_policy(audience, now)?;
+    response.request().statement().check_policy(audience, now)?;
     let (mut report, _) = inspect(response, tool, policy)?;
     if report.signature_valid && report.principal_trusted {
-        replay.consume(&response.request, audience, now)?;
+        replay.consume(response.request(), audience, now)?;
         report.accepted = true;
     }
     Ok(report)
@@ -663,7 +666,10 @@ fn inspect_sign_session(
     let response = response(session)?;
     let (report, verification) = inspect(&response, tool, policy)?;
     Ok(Some(SignObservation {
-        signature_digest: digest(response.signature.as_bytes()),
+        signature_digest: digest(&session::read_private(
+            &session.signature_path(),
+            ErrorLayer::Session,
+        )?),
         report,
         verification,
     }))
@@ -722,13 +728,21 @@ pub fn response(session: &Session) -> Result<Response> {
             "signature must be ASCII OpenSSH text",
         )
     })?;
-    let response = Response {
-        version: 1,
+    if signature.len() > MAX_SIGNATURE {
+        return Err(Error::new(
+            ErrorCode::Oversized,
+            ErrorLayer::Session,
+            "signature exceeds its bound",
+        ));
+    }
+    Response::new(
         request,
-        signature,
-    };
-    response.validate()?;
-    Ok(response)
+        vec![SignatureEntry {
+            role: KeyRole::Primary,
+            signature,
+        }],
+    )
+    .map_err(|error| error.at(ErrorLayer::Session))
 }
 fn seal_owned(session: &Session) -> Result<()> {
     for path in [
@@ -796,8 +810,11 @@ pub fn export(
         version: 1,
         session_id: session.record().session_id,
         operation_id: session.record().operation_id,
-        request_digest: digest(&response.request.signing_bytes()?),
-        signature_digest: digest(response.signature.as_bytes()),
+        request_digest: digest(&response.request().signing_bytes()?),
+        signature_digest: digest(&session::read_private(
+            &session.signature_path(),
+            ErrorLayer::Session,
+        )?),
         response,
         verification,
         operator_action: session.record().operator_action,
@@ -812,55 +829,5 @@ pub fn signing_text(session: &Session) -> Result<String> {
             "no request to display",
         )
     })?;
-    render(&request.statement, Profile::FullV1)
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::path::Path;
-
-    use ix_trace_rs::trace;
-
-    use super::{expected_key_type, Enrollment, KeyType, OpenSsh, SignerMode};
-    use crate::ErrorCode;
-
-    #[test]
-    #[trace("FR-003-AC-12")]
-    fn expected_type_separates_an_unreadable_public_key_from_an_ambiguous_one() {
-        let Ok(tool) = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")) else {
-            eprintln!("unavailable: no /usr/bin/ssh-keygen");
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let public_key = directory.path().join("identity.pub");
-        let mut enrollment = Enrollment {
-            version: 1,
-            fingerprint: String::new(),
-            principal: "operator".into(),
-            handle: directory.path().join("identity"),
-            public_key: public_key.clone(),
-            native_identity: Some("synthetic-reference".into()),
-            mode: SignerMode::MacosNative,
-            declared_class: SignerMode::MacosNative.declared_class(),
-            allowed_signers_digest: String::new(),
-        };
-        let expected = |enrollment: &Enrollment| expected_key_type(&tool, enrollment);
-        let record = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM+IXtdoS6DfXx/xSMf8SfOaXiTpil9jisuE9K5BGmIH test\n";
-
-        // An absent file makes no availability claim.
-        assert_eq!(expected(&enrollment).unwrap(), None);
-        std::fs::write(&public_key, record).unwrap();
-        assert_eq!(expected(&enrollment).unwrap(), None);
-
-        std::fs::write(&public_key, format!("{record}{record}")).unwrap();
-        assert_eq!(expected(&enrollment).unwrap_err().code, ErrorCode::Identity);
-
-        std::fs::write(&public_key, "not a public key\n").unwrap();
-        let unreadable = expected(&enrollment).unwrap_err();
-        assert_eq!(unreadable.code, ErrorCode::Unavailable);
-        assert!(unreadable.message.contains("or the file is damaged"));
-
-        enrollment.mode = SignerMode::Software;
-        assert_eq!(expected(&enrollment).unwrap(), Some(KeyType::Ed25519));
-    }
+    render(request.statement(), Profile::FullV2)
 }

@@ -40,8 +40,8 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
         fixture
             .tool
             .sign(
-                fixture.enrollment.mode,
-                &fixture.enrollment.handle,
+                fixture.enrollment.primary().public.mode,
+                &fixture.enrollment.primary().handle,
                 &payload,
                 selection.namespace(),
                 PromptMode::BatchFixture

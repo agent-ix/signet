@@ -197,6 +197,18 @@ const MODE_ROWS: &[ModeRow] = &[
     },
 ];
 
+/// The class an operator who names none declares for a mode.
+#[implements("FR-015-AC-2")]
+pub const fn default_class(mode: SignerMode) -> AuthenticatorClass {
+    match mode {
+        SignerMode::Software => AuthenticatorClass::Software,
+        SignerMode::YubikeyTouch | SignerMode::YubikeyUv | SignerMode::YubikeyNoTouch => {
+            AuthenticatorClass::YubikeyFido2
+        }
+        SignerMode::MacosNative => AuthenticatorClass::MacosSeBiometric,
+    }
+}
+
 /// One admitted combination of mode, declared class, role and key type, built
 /// only by [`admit`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -403,6 +415,13 @@ impl<T: Keyed> KeyList<T> {
     /// Keys in signing order, the primary last.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.companion.iter().chain(std::iter::once(&self.primary))
+    }
+}
+
+/// A key list serializes as the sequence of its keys in signing order.
+impl<T: Keyed + Serialize> Serialize for KeyList<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
     }
 }
 

@@ -30,7 +30,7 @@ impl SignSelection {
     /// Exact independently enrolled fingerprint.
     #[implements("FR-011-AC-3")]
     pub fn fingerprint(&self) -> &str {
-        &self.enrollment.fingerprint
+        &self.enrollment.primary().public.fingerprint
     }
     /// Common namespace selected by the request purpose.
     #[implements("FR-011-AC-3")]
@@ -40,7 +40,7 @@ impl SignSelection {
     /// Declared route, independent of native trust or key possession.
     #[implements("FR-011-AC-6")]
     pub fn mode(&self) -> SignerMode {
-        self.enrollment.mode
+        self.enrollment.primary().public.mode
     }
 }
 
@@ -86,7 +86,7 @@ pub fn prepare_sign(
             "signing enrollment missing",
         )
     })?;
-    enrollment.validate(tool)?;
+    check_identity(enrollment, tool)?;
     if policy.snapshot()?.enrollment != *enrollment {
         return Err(Error::new(
             ErrorCode::Identity,
@@ -104,8 +104,8 @@ pub fn prepare_sign(
         operation_id: record.operation_id,
         request_digest: digest(&bytes),
         bytes,
-        public_key: session::read_bounded(&enrollment.public_key, ErrorLayer::Identity)?,
-        namespace: request.statement.purpose.namespace().to_owned(),
+        public_key: session::read_bounded(&enrollment.primary().public_key, ErrorLayer::Identity)?,
+        namespace: request.statement().fields().purpose.namespace().to_owned(),
         enrollment: enrollment.clone(),
         provenance: record.provenance.clone(),
     })

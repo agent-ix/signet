@@ -58,23 +58,28 @@ impl Registry {
                 "invalid expected fingerprint",
             ));
         }
-        let request: Request = statement::decode(input, ErrorLayer::Request)?;
-        request.validate()?;
-        if request.statement.signer_fingerprint != expected {
+        let request = Request::decode(input)?;
+        let fields = request.statement().fields();
+        // The helper signs the primary step only, and the primary is listed last.
+        if fields
+            .signers
+            .last()
+            .is_none_or(|primary| primary.fingerprint != expected)
+        {
             return Err(Error::new(
                 ErrorCode::Identity,
                 ErrorLayer::Identity,
                 "request signer differs from expected identity",
             ));
         }
-        let rendered = statement::render(&request.statement, request.binding.profile)?;
+        let rendered = statement::render(request.statement(), request.binding().profile)?;
         let canonical_request = request.signing_bytes()?;
         let views = [
             rendered.into_bytes(),
             canonical_request,
-            statement::canonical(&request.statement)?,
-            request.binding.text_digest.as_bytes().to_vec(),
-            request.statement.purpose.namespace().as_bytes().to_vec(),
+            statement::canonical(request.statement())?,
+            request.binding().text_digest.as_bytes().to_vec(),
+            fields.purpose.namespace().as_bytes().to_vec(),
         ];
         if views.iter().any(|bytes| bytes.len() > MAX_INPUT) {
             return Err(Error::new(
@@ -197,11 +202,17 @@ mod tests {
     use ix_trace_rs::trace;
 
     fn request() -> Request {
-        let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/vectors/statements.json"))
-                .unwrap();
-        let statement: Statement = serde_json::from_value(vectors[0]["statement"].clone()).unwrap();
-        Request::new(statement, Profile::FullV1).unwrap()
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../spec/assurance/golden-vectors-v2.json"
+        ))
+        .unwrap();
+        let statement: Statement =
+            serde_json::from_value(vectors["statements"][0]["statement"].clone()).unwrap();
+        Request::new(statement, Profile::FullV2).unwrap()
+    }
+    fn primary(request: &Request) -> &[u8] {
+        let signers = &request.statement().fields().signers;
+        signers.last().unwrap().fingerprint.as_bytes()
     }
 
     #[test]
@@ -210,7 +221,7 @@ mod tests {
         let mut registry = Registry::new();
         let request = request();
         let bytes = request.signing_bytes().unwrap();
-        let expected = request.statement.signer_fingerprint.as_bytes();
+        let expected = primary(&request);
         let first = registry.prepare(&bytes, expected).unwrap();
         assert_eq!(
             registry.prepare(&bytes, expected).unwrap_err().code,
@@ -252,10 +263,7 @@ mod tests {
         let request = request();
         assert_eq!(
             registry
-                .prepare(
-                    &request.signing_bytes().unwrap(),
-                    request.statement.signer_fingerprint.as_bytes()
-                )
+                .prepare(&request.signing_bytes().unwrap(), primary(&request))
                 .unwrap_err()
                 .code,
             ErrorCode::Unavailable

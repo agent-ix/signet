@@ -2,14 +2,19 @@
 // Copyright (C) 2026 Agent-IX
 #![allow(dead_code)]
 use ix_signet::{
-    identity::{Enrollment, LocalPolicy},
+    enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
+    identity::LocalPolicy,
     keys::SignerMode,
     openssh::{OpenSsh, PromptMode},
     session::{OperatorAction, Session},
-    statement::{digest, Profile, Purpose, Statement},
+    statement::{digest, Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
     workflow,
 };
 use std::path::{Path, PathBuf};
+
+pub fn software_plan() -> EnrollmentPlan {
+    EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::Software)]).unwrap()
+}
 
 pub struct Fixture {
     pub directory: tempfile::TempDir,
@@ -24,8 +29,7 @@ impl Fixture {
         let root = directory.path().join("sessions");
         let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
         let policy = LocalPolicy::new(&directory.path().join("policy"));
-        let mut session =
-            workflow::begin_enrollment(&root, &tool, SignerMode::Software, "operator").unwrap();
+        let mut session = workflow::begin_enrollment(&root, &tool, &software_plan()).unwrap();
         workflow::run_enrollment(&mut session, &tool, PromptMode::BatchFixture, None).unwrap();
         let enrollment = workflow::publish_enrollment(&mut session, &tool, &policy).unwrap();
         Self {
@@ -36,9 +40,15 @@ impl Fixture {
             root,
         }
     }
+    pub fn fingerprint(&self) -> &str {
+        &self.enrollment.primary().public.fingerprint
+    }
     pub fn statement(&self) -> Statement {
-        Statement {
-            version: 1,
+        Statement::try_from(self.fields()).unwrap()
+    }
+    pub fn fields(&self) -> StatementFields {
+        StatementFields {
+            version: PROTOCOL_VERSION,
             purpose: Purpose::CliApproval {
                 command: "cargo check".into(),
                 working_directory: "/src".into(),
@@ -46,7 +56,7 @@ impl Fixture {
             audience: "local".into(),
             subject_digest: digest(b"subject"),
             principal: "operator".into(),
-            signer_fingerprint: self.enrollment.fingerprint.clone(),
+            signers: self.enrollment.signers(),
             request_id: uuid::Uuid::new_v4().to_string(),
             nonce: Some(uuid::Uuid::new_v4().to_string()),
             issued_at: 100,
@@ -59,7 +69,7 @@ impl Fixture {
             &self.tool,
             &self.policy,
             self.statement(),
-            Profile::FullV1,
+            Profile::FullV2,
         )
         .unwrap()
     }

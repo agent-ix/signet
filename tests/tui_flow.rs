@@ -324,7 +324,12 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
                     PromptMode::LocalTerminal,
                 )
             } else {
-                tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
+                tool.generate(
+                    SignerMode::Software,
+                    ix_signet::keys::KeyType::Ed25519,
+                    &key,
+                    PromptMode::LocalTerminal,
+                )
             }
         });
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());

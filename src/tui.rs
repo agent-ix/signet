@@ -18,11 +18,12 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
 use crate::capability::TypeRecognition;
-use crate::identity::{IdentityPolicy, LocalPolicy};
+use crate::enrollment::{EnrollmentPlan, KeyRequest};
+use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
 use crate::keys::SignerMode;
 use crate::openssh::{OpenSsh, PromptMode};
 use crate::session::{self, OperatorAction, ReplayStore, Session};
-use crate::statement::{Profile, Purpose, Statement};
+use crate::statement::{Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION};
 use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
 
 mod signet_art;
@@ -329,7 +330,7 @@ fn overview(home: &Path) -> (Screen, usize) {
                 ScreenKind::Overview,
                 "",
                 vec![
-                    field("Configured as", snapshot.enrollment.principal),
+                    field("Configured as", snapshot.enrollment.principal().to_owned()),
                     Section::Text("Create a request for this configured signer.".into()),
                 ],
             ),
@@ -619,7 +620,8 @@ fn action_flow(
                 SignerMode::MacosNative,
             ][selected];
             let principal = owner.ask(app, "Principal to authorize", "operator")?;
-            let mut session = workflow::begin_enrollment(&root, tool, mode, &principal)?;
+            let plan = EnrollmentPlan::admit(&principal, [KeyRequest::primary(mode)])?;
+            let mut session = workflow::begin_enrollment(&root, tool, &plan)?;
             if mode == SignerMode::MacosNative {
                 let handle = owner.ask(app, "Exact existing local native handle path", "")?;
                 let public = owner.ask(app, "Exact matching public file path", "")?;
@@ -630,7 +632,7 @@ fn action_flow(
                     &mut session,
                     tool,
                     PromptMode::LocalTerminal,
-                    Some(workflow::NativeImport {
+                    Some(NativeImport {
                         handle: Path::new(&handle),
                         public_key: Path::new(&public),
                         identity_reference: &reference,
@@ -655,8 +657,8 @@ fn action_flow(
                 ScreenKind::Result,
                 "Signer enrolled",
                 vec![
-                    field("Principal", enrolled.principal),
-                    field("Fingerprint", enrolled.fingerprint),
+                    field("Principal", enrolled.principal().to_owned()),
+                    field("Fingerprint", enrolled.primary().public.fingerprint.clone()),
                     Section::Heading("NEXT ACTION".into()),
                     Section::Text("Create a request.".into()),
                     Section::Note("Declared class is separate from signature evidence.".into()),
@@ -717,21 +719,21 @@ fn action_flow(
                     )
                 })?
                 .as_secs();
-            let statement = Statement {
-                version: 1,
+            let statement = Statement::try_from(StatementFields {
+                version: PROTOCOL_VERSION,
                 purpose,
                 audience,
                 subject_digest,
-                principal: enrollment.principal,
-                signer_fingerprint: enrollment.fingerprint,
+                principal: enrollment.principal().to_owned(),
+                signers: enrollment.signers(),
                 request_id: Uuid::new_v4().to_string(),
                 nonce: Some(Uuid::new_v4().to_string()),
                 issued_at: now,
                 expires_at: now.checked_add(300),
-            };
+            })?;
             let session =
                 owner.progress(app, "Creating an immutable signing request…", || {
-                    workflow::begin_request(&root, tool, &policy, statement, Profile::FullV1)
+                    workflow::begin_request(&root, tool, &policy, statement, Profile::FullV2)
                 })?;
             Ok(Screen::new(
                 ScreenKind::Result,
@@ -786,11 +788,10 @@ fn action_flow(
                         || workflow::resume(&mut session, tool, &policy),
                     )?;
                     if session.record().kind == session::OperationKind::Enroll
-                        && session
-                            .record()
-                            .enrollment
-                            .as_ref()
-                            .is_some_and(|e| e.allowed_signers_digest.is_empty())
+                        && matches!(
+                            session.record().stage,
+                            session::Stage::ReadyToPublish | session::Stage::Publishing
+                        )
                     {
                         let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Publish recovered identity", vec![Section::Text("An exact public identity was recovered. Publishing it updates the selected local trust policy; key creation is never repeated.".into())], &["Publish this exact identity", "Leave it for later"]))?;
                         if selected == 0 {
@@ -823,10 +824,10 @@ fn action_flow(
         4 => {
             let path = owner.ask(app, "Public response JSON file path", "")?;
             let audience = owner.ask(app, "Independently expected audience", "local")?;
-            let response = crate::statement::decode(
-                &session::read_bounded(Path::new(&path), ErrorLayer::Request)?,
+            let response = crate::statement::Response::decode(&session::read_bounded(
+                Path::new(&path),
                 ErrorLayer::Request,
-            )?;
+            )?)?;
             let replay = ReplayStore::new(&home.join("replay"))?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -857,25 +858,34 @@ fn action_flow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::KeyType;
+    use crate::enrollment::{EnrolledKey, Enrollment, PublicKey};
+    use crate::keys::{KeyRole, KeyType};
     use crate::openssh::Flags;
     use ix_trace_rs::trace;
 
     fn configured(home: &Path) -> LocalPolicy {
         let directory = home.join("policy");
         session::private_dir(&directory, ErrorLayer::Policy).unwrap();
-        let allowed = b"public-policy-fixture";
-        let enrollment = crate::identity::Enrollment {
-            version: 1,
-            principal: "preview-operator".into(),
-            fingerprint: format!("SHA256:{}", "A".repeat(43)),
-            handle: home.join("never-read-private-handle"),
-            public_key: home.join("never-probed-public-key"),
-            native_identity: None,
-            mode: SignerMode::Software,
-            declared_class: crate::openssh::AuthenticatorClass::Software,
-            allowed_signers_digest: crate::statement::digest(allowed),
-        };
+        let fingerprint = format!("SHA256:{}", "A".repeat(43));
+        let enrollment = Enrollment::new(
+            "preview-operator",
+            vec![EnrolledKey {
+                public: PublicKey {
+                    role: KeyRole::Primary,
+                    mode: SignerMode::Software,
+                    key_type: KeyType::Ed25519,
+                    declared_class: crate::openssh::AuthenticatorClass::Software,
+                    fingerprint,
+                    allowed_signers_line: "preview-operator public-policy-fixture".into(),
+                },
+                handle: home.join("never-read-private-handle"),
+                public_key: home.join("never-probed-public-key"),
+                native_identity: None,
+                passphrase_protected: false,
+            }],
+        )
+        .unwrap();
+        let allowed = enrollment.allowed_signers();
         session::write_new(
             &directory.join("enrollment.json"),
             &serde_json::to_vec(&enrollment).unwrap(),
@@ -884,7 +894,7 @@ mod tests {
         .unwrap();
         session::write_new(
             &directory.join("allowed-signers"),
-            allowed,
+            &allowed,
             ErrorLayer::Policy,
         )
         .unwrap();
@@ -923,7 +933,7 @@ mod tests {
         );
         // The ordinary authorizing snapshot re-reads the changed pair and refuses;
         // it does not reuse the earlier advisory overview's successful metadata.
-        assert_eq!(policy.snapshot().err().unwrap().code, ErrorCode::Identity);
+        assert_eq!(policy.snapshot().err().unwrap().code, ErrorCode::Policy);
         assert!(policy.directory().join("lock").exists());
     }
 
@@ -958,11 +968,11 @@ mod tests {
                 matches!(
                     result,
                     Err(Error {
-                        code: ErrorCode::Identity,
+                        code: ErrorCode::Policy,
                         ..
                     })
                 ),
-                "{damage} was treated as absence or valid identity"
+                "{damage} was treated as absence or a valid policy"
             );
             assert!(
                 !policy.directory().join("lock").exists(),

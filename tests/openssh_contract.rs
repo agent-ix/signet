@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 mod common;
 use common::Fixture;
+use ix_signet::keys::KeyType;
 use ix_signet::{
     identity::IdentityPolicy,
     keys::SignerMode,
@@ -27,7 +28,9 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert_eq!(signed.record().stage, session::Stage::Verified);
     let response = workflow::response(&signed).unwrap();
     let snapshot = fixture.policy.snapshot().unwrap();
-    let s = &response.request.statement;
+    let s = response.request().statement().fields();
+    let signed_by = &response.signatures()[0].signature;
+    let signer = &s.signers[0].fingerprint;
     let verify = |payload: &[u8],
                   signature: &[u8],
                   namespace: &str,
@@ -41,27 +44,24 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
             )
             .unwrap()
     };
-    let payload = response.request.signing_bytes().unwrap();
+    let payload = response.request().signing_bytes().unwrap();
     let valid = verify(
         &payload,
-        response.signature.as_bytes(),
+        signed_by.as_bytes(),
         s.purpose.namespace(),
         &s.principal,
-        &s.signer_fingerprint,
+        signer,
         &snapshot.allowed_signers,
     );
     assert!(valid.signature_valid && valid.principal_trusted);
-    assert_eq!(
-        valid.fingerprint,
-        Some(fixture.enrollment.fingerprint.clone())
-    );
+    assert_eq!(valid.fingerprint, Some(fixture.fingerprint().to_owned()));
     assert_eq!(valid.flags.raw, None);
     let untrusted = verify(
         &payload,
-        response.signature.as_bytes(),
+        signed_by.as_bytes(),
         s.purpose.namespace(),
         "other",
-        &s.signer_fingerprint,
+        signer,
         &snapshot.allowed_signers,
     );
     assert!(untrusted.signature_valid);
@@ -70,7 +70,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             &payload,
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             s.purpose.namespace(),
             &s.principal,
             &wrong_fp,
@@ -81,10 +81,10 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             b"changed",
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             s.purpose.namespace(),
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
@@ -95,7 +95,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
             b"not a signature",
             s.purpose.namespace(),
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
@@ -103,10 +103,10 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             &payload,
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             "git",
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
@@ -117,8 +117,8 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
         fixture
             .tool
             .sign(
-                fixture.enrollment.mode,
-                &fixture.enrollment.handle,
+                fixture.enrollment.primary().public.mode,
+                &fixture.enrollment.primary().handle,
                 &git_payload,
                 "git",
                 PromptMode::BatchFixture
@@ -134,7 +134,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
             &signature,
             "git",
             "operator",
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .principal_trusted
@@ -212,7 +212,7 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
     let fixture = Fixture::new();
     let zero = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
     assert_eq!(
-        zero.fingerprint(&fixture.enrollment.public_key)
+        zero.fingerprint(&fixture.enrollment.primary().public_key)
             .unwrap_err()
             .code,
         ErrorCode::Timeout
@@ -220,7 +220,7 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
     let small = fixture.tool.clone().with_limits(Duration::from_secs(3), 0);
     assert_eq!(
         small
-            .fingerprint(&fixture.enrollment.public_key)
+            .fingerprint(&fixture.enrollment.primary().public_key)
             .unwrap_err()
             .code,
         ErrorCode::Oversized
@@ -237,7 +237,12 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
     // and no generation starts.
     assert_eq!(
         bounded
-            .generate(SignerMode::Software, &key, PromptMode::BatchFixture)
+            .generate(
+                SignerMode::Software,
+                KeyType::Ed25519,
+                &key,
+                PromptMode::BatchFixture
+            )
             .unwrap_err()
             .code,
         ErrorCode::Unavailable
@@ -248,7 +253,7 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
         bounded
             .sign(
                 SignerMode::Software,
-                &fixture.enrollment.handle,
+                &fixture.enrollment.primary().handle,
                 &payload,
                 "git",
                 PromptMode::BatchFixture
@@ -381,14 +386,14 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
         .tool
         .sign(
             SignerMode::Software,
-            &fixture.enrollment.handle,
+            &fixture.enrollment.primary().handle,
             &payload,
             "git",
             PromptMode::BatchFixture,
         )
         .unwrap();
     let signature = std::fs::read(ix_signet::openssh::signature_path(&payload)).unwrap();
-    let public = std::fs::read_to_string(&fixture.enrollment.public_key).unwrap();
+    let public = std::fs::read_to_string(&fixture.enrollment.primary().public_key).unwrap();
     let allowed = format!("opérator {public}");
     let raw = fixture
         .tool
@@ -401,10 +406,7 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
         )
         .unwrap();
     assert!(raw.signature_valid && raw.principal_trusted);
-    assert_eq!(
-        raw.fingerprint,
-        Some(fixture.enrollment.fingerprint.clone())
-    );
+    assert_eq!(raw.fingerprint, Some(fixture.fingerprint().to_owned()));
     assert_eq!(raw.ea_observation("opérator").fingerprint, raw.fingerprint);
     let absent = fixture
         .tool

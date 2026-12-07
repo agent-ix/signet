@@ -10,8 +10,10 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::keys::SignerMode;
+use crate::authenticator::AuthenticatorClass;
+use crate::enrollment::Enrollment;
+use crate::identity::{IdentityPolicy, LocalPolicy};
+use crate::keys::{KeyType, SignerMode};
 use crate::openssh::Verification;
 use crate::statement::{decode, digest, Request, MAX_INPUT};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
@@ -20,6 +22,8 @@ const REQUEST_ARTIFACT: &str = "request.json";
 const SIGNATURE_ARTIFACT: &str = "request.json.sig";
 const KEY_ARTIFACT: &str = "key";
 const PUBLIC_KEY_ARTIFACT: &str = "key.pub";
+/// Version of the session record; no other version is read.
+pub const SESSION_VERSION: u32 = 2;
 
 /// A durable operation's kind.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -232,7 +236,7 @@ pub struct Provenance {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRecord {
-    /// Exactly version one.
+    /// Exactly [`SESSION_VERSION`].
     pub version: u32,
     /// Random session identifier, also the directory name.
     pub session_id: Uuid,
@@ -244,6 +248,10 @@ pub struct SessionRecord {
     pub stage: Stage,
     /// Declared route.
     pub mode: SignerMode,
+    /// Planned key type, fixed at creation.
+    pub key_type: KeyType,
+    /// Declared class, fixed at creation.
+    pub declared_class: AuthenticatorClass,
     /// Literal enrolled principal.
     pub principal: String,
     /// Expected exact identity; absent until enrollment reconciles.
@@ -335,7 +343,10 @@ impl Session {
             &read_private(&directory.join("session.json"), ErrorLayer::Session)?,
             ErrorLayer::Session,
         )?;
-        if record.version != 1 || record.session_id != id || record.operation_id.is_nil() {
+        if record.version != SESSION_VERSION
+            || record.session_id != id
+            || record.operation_id.is_nil()
+        {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 ErrorLayer::Session,
@@ -434,6 +445,8 @@ impl Session {
             || old.operation_id != new.operation_id
             || old.kind != new.kind
             || old.mode != new.mode
+            || old.key_type != new.key_type
+            || old.declared_class != new.declared_class
             || old.principal != new.principal
             || old.request != new.request
             || old.request_digest != new.request_digest
@@ -458,22 +471,12 @@ impl Session {
                 "selected session references or observed artifacts changed",
             ));
         }
-        if let Some(previous) = &old.enrollment {
-            let mut expected = previous.clone();
-            if expected.allowed_signers_digest.is_empty() && old.publication.is_some() {
-                if let Some(publication) = &old.publication {
-                    expected.allowed_signers_digest = publication.allowed_signers_digest.clone();
-                }
-            }
-            if new.enrollment.as_ref() != Some(previous)
-                && new.enrollment.as_ref() != Some(&expected)
-            {
-                return Err(Error::new(
-                    ErrorCode::Identity,
-                    ErrorLayer::Session,
-                    "selected enrollment identity changed",
-                ));
-            }
+        if old.enrollment.is_some() && old.enrollment != new.enrollment {
+            return Err(Error::new(
+                ErrorCode::Identity,
+                ErrorLayer::Session,
+                "selected enrollment identity changed",
+            ));
         }
         self.check_terminal_artifacts()?;
         atomic_write(
@@ -535,13 +538,14 @@ impl Session {
                     "observed public identity missing",
                 )
             })?;
-            let metadata = fs::symlink_metadata(&enrollment.public_key).map_err(|_| {
-                Error::new(
-                    ErrorCode::Artifact,
-                    ErrorLayer::Session,
-                    "observed public identity disappeared",
-                )
-            })?;
+            let metadata =
+                fs::symlink_metadata(&enrollment.primary().public_key).map_err(|_| {
+                    Error::new(
+                        ErrorCode::Artifact,
+                        ErrorLayer::Session,
+                        "observed public identity disappeared",
+                    )
+                })?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
@@ -550,13 +554,15 @@ impl Session {
                 ));
             }
             if digest(
-                &read_bounded(&enrollment.public_key, ErrorLayer::Session).map_err(|_| {
-                    Error::new(
-                        ErrorCode::Artifact,
-                        ErrorLayer::Session,
-                        "observed public identity disappeared",
-                    )
-                })?,
+                &read_bounded(&enrollment.primary().public_key, ErrorLayer::Session).map_err(
+                    |_| {
+                        Error::new(
+                            ErrorCode::Artifact,
+                            ErrorLayer::Session,
+                            "observed public identity disappeared",
+                        )
+                    },
+                )?,
             ) != *expected
             {
                 return Err(Error::new(
@@ -574,7 +580,7 @@ impl Session {
 fn validate_record(record: &SessionRecord) -> Result<()> {
     crate::statement::validate_atom(&record.principal)
         .map_err(|error| error.at(ErrorLayer::Session))?;
-    if record.version != 1
+    if record.version != SESSION_VERSION
         || record.operation_id.is_nil()
         || record.artifacts != ArtifactManifest::for_kind(record.kind)
         || !record.provenance.keygen.is_absolute()
@@ -591,13 +597,11 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
         ));
     }
     if let Some(enrollment) = &record.enrollment {
-        if enrollment.version != 1
-            || enrollment.principal != record.principal
-            || enrollment.mode != record.mode
-            || enrollment.declared_class != record.mode.declared_class()
-            || !enrollment.handle.is_absolute()
-            || !enrollment.public_key.is_absolute()
-            || !crate::statement::is_fingerprint(&enrollment.fingerprint)
+        let key = &enrollment.primary().public;
+        if enrollment.principal() != record.principal
+            || key.mode != record.mode
+            || key.key_type != record.key_type
+            || key.declared_class != record.declared_class
         {
             return Err(Error::new(
                 ErrorCode::Identity,
@@ -649,9 +653,6 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                     "signing request missing",
                 )
             })?;
-            request
-                .validate()
-                .map_err(|error| error.at(ErrorLayer::Session))?;
             let enrollment = record.enrollment.as_ref().ok_or_else(|| {
                 Error::new(
                     ErrorCode::Identity,
@@ -668,8 +669,8 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                     )
                     .as_str(),
                 )
-                || enrollment.fingerprint != request.statement.signer_fingerprint
-                || record.principal != request.statement.principal
+                || enrollment.signers() != request.statement().fields().signers
+                || record.principal != request.statement().fields().principal
                 || record.publication.is_some()
                 || matches!(
                     record.stage,
@@ -715,7 +716,11 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                     && v.principal_trusted
                     && v.check_exit == Some(0)
                     && v.verify_exit == Some(0)
-                    && v.fingerprint.as_ref() == record.enrollment.as_ref().map(|e| &e.fingerprint)
+                    && v.fingerprint.as_ref()
+                        == record
+                            .enrollment
+                            .as_ref()
+                            .map(|e| &e.primary().public.fingerprint)
             });
         if !complete {
             return Err(Error::new(
@@ -731,7 +736,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                 .enrollment
                 .as_ref()
                 .zip(record.publication.as_ref())
-                .is_some_and(|(e, p)| e.allowed_signers_digest == p.allowed_signers_digest);
+                .is_some_and(|(e, p)| e.allowed_signers_digest() == p.allowed_signers_digest);
         if !bound {
             return Err(Error::new(
                 ErrorCode::Invalid,
@@ -919,9 +924,9 @@ impl ReplayStore {
     /// Atomically consume a valid single-use statement after signature/trust checks.
     #[implements("FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
     pub fn consume(&self, request: &Request, audience: &str, now: u64) -> Result<()> {
-        request.validate()?;
-        request.statement.check_policy(audience, now)?;
-        if !request.statement.purpose.single_use() {
+        let statement = request.statement();
+        statement.check_policy(audience, now)?;
+        if !statement.fields().purpose.single_use() {
             return Ok(());
         }
         let _lock = lock_file(&self.directory.join("lock"), ErrorLayer::Replay)?;
@@ -961,7 +966,7 @@ impl ReplayStore {
             ));
         }
         record.entries.retain(|entry| entry.expires_at > now);
-        let s = &request.statement;
+        let s = request.statement().fields();
         let key = digest(&crate::statement::canonical(&(
             s.purpose.namespace(),
             &s.audience,

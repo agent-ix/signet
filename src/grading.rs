@@ -576,6 +576,11 @@ pub struct RoleInput {
     /// The observation.
     pub evidence: RoleEvidence,
 }
+impl Keyed for EnrolledRole {
+    fn role(&self) -> KeyRole {
+        self.role
+    }
+}
 impl Keyed for RoleInput {
     fn role(&self) -> KeyRole {
         self.enrolled.role

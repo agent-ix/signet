@@ -25,10 +25,6 @@ runtime = ["policy", "dep:thiserror", "dep:uuid", "dep:tempfile"]
 cli = ["runtime", "dep:ix-cli-kit", "dep:clap", "dep:ratatui", "dep:crossterm", "dep:signal-hook"]
 
 [[test]]
-name = "statement_vectors"
-required-features = ["runtime"]
-
-[[test]]
 name = "session_resume"
 required-features = ["runtime"]
 

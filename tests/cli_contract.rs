@@ -101,7 +101,7 @@ fn flags_environment_file_defaults_and_version_agree() {
 )]
 fn file_routed_software_workflow_accepts_once_and_refuses_replay() {
     let fixture = common::Fixture::new();
-    let mut statement = fixture.statement();
+    let mut statement = fixture.fields();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -180,8 +180,7 @@ fn recovered_enrollment_can_publish_without_creating_another_key() {
     let mut enrollment = ix_signet::workflow::begin_enrollment(
         &fixture.root,
         &fixture.tool,
-        ix_signet::keys::SignerMode::Software,
-        "operator",
+        &common::software_plan(),
     )
     .unwrap();
     ix_signet::workflow::run_enrollment(

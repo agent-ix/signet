@@ -339,6 +339,24 @@ impl OpenSsh {
     /// names more or less than one fingerprint is an identity failure.
     #[implements("FR-005-AC-3", "FR-003-AC-12")]
     pub(crate) fn try_fingerprint(&self, public: &Path) -> Result<Option<String>> {
+        Ok(self.listing(public)?.map(|(fingerprint, _)| fingerprint))
+    }
+    /// The key type and fingerprint the tool reads from a public key file.
+    #[implements("FR-015-AC-4", "FR-013-AC-1", "FR-005-AC-3")]
+    pub fn observe_public_key(
+        &self,
+        public: &Path,
+    ) -> Result<(Observed<KeyType>, Observed<String>)> {
+        let refused = |message| Error::new(ErrorCode::Identity, ErrorLayer::Identity, message);
+        let (fingerprint, name) = self
+            .listing(public)?
+            .ok_or_else(|| refused("OpenSSH rejected the public identity"))?;
+        let key_type = KeyType::from_verify_name(&name)
+            .ok_or_else(|| refused("OpenSSH named a key type Signet does not know"))?;
+        Ok((Observed::new(key_type), Observed::new(fingerprint)))
+    }
+    /// Fingerprint and type name of the one line `-l` prints for a public file.
+    fn listing(&self, public: &Path) -> Result<Option<(String, String)>> {
         let mut command = self.command();
         command.args(["-l", "-E", "sha256", "-f"]).arg(public);
         let (exit, stdout, _) = self.capture(command)?;
@@ -347,16 +365,43 @@ impl OpenSsh {
         }
         let text = String::from_utf8_lossy(&stdout);
         let mut lines = text.lines();
-        let fingerprint = lines.next().and_then(|line| line.split_whitespace().nth(1));
-        match fingerprint {
-            Some(value) if is_fingerprint(value) && lines.next().is_none() => {
-                Ok(Some(value.to_owned()))
+        let line = lines.next().unwrap_or_default();
+        // `<bits> <fingerprint> <comment> (<TYPE>)`; the comment may hold spaces.
+        let fingerprint = line.split_whitespace().nth(1);
+        let name = line
+            .rsplit_once('(')
+            .and_then(|(_, tail)| tail.strip_suffix(')'));
+        match (fingerprint, name) {
+            (Some(fingerprint), Some(name))
+                if is_fingerprint(fingerprint) && lines.next().is_none() =>
+            {
+                Ok(Some((fingerprint.to_owned(), name.to_owned())))
             }
             _ => Err(Error::new(
                 ErrorCode::Identity,
                 ErrorLayer::Identity,
                 "OpenSSH public fingerprint is ambiguous",
             )),
+        }
+    }
+    /// Whether a private key file refuses to open with an empty passphrase.
+    /// Never prompts and never reads the file itself.
+    #[implements("NFR-001-AC-2")]
+    pub(crate) fn passphrase_protected(&self, handle: &Path) -> Result<bool> {
+        let mut command = self.command();
+        command.args(["-y", "-P", "", "-f"]).arg(handle);
+        command.stdin(Stdio::null());
+        let (exit, _, stderr) = self.capture(command)?;
+        if exit == Some(0) {
+            Ok(false)
+        } else if String::from_utf8_lossy(&stderr).contains("incorrect passphrase") {
+            Ok(true)
+        } else {
+            Err(Error::new(
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "OpenSSH could not open the generated key file",
+            ))
         }
     }
     #[implements("FR-005-AC-6")]
@@ -404,10 +449,11 @@ impl OpenSsh {
     pub fn generate(
         &self,
         mode: SignerMode,
+        key_type: KeyType,
         key: &Path,
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
-        let Some(key_type) = mode.key_type() else {
+        if mode == SignerMode::MacosNative {
             return Err(Error::new(
                 ErrorCode::Unqualified,
                 ErrorLayer::Provider,

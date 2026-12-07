@@ -2,10 +2,12 @@
 // Copyright (C) 2026 Agent-IX
 use super::*;
 use ix_signet::{
-    identity::{Enrollment, IdentitySnapshot},
+    enrollment::{EnrolledKey, Enrollment, PublicKey},
+    identity::IdentitySnapshot,
+    keys::{KeyRole, KeyType},
     openssh::AuthenticatorClass,
     session::{self, Stage},
-    statement::{digest, Profile, Purpose, Statement},
+    statement::{digest, Profile, Purpose, Statement, StatementFields, NAMESPACES},
 };
 use ix_trace_rs::trace;
 
@@ -48,23 +50,34 @@ impl Fixture {
         .unwrap();
         let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
         let fingerprint = tool.fingerprint(&public).unwrap();
-        let allowed = format!("operator {}\n", key.public_key().unwrap()).into_bytes();
-        let policy = Policy {
-            enrollment: Enrollment {
-                version: 1,
-                fingerprint: fingerprint.clone(),
-                principal: "operator".into(),
+        let enrollment = Enrollment::new(
+            "operator",
+            vec![EnrolledKey {
+                public: PublicKey {
+                    role: KeyRole::Primary,
+                    mode: SignerMode::Software,
+                    key_type: KeyType::Ecdsa,
+                    declared_class: AuthenticatorClass::Software,
+                    fingerprint,
+                    allowed_signers_line: format!(
+                        "operator namespaces=\"{}\" {}",
+                        NAMESPACES.join(","),
+                        key.public_key().unwrap().trim_end()
+                    ),
+                },
                 handle,
                 public_key: public,
                 native_identity: None,
-                mode: SignerMode::Software,
-                declared_class: AuthenticatorClass::Software,
-                allowed_signers_digest: digest(&allowed),
-            },
-            allowed,
+                passphrase_protected: false,
+            }],
+        )
+        .unwrap();
+        let policy = Policy {
+            allowed: enrollment.allowed_signers(),
+            enrollment,
         };
-        let statement = Statement {
-            version: 1,
+        let statement = Statement::try_from(StatementFields {
+            version: 2,
             purpose: Purpose::CliApproval {
                 command: "cargo check".into(),
                 working_directory: "/src".into(),
@@ -72,18 +85,19 @@ impl Fixture {
             audience: "local".into(),
             subject_digest: digest(b"subject"),
             principal: "operator".into(),
-            signer_fingerprint: fingerprint,
+            signers: policy.enrollment.signers(),
             request_id: uuid::Uuid::new_v4().to_string(),
             nonce: Some(uuid::Uuid::new_v4().to_string()),
             issued_at: 100,
             expires_at: Some(200),
-        };
+        })
+        .unwrap();
         let session = workflow::begin_request(
             &directory.path().join("sessions"),
             &tool,
             &policy,
             statement,
-            Profile::FullV1,
+            Profile::FullV2,
         )
         .unwrap();
         Self {

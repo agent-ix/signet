@@ -12,9 +12,9 @@ use std::{
 };
 
 use ix_signet::{
-    identity::Enrollment,
+    enrollment::Enrollment,
     openssh::Flags,
-    statement::{digest, Purpose, Statement},
+    statement::{digest, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
     workflow::PublicVerification,
 };
 use ix_trace_rs::trace;
@@ -59,8 +59,8 @@ fn request(installation: &Installation, enrollment: &Enrollment) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let statement = Statement {
-        version: 1,
+    let statement = Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
         purpose: Purpose::CliApproval {
             command: "cargo check".into(),
             working_directory: "/src".into(),
@@ -68,12 +68,13 @@ fn request(installation: &Installation, enrollment: &Enrollment) -> String {
         audience: "local".into(),
         subject_digest: digest(b"subject"),
         principal: "operator".into(),
-        signer_fingerprint: enrollment.fingerprint.clone(),
+        signers: enrollment.signers(),
         request_id: uuid::Uuid::new_v4().to_string(),
         nonce: Some(uuid::Uuid::new_v4().to_string()),
         issued_at: now,
         expires_at: Some(now + 300),
-    };
+    })
+    .unwrap();
     let input = installation.path("statement.json");
     std::fs::write(&input, serde_json::to_vec(&statement).unwrap()).unwrap();
     let (exit, result) =

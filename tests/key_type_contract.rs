@@ -6,6 +6,9 @@
 //! `unavailable:` and assert nothing for that tool.
 mod common;
 use common::Fixture;
+use ix_signet::enrollment::{EnrollmentPlan, KeyRequest};
+use ix_signet::keys::KeyRole;
+use ix_signet::statement::SignatureEntry;
 use ix_signet::{
     capability::TypeRecognition,
     identity::IdentityPolicy,
@@ -135,7 +138,8 @@ fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything
         (SignerMode::Software, "ed25519"),
         (SignerMode::YubikeyTouch, "ed25519-sk"),
     ] {
-        let refused = workflow::begin_enrollment(&root, &tool, mode, "operator").err();
+        let plan = EnrollmentPlan::admit("operator", [KeyRequest::primary(mode)]).unwrap();
+        let refused = workflow::begin_enrollment(&root, &tool, &plan).err();
         let refused = refused.expect("enrollment must be refused");
         assert_eq!(refused.code, ErrorCode::Unavailable);
         assert_eq!(refused.context["capability"], name);
@@ -146,7 +150,12 @@ fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything
     assert!(!root.exists(), "a refused enrollment left session state");
     let key = directory.path().join("key");
     let refused = tool
-        .generate(SignerMode::Software, &key, PromptMode::BatchFixture)
+        .generate(
+            SignerMode::Software,
+            KeyType::Ed25519,
+            &key,
+            PromptMode::BatchFixture,
+        )
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
     assert!(!key.exists());
@@ -171,8 +180,8 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
     for signature in [UNKNOWN_TYPE, FORGED_DIAGNOSTIC] {
         let fixture = Fixture::new();
         let genuine = workflow::response(&fixture.signed()).unwrap();
-        let statement = &genuine.request.statement;
-        let payload = genuine.request.signing_bytes().unwrap();
+        let statement = genuine.request().statement().fields();
+        let payload = genuine.request().signing_bytes().unwrap();
         let allowed = fixture.policy.snapshot().unwrap().allowed_signers;
         let observed = fixture
             .tool
@@ -181,7 +190,7 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
                 signature,
                 statement.purpose.namespace(),
                 &statement.principal,
-                &statement.signer_fingerprint,
+                &statement.signers[0].fingerprint,
                 Some(KeyType::Ed25519),
                 &allowed,
             )
@@ -193,10 +202,16 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
             .any(|line| line.ends_with("parse signature object: unknown or unsupported key type")));
         assert!(!observed.signature_valid && !observed.principal_trusted);
 
-        let hostile = Response {
-            version: 1,
-            request: genuine.request.clone(),
-            signature: String::from_utf8(signature.to_vec()).unwrap(),
+        let hostile = Response::new(
+            genuine.request().clone(),
+            vec![SignatureEntry {
+                role: KeyRole::Primary,
+                signature: String::from_utf8(signature.to_vec()).unwrap(),
+            }],
+        );
+        // Bytes outside printable ASCII never decode into a response.
+        let Ok(hostile) = hostile else {
+            continue;
         };
         let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
         let verify = |response: &Response| {
@@ -274,7 +289,7 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
         .tool
         .sign(
             SignerMode::Software,
-            &fixture.enrollment.handle,
+            &fixture.enrollment.primary().handle,
             &payload,
             selection.namespace(),
             PromptMode::BatchFixture,
@@ -322,15 +337,15 @@ fn an_unsupported_expected_type_is_unavailable_before_verification() {
         return;
     }
     let genuine = workflow::response(&fixture.signed()).unwrap();
-    let statement = &genuine.request.statement;
+    let statement = genuine.request().statement().fields();
     let refused = fixture
         .tool
         .verify_raw(
-            &genuine.request.signing_bytes().unwrap(),
-            genuine.signature.as_bytes(),
+            &genuine.request().signing_bytes().unwrap(),
+            genuine.signatures()[0].signature.as_bytes(),
             statement.purpose.namespace(),
             &statement.principal,
-            &statement.signer_fingerprint,
+            &statement.signers[0].fingerprint,
             Some(KeyType::Mldsa87P384),
             &fixture.policy.snapshot().unwrap().allowed_signers,
         )
@@ -412,99 +427,4 @@ fn a_real_mldsa_signature_verifies_and_an_older_tool_reports_unavailable() {
         )
         .unwrap();
     assert!(!raw.signature_valid);
-}
-
-/// An imported identity declares no key type, so the tool must read the enrolled
-/// public key. The import route exists only on macOS.
-#[cfg(target_os = "macos")]
-#[test]
-#[trace("FR-003-AC-12")]
-fn an_imported_identity_the_tool_cannot_read_is_unavailable() {
-    use ix_signet::{
-        identity::LocalPolicy,
-        statement::{digest, Profile, Purpose, Request, Statement},
-    };
-    let (Some(capable), Some(incapable)) = mldsa_tools() else {
-        eprintln!("unavailable: needs both an ML-DSA capable and an older ssh-keygen");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    assert!(generates_mldsa(&capable, &key));
-    let public = key.with_extension("pub");
-    let tool = OpenSsh::new(&capable).unwrap();
-    let fingerprint = tool.fingerprint(&public).unwrap();
-    let mut enrolling = workflow::begin_enrollment(
-        &directory.path().join("sessions"),
-        &tool,
-        SignerMode::MacosNative,
-        "operator",
-    )
-    .unwrap();
-    workflow::run_enrollment(
-        &mut enrolling,
-        &tool,
-        PromptMode::LocalTerminal,
-        Some(workflow::NativeImport {
-            handle: &key,
-            public_key: &public,
-            identity_reference: "synthetic-reference",
-            expected_fingerprint: &fingerprint,
-        }),
-    )
-    .unwrap();
-    let policy = LocalPolicy::new(&directory.path().join("policy"));
-    workflow::publish_enrollment(&mut enrolling, &tool, &policy).unwrap();
-    let request = Request::new(
-        Statement {
-            version: 1,
-            purpose: Purpose::CliApproval {
-                command: "cargo check".into(),
-                working_directory: "/src".into(),
-            },
-            audience: "local".into(),
-            subject_digest: digest(b"subject"),
-            principal: "operator".into(),
-            signer_fingerprint: fingerprint,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            nonce: Some(uuid::Uuid::new_v4().to_string()),
-            issued_at: 100,
-            expires_at: Some(200),
-        },
-        Profile::FullV1,
-    )
-    .unwrap();
-    let payload = directory.path().join("payload");
-    session::write_new(
-        &payload,
-        &request.signing_bytes().unwrap(),
-        ix_signet::ErrorLayer::Session,
-    )
-    .unwrap();
-    tool.sign(
-        SignerMode::Software,
-        &key,
-        &payload,
-        request.statement.purpose.namespace(),
-        PromptMode::BatchFixture,
-    )
-    .unwrap();
-    let response = Response {
-        version: 1,
-        signature: std::fs::read_to_string(ix_signet::openssh::signature_path(&payload)).unwrap(),
-        request,
-    };
-    let replay = ReplayStore::new(&directory.path().join("replay")).unwrap();
-    let older = OpenSsh::new(&incapable).unwrap();
-    let refused = workflow::verify(&response, &older, &policy, "local", 150, &replay).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(refused
-        .message
-        .contains(&older.path().display().to_string()));
-    // The refusal consumed no nonce.
-    assert!(
-        workflow::verify(&response, &tool, &policy, "local", 150, &replay)
-            .unwrap()
-            .accepted
-    );
 }

@@ -5,12 +5,26 @@
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
+use crate::grading::PurposeKind;
+use crate::keys::{KeyList, KeyRole, KeyType, Keyed, Tier};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Largest exact integer accepted by the JCS statement protocol.
 pub const MAX_TIME: u64 = 9_007_199_254_740_991;
 /// File protocol input limit, in bytes.
 pub const MAX_INPUT: usize = 1_048_576;
+/// Largest signature text of one entry, in bytes.
+pub const MAX_SIGNATURE: usize = 65_536;
+/// Version of the statement, request, response and renderers.
+pub const PROTOCOL_VERSION: u32 = 2;
+/// Every namespace an enrolled key signs in, for its allowed-signers line.
+pub const NAMESPACES: [&str; 5] = [
+    "git",
+    "signet.ea-approval.v2",
+    "signet.manual-attestation.v2",
+    "signet.relay-instruction.v2",
+    "signet.cli-approval.v2",
+];
 
 /// Semantic fields for one signing purpose. Display text is derived from these.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -49,11 +63,21 @@ impl Purpose {
     /// Distinct standalone SSHSIG namespace.
     #[implements("FR-001-AC-3")]
     pub const fn namespace(&self) -> &'static str {
+        let [_git, ea, manual, relay, cli] = NAMESPACES;
         match self {
-            Self::EaApproval { .. } => "signet.ea-approval.v1",
-            Self::ManualAttestation { .. } => "signet.manual-attestation.v1",
-            Self::RelayInstruction { .. } => "signet.relay-instruction.v1",
-            Self::CliApproval { .. } => "signet.cli-approval.v1",
+            Self::EaApproval { .. } => ea,
+            Self::ManualAttestation { .. } => manual,
+            Self::RelayInstruction { .. } => relay,
+            Self::CliApproval { .. } => cli,
+        }
+    }
+    /// The kind a verifier policy selects a rule by.
+    pub const fn kind(&self) -> PurposeKind {
+        match self {
+            Self::EaApproval { .. } => PurposeKind::EaApproval,
+            Self::ManualAttestation { .. } => PurposeKind::ManualAttestation,
+            Self::RelayInstruction { .. } => PurposeKind::RelayInstruction,
+            Self::CliApproval { .. } => PurposeKind::CliApproval,
         }
     }
     /// Whether acceptance consumes a nonce.
@@ -63,44 +87,21 @@ impl Purpose {
             Self::RelayInstruction { .. } | Self::CliApproval { .. }
         )
     }
-    fn parts(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &str,
-        &'static str,
-        &str,
-    ) {
+    /// Action word, then the two field labels and values, in display order.
+    fn parts(&self) -> (&'static str, &'static str, &str, &'static str, &str) {
         match self {
             Self::EaApproval {
                 repository,
                 record_id,
-            } => (
-                "ea_approval",
-                "Approve",
-                "Repository",
-                repository,
-                "Record",
-                record_id,
-            ),
+            } => ("Approve", "Repository", repository, "Record", record_id),
             Self::ManualAttestation {
                 criterion,
                 record_id,
-            } => (
-                "manual_attestation",
-                "Attest",
-                "Criterion",
-                criterion,
-                "Record",
-                record_id,
-            ),
+            } => ("Attest", "Criterion", criterion, "Record", record_id),
             Self::RelayInstruction {
                 destination,
                 instruction,
             } => (
-                "relay_instruction",
                 "Run",
                 "Destination",
                 destination,
@@ -110,23 +111,34 @@ impl Purpose {
             Self::CliApproval {
                 command,
                 working_directory,
-            } => (
-                "cli_approval",
-                "Run",
-                "Command",
-                command,
-                "Directory",
-                working_directory,
-            ),
+            } => ("Run", "Command", command, "Directory", working_directory),
         }
     }
 }
 
-/// Statement owned by Signet and shared by all request writers/readers.
+/// One key a statement asks to sign, as the requester read it from the
+/// signer's public enrollment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Statement {
-    /// Protocol version, exactly one.
+pub struct SignerKey {
+    /// Part the key plays in the set.
+    pub role: KeyRole,
+    /// Key type of the key.
+    pub key_type: KeyType,
+    /// Canonical OpenSSH SHA256 fingerprint.
+    pub fingerprint: String,
+}
+impl Keyed for SignerKey {
+    fn role(&self) -> KeyRole {
+        self.role
+    }
+}
+
+/// The unchecked fields of a [`Statement`], used to build one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatementFields {
+    /// Protocol version, exactly two.
     pub version: u32,
     /// Purpose-specific semantic action and target.
     pub purpose: Purpose,
@@ -136,8 +148,8 @@ pub struct Statement {
     pub subject_digest: String,
     /// Claimed literal principal, checked against local trust.
     pub principal: String,
-    /// Expected actual OpenSSH fingerprint.
-    pub signer_fingerprint: String,
+    /// Every key that must sign, in signing order, the primary last.
+    pub signers: Vec<SignerKey>,
     /// Consumer request identifier.
     pub request_id: String,
     /// Required single-use nonce for relay and CLI.
@@ -147,49 +159,85 @@ pub struct Statement {
     /// Exclusive acceptance deadline.
     pub expires_at: Option<u64>,
 }
-impl Statement {
-    /// Validate all displayed and policy-bearing fields before rendering.
+
+/// Statement owned by Signet and shared by all request writers and readers. A
+/// value is always valid: every route to one runs the same checks.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "StatementFields", into = "StatementFields")]
+pub struct Statement(StatementFields);
+impl TryFrom<StatementFields> for Statement {
+    type Error = Error;
     #[implements("FR-001-AC-1", "FR-002-AC-1")]
-    pub fn validate(&self) -> Result<()> {
-        if self.version != 1
-            || !is_digest(&self.subject_digest)
-            || !is_fingerprint(&self.signer_fingerprint)
-            || self.issued_at > MAX_TIME
-            || self
-                .expires_at
-                .is_some_and(|v| v > MAX_TIME || v <= self.issued_at)
-        {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Request,
-                "invalid statement version, digest, fingerprint or time",
-            ));
+    fn try_from(fields: StatementFields) -> Result<Self> {
+        let invalid = |message| Error::new(ErrorCode::Invalid, ErrorLayer::Request, message);
+        if fields.version != PROTOCOL_VERSION {
+            return Err(invalid("unsupported statement version"));
         }
-        for value in [&self.audience, &self.principal, &self.request_id] {
+        if !is_digest(&fields.subject_digest)
+            || fields.issued_at > MAX_TIME
+            || fields
+                .expires_at
+                .is_some_and(|v| v > MAX_TIME || v <= fields.issued_at)
+        {
+            return Err(invalid("invalid statement digest or time"));
+        }
+        check_signers(&fields.signers)?;
+        for value in [&fields.audience, &fields.principal, &fields.request_id] {
             validate_atom(value)?;
         }
-        if let Some(nonce) = &self.nonce {
+        if let Some(nonce) = &fields.nonce {
             validate_atom(nonce)?;
         }
-        let (_, _, _, first, _, second) = self.purpose.parts();
+        let (_, _, first, _, second) = fields.purpose.parts();
         validate_text(first)?;
         validate_text(second)?;
-        if self.purpose.single_use() && (self.nonce.is_none() || self.expires_at.is_none()) {
+        if fields.purpose.single_use() && (fields.nonce.is_none() || fields.expires_at.is_none()) {
             return Err(Error::new(
                 ErrorCode::Policy,
                 ErrorLayer::Request,
                 "single-use requests require nonce and expiry",
             ));
         }
-        Ok(())
+        Ok(Self(fields))
+    }
+}
+impl From<Statement> for StatementFields {
+    fn from(statement: Statement) -> Self {
+        statement.0
+    }
+}
+#[implements("FR-001-AC-1", "FR-015-AC-7")]
+fn check_signers(signers: &[SignerKey]) -> Result<()> {
+    let invalid = |message: String| Error::new(ErrorCode::Invalid, ErrorLayer::Request, message);
+    KeyList::new(signers.iter().cloned()).map_err(|defect| invalid(defect.to_string()))?;
+    if signers.iter().any(|signer| {
+        !is_fingerprint(&signer.fingerprint) || signer.key_type.tier() == Tier::Rejected
+    }) {
+        return Err(invalid("signer key type or fingerprint refused".into()));
+    }
+    if let [first, second] = signers {
+        if first.fingerprint == second.fingerprint {
+            return Err(invalid("one fingerprint is listed twice".into()));
+        }
+    }
+    Ok(())
+}
+impl Statement {
+    /// The checked fields.
+    pub const fn fields(&self) -> &StatementFields {
+        &self.0
+    }
+    /// Decode a bare statement, keeping the code of the rule that refused it.
+    #[implements("FR-001-AC-1", "FR-006-AC-5")]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from(decode::<StatementFields>(bytes, ErrorLayer::Request)?)
     }
     /// Apply verifier-owned audience and clock to this statement.
     #[implements("FR-002-AC-1")]
     pub fn check_policy(&self, audience: &str, now: u64) -> Result<()> {
-        self.validate()?;
-        if self.audience != audience
-            || now < self.issued_at
-            || self.expires_at.is_some_and(|v| now >= v)
+        if self.0.audience != audience
+            || now < self.0.issued_at
+            || self.0.expires_at.is_some_and(|v| now >= v)
         {
             return Err(Error::new(
                 ErrorCode::Policy,
@@ -207,9 +255,9 @@ impl Statement {
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     /// Every field with unambiguous labels.
-    FullV1,
+    FullV2,
     /// Complete action and target plus request code, at most 64 ASCII characters.
-    Summary64V1,
+    Summary64V2,
     /// Unqualified macOS prompt budget; always refused.
     MacosPrompt,
     /// Unqualified Windows prompt budget; always refused.
@@ -219,23 +267,50 @@ pub enum Profile {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayBinding {
-    /// Renderer algorithm version, exactly one.
+    /// Renderer algorithm version, exactly two.
     pub renderer_version: u32,
     /// Profile re-rendered by the verifier.
     pub profile: Profile,
     /// SHA-256 of exact UTF-8 rendered bytes.
     pub text_digest: String,
 }
-/// File-routed signing request. Its canonical bytes are the signed payload.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RequestFields {
+    version: u32,
+    statement: StatementFields,
+    binding: DisplayBinding,
+}
+/// File-routed signing request. Its canonical bytes are the signed payload. A
+/// value's binding always matches its statement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "RequestFields")]
 pub struct Request {
-    /// File protocol version, exactly one.
-    pub version: u32,
-    /// Semantic statement.
-    pub statement: Statement,
-    /// Deterministic renderer binding.
-    pub binding: DisplayBinding,
+    version: u32,
+    statement: Statement,
+    binding: DisplayBinding,
+}
+impl TryFrom<RequestFields> for Request {
+    type Error = Error;
+    #[implements("FR-001-AC-1", "FR-001-AC-5")]
+    fn try_from(fields: RequestFields) -> Result<Self> {
+        let invalid = |message| Error::new(ErrorCode::Invalid, ErrorLayer::Request, message);
+        if fields.version != PROTOCOL_VERSION || fields.binding.renderer_version != PROTOCOL_VERSION
+        {
+            return Err(invalid("unsupported request or renderer version"));
+        }
+        let statement = Statement::try_from(fields.statement)?;
+        let text = render(&statement, fields.binding.profile)?;
+        if digest(text.as_bytes()) != fields.binding.text_digest {
+            return Err(invalid("rendered text binding differs"));
+        }
+        Ok(Self {
+            version: fields.version,
+            statement,
+            binding: fields.binding,
+        })
+    }
 }
 impl Request {
     /// Derive a request from semantic fields; callers cannot pass display text.
@@ -243,98 +318,188 @@ impl Request {
     pub fn new(statement: Statement, profile: Profile) -> Result<Self> {
         let text = render(&statement, profile)?;
         Ok(Self {
-            version: 1,
+            version: PROTOCOL_VERSION,
             statement,
             binding: DisplayBinding {
-                renderer_version: 1,
+                renderer_version: PROTOCOL_VERSION,
                 profile,
                 text_digest: digest(text.as_bytes()),
             },
         })
     }
-    /// Re-render and check version/profile/digest before use.
-    #[implements("FR-001-AC-5")]
-    pub fn validate(&self) -> Result<()> {
-        if self.version != 1 || self.binding.renderer_version != 1 {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Request,
-                "unsupported request or renderer version",
-            ));
-        }
-        let text = render(&self.statement, self.binding.profile)?;
-        if digest(text.as_bytes()) != self.binding.text_digest {
-            return Err(Error::new(
-                ErrorCode::Signature,
-                ErrorLayer::Request,
-                "rendered text binding differs",
-            ));
-        }
-        Ok(())
+    /// Decode a bare request, keeping the code of the rule that refused it.
+    #[implements("FR-001-AC-1", "FR-006-AC-5")]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from(decode::<RequestFields>(bytes, ErrorLayer::Request)?)
+    }
+    /// The signed statement.
+    pub const fn statement(&self) -> &Statement {
+        &self.statement
+    }
+    /// The renderer binding.
+    pub const fn binding(&self) -> &DisplayBinding {
+        &self.binding
     }
     /// Exact JCS payload for signing or verification.
     #[implements("FR-001-AC-2", "FR-001-AC-5")]
     pub fn signing_bytes(&self) -> Result<Vec<u8>> {
-        self.validate()?;
         canonical(self)
     }
 }
-/// File-routed response, with unchanged ASCII SSHSIG text.
+
+/// One signature of a response's set. It states no key type: the type is
+/// observed from verification.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Response {
-    /// Protocol version, exactly one.
-    pub version: u32,
-    /// Exact signed request.
-    pub request: Request,
+pub struct SignatureEntry {
+    /// Part the signature claims to play.
+    pub role: KeyRole,
     /// OpenSSH signature, treated as opaque text.
     pub signature: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseFields {
+    version: u32,
+    request: RequestFields,
+    signatures: Vec<SignatureEntry>,
+}
+/// File-routed response carrying a signature set. A value's shape is checked;
+/// which entries it must hold is decided at acceptance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "ResponseFields")]
+pub struct Response {
+    version: u32,
+    request: Request,
+    signatures: Vec<SignatureEntry>,
+}
+impl TryFrom<ResponseFields> for Response {
+    type Error = Error;
+    fn try_from(fields: ResponseFields) -> Result<Self> {
+        if fields.version != PROTOCOL_VERSION {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "unsupported response version",
+            ));
+        }
+        Self::new(Request::try_from(fields.request)?, fields.signatures)
+    }
+}
 impl Response {
-    /// Check structural bounds without parsing SSH formats.
-    pub fn validate(&self) -> Result<()> {
-        if self.version != 1
-            || self.signature.is_empty()
-            || self.signature.len() > 65536
-            || !self.signature.is_ascii()
+    /// One or two entries of printable ASCII text.
+    #[implements("FR-001-AC-1", "FR-006-AC-5")]
+    pub fn new(request: Request, signatures: Vec<SignatureEntry>) -> Result<Self> {
+        if !(1..=2).contains(&signatures.len())
+            || signatures.iter().any(|entry| {
+                entry.signature.is_empty()
+                    || entry.signature.len() > MAX_SIGNATURE
+                    || !entry
+                        .signature
+                        .bytes()
+                        .all(|b| matches!(b, 0x20..=0x7e | b'\r' | b'\n'))
+            })
         {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 ErrorLayer::Request,
-                "invalid response version or signature bounds",
+                "invalid signature set shape or bounds",
             ));
         }
-        self.request.validate()
+        Ok(Self {
+            version: PROTOCOL_VERSION,
+            request,
+            signatures,
+        })
+    }
+    /// Decode a bounded response, keeping the code of the rule that refused it.
+    #[implements("FR-001-AC-1", "FR-006-AC-5")]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from(decode::<ResponseFields>(bytes, ErrorLayer::Request)?)
+    }
+    /// The exact signed request.
+    pub const fn request(&self) -> &Request {
+        &self.request
+    }
+    /// Entries as the response lists them.
+    pub fn signatures(&self) -> &[SignatureEntry] {
+        &self.signatures
     }
 }
 
-/// Render safely with the exact v1 golden format.
+/// Render safely with the exact v2 golden format.
 #[implements("FR-001-AC-4", "FR-001-AC-6")]
 pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
-    statement.validate()?;
-    let (kind, action, first_label, first, second_label, second) = statement.purpose.parts();
+    let fields = statement.fields();
+    let (action, first_label, first, second_label, second) = fields.purpose.parts();
+    let kind = fields.purpose.kind().as_str();
     match profile {
-        Profile::FullV1 => Ok(format!(
-            "SIGNET / v1\nPurpose: {kind}\nAction: {action}\n{first_label}: {first}\n{second_label}: {second}\nAudience: {}\nPrincipal: {}\nSigner: {}\nSubject: {}\nRequest: {}\nNonce: {}\nIssued: {}\nExpires: {}\n",
-            statement.audience, statement.principal, statement.signer_fingerprint, statement.subject_digest,
-            statement.request_id, statement.nonce.as_deref().unwrap_or("none"), statement.issued_at,
-            statement.expires_at.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
-        )),
-        Profile::Summary64V1 => {
-            let quoted_first = serde_json::to_string(first).map_err(Error::json_at(ErrorLayer::Request))?;
-            let quoted_second = serde_json::to_string(second).map_err(Error::json_at(ErrorLayer::Request))?;
-            let target = match statement.purpose {
-                Purpose::EaApproval { .. } | Purpose::ManualAttestation { .. } => format!("{quoted_first} record {quoted_second}"),
-                Purpose::RelayInstruction { .. } => format!("{quoted_second} on {quoted_first}"),
-                Purpose::CliApproval { .. } => format!("{quoted_first} in {quoted_second}"),
+        Profile::FullV2 => {
+            let signers = fields
+                .signers
+                .iter()
+                .map(|signer| {
+                    Ok(format!(
+                        "Signer: {} {} {}\n",
+                        wire_name(&signer.role)?,
+                        wire_name(&signer.key_type)?,
+                        signer.fingerprint
+                    ))
+                })
+                .collect::<Result<String>>()?;
+            Ok(format!(
+                "SIGNET / v2\nPurpose: {kind}\nAction: {action}\n{first_label}: {first}\n{second_label}: {second}\nAudience: {}\nPrincipal: {}\n{signers}Subject: {}\nRequest: {}\nNonce: {}\nIssued: {}\nExpires: {}\n",
+                fields.audience, fields.principal, fields.subject_digest, fields.request_id,
+                fields.nonce.as_deref().unwrap_or("none"), fields.issued_at,
+                fields.expires_at.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
+            ))
+        }
+        Profile::Summary64V2 => {
+            let quote = |value: &str| {
+                serde_json::to_string(value).map_err(Error::json_at(ErrorLayer::Request))
+            };
+            let (first, second) = (quote(first)?, quote(second)?);
+            let target = match fields.purpose {
+                Purpose::EaApproval { .. } | Purpose::ManualAttestation { .. } => {
+                    format!("{first} record {second}")
+                }
+                Purpose::RelayInstruction { .. } => format!("{second} on {first}"),
+                Purpose::CliApproval { .. } => format!("{first} in {second}"),
             };
             let hash = digest(&canonical(statement)?);
-            let code = hash.get(7..15).ok_or_else(|| Error::new(ErrorCode::Invalid, ErrorLayer::Request, "digest code unavailable"))?;
+            let code = hash.get(7..15).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "digest code unavailable",
+                )
+            })?;
             let text = format!("{action} {target} [{code}]");
-            if text.len() > 64 { return Err(Error::new(ErrorCode::Invalid, ErrorLayer::Request, "essential meaning exceeds summary64 budget; select full-v1")); }
+            if text.len() > 64 {
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "essential meaning exceeds summary64 budget; select full-v2",
+                ));
+            }
             Ok(text)
         }
-        Profile::MacosPrompt | Profile::WindowsPrompt => Err(Error::new(ErrorCode::Unqualified, ErrorLayer::Request, "OS prompt profile has no qualified measurement")),
+        Profile::MacosPrompt | Profile::WindowsPrompt => Err(Error::new(
+            ErrorCode::Unqualified,
+            ErrorLayer::Request,
+            "OS prompt profile has no qualified measurement",
+        )),
+    }
+}
+/// The name a unit enum value has on the wire.
+fn wire_name(value: &impl Serialize) -> Result<String> {
+    match serde_json::to_value(value).map_err(Error::json_at(ErrorLayer::Request))? {
+        serde_json::Value::String(name) => Ok(name),
+        _ => Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Request,
+            "value has no wire name",
+        )),
     }
 }
 /// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON.
