@@ -135,7 +135,7 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.
-#[implements("FR-007-AC-3", "FR-005-AC-16", "FR-012-AC-2")]
+#[implements("FR-007-AC-3", "FR-005-AC-16", "FR-012-AC-2", "FR-007-AC-15")]
 pub(super) fn complete(
     view: &mut View<'_, '_>,
     tool: &OpenSsh,
@@ -157,13 +157,19 @@ pub(super) fn complete(
             || workflow::publish_enrollment(session, tool, policy),
         )?,
     };
+    let mut sections = vec![field("Principal", enrolled.principal().to_owned())];
+    sections.extend(enrolled.keys().iter().map(|key| {
+        field(
+            &format!("{:?} fingerprint", key.public.role),
+            key.public.fingerprint.clone(),
+        )
+    }));
+    sections.push(Section::Note(
+        "Declared class is separate from signature evidence.".into(),
+    ));
     Ok(screens::result(
         "Signer enrolled",
-        vec![
-            field("Principal", enrolled.principal().to_owned()),
-            field("Fingerprint", enrolled.primary().public.fingerprint.clone()),
-            Section::Note("Declared class is separate from signature evidence.".into()),
-        ],
+        sections,
         "Create a request.",
     ))
 }

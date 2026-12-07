@@ -14,6 +14,7 @@ use std::path::Path;
 use ix_signet::{
     enrollment::PublicEnrollment,
     identity::LocalPolicy,
+    keys::{KeyRole, KeyType},
     session::{EnrollStage, SessionView, SignStage, Stage},
     workflow::{self, PolicyOverview},
 };
@@ -131,6 +132,152 @@ fn create_request(view: &mut ViewDriver, public: Option<&Path>, output: &Path) {
     view.send(&format!("{CLEAR}600{ENTER}"));
     view.step("Fresh request output path", &typed(text(output)));
     view.see("Request written");
+}
+
+/// Dual mode wholly from the view: the companion chosen at enrollment, both
+/// keys trusted by a receiver, and either signature alone never approved.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace(
+    "FR-007-AC-15",
+    "FR-015-AC-3",
+    "FR-014-AC-2",
+    "FR-014-AC-5",
+    "FR-017-AC-1",
+    "FR-017-AC-9"
+)]
+fn dual_mode_from_the_view() {
+    let signer = Installation::new();
+    let mut view = launch(&signer, &[]);
+    menu(&mut view, ENROLL);
+    view.step("Choose your signer", &down(1));
+    if view.see_either(
+        "Choose the primary key type",
+        "Add a post-quantum companion key?",
+    ) {
+        view.send(ENTER);
+    }
+    view.step("Add a post-quantum companion key?", &down(1));
+    view.step("Principal to authorize", ENTER);
+    view.step("Continue to OpenSSH", ENTER);
+    // The companion is generated first, then the security key.
+    view.prompt("(empty for no passphrase): ", &typed(PASSPHRASE));
+    view.prompt("Enter same passphrase again: ", &typed(PASSPHRASE));
+    view.prompt("Enter PIN for", &typed(PIN));
+    view.prompt("(empty for no passphrase): ", ENTER);
+    view.prompt("Enter same passphrase again: ", ENTER);
+    let screen = view.see("Signer enrolled");
+    let enrollment = signer.enrollment();
+    let keys: Vec<_> = enrollment.keys().iter().map(|key| &key.public).collect();
+    assert_eq!(
+        keys.iter()
+            .map(|key| (key.role, key.key_type))
+            .collect::<Vec<_>>(),
+        [
+            (KeyRole::Companion, KeyType::Mldsa44Ed25519),
+            (KeyRole::Primary, KeyType::Ed25519Sk)
+        ]
+    );
+    row(&screen, &["Principal", "operator"]);
+    let companion = row(&screen, &["Companion fingerprint", &keys[0].fingerprint]);
+    let primary = row(&screen, &["Primary fingerprint", &keys[1].fingerprint]);
+    assert!(companion < primary, "{screen}");
+
+    let public = signer.path("public.json");
+    export_enrollment(&mut view, &public);
+    let request = signer.path("request.json");
+    create_request(&mut view, Some(&public), &request);
+    menu(&mut view, SIGN);
+    view.step("Choose what to sign", ENTER);
+    view.step("Request file path", &typed(text(&request)));
+    sign_step(&mut view, Some(("Enter passphrase", PASSPHRASE)));
+    sign_step(&mut view, None);
+    view.step("Signed and verified", ENTER);
+    let response = signer.path("response.json");
+    view.step("Fresh Response output path", &typed(text(&response)));
+    view.see("Response written");
+    quit(view);
+
+    let receiver = Installation::new();
+    let policy = receiver.path("receiver-policy");
+    let mut view = launch(&receiver, &["--policy", text(&policy)]);
+    menu(&mut view, TRUST);
+    view.step("Hand a public enrollment over", &down(1));
+    view.step("Public enrollment file path", &typed(text(&public)));
+    view.step(FINGERPRINT_FIELD, &typed(&keys[1].fingerprint));
+    view.step("Expected signer mode", &down(1));
+    view.step("Expected declared class", &down(1));
+    view.step("Is a companion key expected?", &down(1));
+    view.step(
+        "Expected companion fingerprint",
+        &typed(&keys[0].fingerprint),
+    );
+    let preview = view.see("Trust these keys");
+    assert!(!policy.exists(), "the preview wrote something");
+    row(&preview, &["Principal", "operator"]);
+    let (companion, primary) = preview.split_once("PRIMARY KEY").unwrap();
+    let (_, companion) = companion.split_once("COMPANION KEY").unwrap();
+    for (section, facts) in [
+        (
+            companion,
+            [
+                keys[0].fingerprint.as_str(),
+                "software",
+                "mldsa44-ed25519 (post_quantum_dual)",
+                "requires no user presence",
+            ],
+        ),
+        (
+            primary,
+            [
+                keys[1].fingerprint.as_str(),
+                "yubikey_fido2",
+                "ed25519-sk (classical_256)",
+                "requires user presence (a touch)",
+            ],
+        ),
+    ] {
+        for fact in facts {
+            assert!(section.contains(fact), "{fact}: {preview}");
+        }
+    }
+    row(companion, &["Mode", "software"]);
+    row(companion, &["Declared class", "software"]);
+    row(primary, &["Mode", "yubikey_touch"]);
+    row(primary, &["Declared class", "yubikey_fido2"]);
+    view.send(ENTER);
+    view.see("Signer trusted");
+
+    // Either signature alone is incomplete and accepts nothing.
+    let whole: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&response).unwrap()).unwrap();
+    assert_eq!(whole["signatures"].as_array().unwrap().len(), 2);
+    for (removed, absent) in [(0, "COMPANION SIGNATURE"), (1, "PRIMARY SIGNATURE")] {
+        let mut partial = whole.clone();
+        partial["signatures"]
+            .as_array_mut()
+            .unwrap()
+            .remove(removed);
+        let path = receiver.path(&format!("partial-{removed}.json"));
+        std::fs::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
+        assert!(!verify_file(&mut view, &path, ACCEPT));
+        let screen = view.see("INDEPENDENT CHECKS");
+        row(&screen, &["Grade", "Incomplete"]);
+        let (_, observed) = screen.split_once(absent).unwrap();
+        let present = observed
+            .lines()
+            .find(|line| line.contains("Present"))
+            .unwrap();
+        let value = present.split("Present").nth(1).unwrap().trim_start();
+        assert!(value.starts_with("no"), "{screen}");
+    }
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    let screen = view.see("INDEPENDENT CHECKS");
+    row(&screen, &["Grade", "Approved"]);
+    for role in ["COMPANION SIGNATURE", "PRIMARY SIGNATURE"] {
+        assert!(screen.contains(role), "{screen}");
+    }
+    quit(view);
 }
 
 /// US-001 from the view: a dual signature stops between its keys and is
@@ -458,6 +605,13 @@ fn requested(signer: &Installation, name: &str) -> std::path::PathBuf {
     ]);
     assert_eq!(code, Some(0), "{value}");
     request
+}
+/// The line of `screen` holding every part, as its position.
+fn row(screen: &str, parts: &[&str]) -> usize {
+    screen
+        .lines()
+        .position(|line| parts.iter().all(|part| line.contains(part)))
+        .unwrap_or_else(|| panic!("no row {parts:?}:\n{screen}"))
 }
 fn quit(mut view: ViewDriver) {
     view.send(ESCAPE);

@@ -27,7 +27,7 @@ cargo build --locked -j 4
 ```
 
 The last command opens the guided interface on a local terminal.
-The [source protocol contract](docs/protocol.md) and [literal vectors](tests/vectors/statements.json)
+The [source protocol contract](docs/protocol.md) and [golden vectors](spec/assurance/golden-vectors-v2.json)
 define the request and response boundary.
 
 Library consumers can disable default features for the pure shared observation/enrollment model.
