@@ -4,7 +4,6 @@
 //! Strict shared wire types and deterministic rendering (FR-001, FR-002).
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
@@ -345,7 +344,7 @@ pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 }
 /// Lowercase SHA-256 digest with algorithm prefix.
 pub fn digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    crate::grading::sha256_digest(bytes)
 }
 /// Whether a digest has the exact wire spelling.
 pub fn is_digest(text: &str) -> bool {

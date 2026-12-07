@@ -36,10 +36,14 @@ fmt-check:
 .PHONY: lint
 lint:
 	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy --no-default-features --lib -- -D warnings
+	$(CARGO) clippy --no-default-features --features policy --lib -- -D warnings
 
 .PHONY: test
 test:
 	$(CARGO) test
+	$(CARGO) test --no-default-features --lib --test grading_vectors
+	$(CARGO) test --no-default-features --features policy --test policy_contract
 
 .PHONY: build
 build:
