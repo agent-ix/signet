@@ -31,7 +31,7 @@ When a driver asks for an operation, the Signet core SHALL decide admission from
 | FR-012-AC-3 | The next action shown for a session is derived from its kind and stage by one core function and is not stored as free text. | Test |
 | FR-012-AC-4 | Every refusal decided without a child process leaves the session, request claim, nonce store and policy unchanged. | Test |
 | FR-012-AC-5 | For every reachable stage and interruption point, an offered operation leads onward or archives the session, or the answer names the manual reset of a damaged policy; a sequence of operations never yields a stage outside the lifecycle tables. | Test |
-| FR-012-AC-6 | A failed, cancelled or timed-out attempt returns a typed result carrying the session summary, the child outcome (not spawned, exited with its failure class, signalled or timed out) and, when present, the Response. The failure class comes only from the signing machine's class table, with unknown_failure otherwise. The result is a refusal with code attempt_failed, cancelled or timeout, and a missing signature is never reported as a storage failure. | Test |
+| FR-012-AC-6 | A failed, cancelled or timed-out attempt returns a typed result carrying the session summary, the child outcome (not spawned, exited with its failure class, signalled or timed out) and, when present, the Response. The failure class comes only from the signing machine's class table, with unknown_failure otherwise. The result is a refusal with code attempt_failed, cancelled or timeout. Neither a missing signature nor any other failure to read a file the child was to make is reported as a storage failure. | Test |
 
 ## Dependencies
 

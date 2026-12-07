@@ -22,6 +22,7 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 | request_signers_match_enrollment | Boolean | 1..1 | |
 | request_claim_owned | Boolean | 1..1 | |
 | request_window_open | Boolean | 1..1 | |
+| own_child_returned | Boolean | 1..1 | |
 | exact_identity_matches | Boolean | 1..1 | |
 | exact_tool_matches | Boolean | 1..1 | |
 | signer_capability_available | Boolean | 1..1 | |
@@ -44,6 +45,8 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 - `earlier_steps_verified`: every earlier step's signature digest is saved and its file unchanged
 - `principal_trusted`: observed fingerprint is the current step's enrolled key
 - `required_flags_present`: the primary's mode flags; always true for the companion
+- `own_child_returned`: this invocation holds the result of the attempt's child; false for every reconciliation
+- `prompt_route_admissible`: for the local route, standard input, output and error are terminals, the controlling terminal `/dev/tty` opens and the wait limit is not zero
 
 ## Invariants
 
@@ -80,7 +83,7 @@ self.exact_request_matches and self.exact_identity_matches and self.render_bindi
 ### VerificationGuard
 
 ```quire
-self.exact_request_matches and self.exact_identity_matches and self.render_binding_matches and self.signature_valid and self.principal_trusted and self.observed_key_type_matches and self.required_flags_present and self.last_step and self.earlier_steps_verified
+self.exact_request_matches and self.exact_identity_matches and self.render_binding_matches and self.signature_valid and self.principal_trusted and self.observed_key_type_matches and self.required_flags_present and self.last_step and self.earlier_steps_verified and (self.own_child_returned or self.request_window_open)
 ```
 
 ### RetryGuard
@@ -197,9 +200,17 @@ Interruption between two signatures leaves one of these durable states, each wit
 | step 2 failed with no signature | observed_failure or unknown_interaction, step 2 | retry into partially_signed while the window is open, or archive |
 | step 2 signature refused | observed_failure, step 2 | archive; a new request |
 
+## Reconciliation
+
+A reconciliation holds the session lock, so no live Signet process owns the attempt. On `awaiting_human` it therefore first saves `interrupted`, to `unknown_interaction`, and only then inspects the artifacts. A refusal from the inspection, such as a changed policy, a removed earlier signature or an unreadable signature, leaves `unknown_interaction`, which offers archive; a good late signature still reaches `partially_signed` or `verified` in the same call. On `not_started`, `partially_signed` and `verified` reconciliation writes nothing.
+
+A reconciliation after the request window has closed never records `verified`: a signature found then may have been made after expiry. The signature file is kept, no Response is written, the refusal is `policy/request` and the way out is archive and a new request. A session already `verified` stays so when its window closes; the receiver's own window check still applies.
+
 ## Attempts
 
-`operation_id` names one attempt of the current step. It is fixed from `begin` until the step returns to `not_started` or `partially_signed`. Both returns, `child_not_spawned` and `retry`, assign a new `operation_id` in the same save, so a ticket or completion bound to the earlier id is refused. `session_id` and the request claim do not change.
+`operation_id` names one attempt of the current step. It is fixed from `begin` until that step ends. `child_not_spawned`, `retry` and `step_verified` each assign a new `operation_id` in the same save, so a ticket or completion bound to the earlier id is refused and the next attempt has its own paths. `session_id` and the request claim do not change.
+
+Each step records its own operator action. A report addresses the current step's attempt when it has begun, else the last verified step; a retry and a later step start with `unknown`.
 
 A retry is a human action: one explicit command or menu choice, never a loop, a timer, a resume or a reconciliation. It is admitted only while the request window is open and the current attempt has no signature. It repeats the current step only; earlier verified steps keep their signatures. A signature that was produced and refused, including for a missing presence flag or a key type that differs from the enrolled one, ends the request: it can only be archived. The receiver consumes a request's nonce once, so a second attempt cannot produce a second acceptance.
 
@@ -209,18 +220,21 @@ The wait limit of NFR-001-AC-3 ends an attempt by the `interrupted` trigger with
 
 ## Failure Classes
 
-A signing child that exits nonzero yields one class. Each stderr line is compared, after removing its line ending including a carriage return, as a whole line with the class lines below, under Signet's own arguments, environment and verbosity. Output holding exactly one distinct class line has that class, and its other lines are ignored. No class line, or two different ones, is `unknown_failure`. A class informs the operator and selects no transition and no guard.
+A signing or key-generation child that exits nonzero yields one class. Each stderr line is compared, after removing its line ending including a carriage return, as a whole line with the class lines below, under Signet's own arguments, environment and verbosity. Output holding exactly one distinct class line has that class, and its other lines are ignored. No class line, or two different ones, is `unknown_failure`. A class informs the operator and selects no transition and no guard.
 
 | Class | Whole line | Layer |
 |---|---|---|
 | provider_missing | `No FIDO SecurityKeyProvider specified` | provider |
 | provider_unsupported | `internal security key support not enabled` | provider |
 | device_not_found | `Couldn't sign message: device not found` | device |
+| device_not_found | `Key enrollment failed: device not found`, from key generation | device |
 | pin_or_action_refused | `Couldn't sign message: incorrect passphrase supplied to decrypt private key` | device |
+| pin_or_action_refused | a line beginning `Load key "` and ending `": incorrect passphrase supplied to decrypt private key` | identity |
 | unsupported_feature | `Couldn't sign message: requested feature not supported` | device |
 | unknown_failure | no class line, for example `Couldn't sign message: invalid format` alone | tool |
 
-- `pin_or_action_refused` covers a wrong PIN and a refused user action: OpenSSH reports both with that one line. The operator is told the authenticator refused, not that the PIN was wrong, and that a wrong PIN spends one of its retries. For a companion step the same line means a wrong file passphrase; its layer is then the key file, reported as identity.
+- `pin_or_action_refused` covers a wrong PIN and a refused user action: OpenSSH reports both with that one line. The operator is told the authenticator refused, not that the PIN was wrong, and that a wrong PIN spends one of its retries.
+- A wrong passphrase of a key file, the companion's included, is the `Load key` line: its layer is the key file, reported as identity. Only its fixed beginning and end are compared, because OpenSSH escapes bytes of the quoted path.
 - `device_not_found` covers no authenticator and, for a touch-only key, another authenticator.
 - Removing the device while it signs, a touch that times out on the device and a blocked PIN are all reported as `invalid format`, which is `unknown_failure` and cannot be told apart.
 - `provider_missing` is followed by an `invalid format` line, which is not a class line.

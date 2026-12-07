@@ -54,8 +54,8 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-032 | + enroll touch, user verification, no-touch | ready_to_publish | - | session, handle | publish | enrollment.BeginGuard | FR-005-AC-2 | D |
 | PM-033 | + enrollment.identity_observed after interruption | ready_to_publish | - | session, key | publish | IdentityGuard | FR-004-AC-2 | U |
 | PM-034 | - key present but changed, unreadable or symlinked | unchanged | identity/identity | unchanged | archive | IdentityGuard | FR-004-AC-3, FR-004-AC-6 | U |
-| PM-035 | - enrollment.identity_absent after an attempt | unknown_interaction | interrupted/session | session | archive | - | FR-004-AC-9 | U |
-| PM-036 | + enrollment.identity_imported exact native key after the companion step | ready_to_publish | - | session | publish | ImportGuard | FR-005-AC-14 | U |
+| PM-035 | - enrollment.identity_absent after an attempt | unknown_interaction; observed_failure stays | interrupted/session | session | archive | - | FR-004-AC-9 | U |
+| PM-036 | + enrollment.identity_imported exact native key after the companion step; guard and save, the end-to-end success is MQ-9 | ready_to_publish | - | session | publish | ImportGuard | FR-005-AC-14 | D |
 | PM-037 | - import of any other key type, symlink or fingerprint mismatch | no session | identity/identity | nothing | select the exact identity | ImportGuard | FR-005-AC-15, FR-005-AC-13 | U |
 | PM-048 | - import while the native capability is unavailable | no session | unavailable/provider | nothing | none on this host | ImportGuard | FR-005-AC-7 | U |
 | PM-038 | + enrollment.begin_publish and policy.write_first_file, write_second_file, enrollment.publish_complete | published, policy configured | - | policy pair | - | PublishGuard, WriteGuard, BindGuard, PublishedGuard | FR-004-AC-10, FR-005-AC-5 | U |
@@ -64,18 +64,18 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-041 | - policy directory not private or a symlink | unchanged | artifact/policy | unchanged | fix permissions | WriteGuard | NFR-001-AC-1 | U |
 | PM-042 | - crash or write failure between the two files; enrollment.publish_incomplete | publishing, policy incomplete | storage/policy | first file | publish continuation | BindGuard | FR-004-AC-10 | F |
 | PM-043 | - second file differs from the intent | publishing, policy damaged | artifact/policy | both files | manual reset of the directory | BindGuard, PublishedGuard | FR-004-AC-10 | U |
-| PM-044 | - policy.observe_damage: edited, truncated or missing file later | policy damaged | artifact/policy | unchanged | manual reset | BindGuard | FR-005-AC-3 | U |
+| PM-044 | - policy.observe_damage: edited, truncated or missing file later; the observation. An operation refused for it reports policy/policy | policy damaged | artifact/policy | unchanged | manual reset | BindGuard | FR-005-AC-3 | U |
 | PM-045 | - disk full while writing a policy file | publishing | storage/policy | no partial file | free space, continue | WriteGuard | FR-004-AC-17 | F |
 | PM-190 | + dual enrollment: enrollment.begin and step_identity_observed for the companion, begin and identity_observed for the yubikey primary | partially_enrolled, then ready_to_publish | - | session, two keys | publish | BeginGuard, StepIdentityGuard, IdentityGuard | FR-015-AC-3, FR-004-AC-25 | D |
 | PM-191 | - key type the mode does not admit, undeclared class, rejected type, second key of a role, companion beside a software primary or of a classical type | no session | invalid/request | nothing | correct the route | plan_admitted | FR-015-AC-1 | U |
 | PM-192 | - macos_native primary, or a macos_se_biometric or windows_hello_tpm declaration, without a companion | no session | invalid/request | nothing | add a companion | plan_admitted | FR-015-AC-2 | U |
 | PM-193 | - generated or imported public key of another type than the plan | unchanged stage | identity/identity | session | archive and enroll again | StepIdentityGuard, IdentityGuard, ImportGuard | FR-015-AC-4 | U |
-| PM-194 | - companion key opens with an empty passphrase | unchanged stage | identity/identity | session, key | archive and enroll again | StepIdentityGuard | FR-015-AC-5 | U |
-| PM-195 | - process dies after the companion identity is recorded | partially_enrolled | - | session, companion key | generate or import the primary, or archive | - | FR-004-AC-25 | F |
+| PM-194 | - companion key opens with an empty passphrase | unchanged stage | identity/identity | session, key | archive and enroll again | StepIdentityGuard | FR-015-AC-5 | D |
+| PM-195 | - process dies after the companion identity is recorded | partially_enrolled | - | session, companion key | generate or import the primary, or archive | - | FR-004-AC-25 | D |
 | PM-196 | - primary generation fails or times out after the companion is recorded | observed_failure or unknown_interaction, step 2 | attempt_failed/device or timeout/tool | session, companion key | reconcile or archive and enroll again | - | FR-005-AC-16, FR-004-AC-25 | D |
-| PM-197 | + dual native enrollment: companion generated, then enrollment.identity_imported of the native primary | ready_to_publish | - | session | publish | ImportGuard | FR-015-AC-3, FR-005-AC-14 | U |
-| PM-198 | + publication of a dual enrollment | published, policy configured | - | two allowed-signers lines, Enrollment v2 | trust export | PublishGuard, PublishedGuard | FR-015-AC-6 | U |
-| PM-199 | - publish or trust export from partially_enrolled | unchanged | interrupted/session | unchanged | enroll the next key | offered | FR-004-AC-25, FR-012-AC-1 | U |
+| PM-197 | + dual native enrollment: companion generated, then enrollment.identity_imported of the native primary; guard and save, the end-to-end success is MQ-9 | ready_to_publish | - | session | publish | ImportGuard | FR-015-AC-3, FR-005-AC-14 | D |
+| PM-198 | + publication of a dual enrollment | published, policy configured | - | two allowed-signers lines, Enrollment v2 | trust export | PublishGuard, PublishedGuard | FR-015-AC-6 | D |
+| PM-199 | - publish or trust export from partially_enrolled | unchanged | interrupted/session | unchanged | enroll the next key | offered | FR-004-AC-25, FR-012-AC-1 | D |
 | PM-238 | + setup and enrollment state each key's tier; the native route states classical_256 and its companion | no saved state | - | nothing | - | - | FR-005-AC-17 | U |
 
 ### Request creation
@@ -111,6 +111,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-063 | - identity, request, tool or policy changed | not_started | identity/identity | unchanged | restore or archive | signing.BeginGuard | FR-004-AC-3, FR-004-AC-8 | U |
 | PM-064 | - capability lost between preparation and commit | not_started | unavailable/provider | unchanged | fix tool | signing.BeginGuard | FR-004-AC-13, FR-013-AC-2, FR-005-AC-12 | U |
 | PM-065 | - no local terminal, or a zero wait limit from a library caller | not_started | terminal/terminal | unchanged | use a terminal | signing.BeginGuard | FR-004-AC-16 | U |
+| PM-244 | - standard streams are terminals but there is no controlling terminal | not_started, or no session | terminal/terminal | unchanged | use a terminal | prompt_route_admissible | NFR-001-AC-2 | U |
 | PM-066 | - signature present at the attempt's path before begin | not_started | artifact/session | unchanged | archive | signing.BeginGuard | FR-004-AC-18 | U |
 | PM-067 | - second process holds the session | unchanged | locked/session | unchanged | wait | session lock | FR-004-AC-4 | U |
 | PM-068 | - begin cannot be saved | not_started | storage/session | unchanged | free space | durable begin | FR-011-AC-1 | F |
@@ -144,20 +145,21 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-091 | - reconcile of an attempt whose child did start never returns it to not_started | unchanged | - | record | reconcile, retry | NotSpawnedGuard | FR-004-AC-16 | U |
 | PM-200 | + dual signing: signing.begin and step_verified for the companion, begin and signature_verified for the primary | partially_signed, then verified | - | two signatures, record | write response | BeginGuard, StepVerifiedGuard, VerificationGuard | FR-015-AC-8, FR-015-AC-10 | D |
 | PM-201 | - request whose signers differ from the enrollment: missing companion, other order, type or fingerprint | no session | identity/identity | nothing | new request | request_signers_match_enrollment | FR-015-AC-7, FR-004-AC-13 | U |
-| PM-202 | - partial dual signing: process dies after the companion signature verified | partially_signed | - | companion signature, record | sign the primary step, or archive | - | FR-004-AC-24 | F |
-| PM-203 | - partial dual signing: response or evidence asked for in partially_signed | unchanged | interrupted/session | no output | sign the next step | verified | FR-015-AC-10, FR-008-AC-2 | U |
-| PM-204 | - window closes while partially_signed, then begin of the primary step | partially_signed | policy/request | unchanged | archive; new request | signing.BeginGuard | FR-004-AC-15 | U |
+| PM-202 | - partial dual signing: process dies after the companion signature verified | partially_signed | - | companion signature, record | sign the primary step, or archive | - | FR-004-AC-24 | D |
+| PM-203 | - partial dual signing: response or evidence asked for in partially_signed | unchanged | interrupted/session | no output | sign the next step | verified | FR-015-AC-10, FR-008-AC-2 | D |
+| PM-204 | - window closes while partially_signed, then begin of the primary step | partially_signed | policy/request | unchanged | archive; new request | signing.BeginGuard | FR-004-AC-15 | D |
 | PM-205 | - primary step fails without a signature; signing.retry | partially_signed, new operation id, companion kept | - | record | sign | LaterRetryGuard | FR-004-AC-21 | D |
-| PM-206 | - companion step: wrong file passphrase | observed_failure, step 1 | attempt_failed/identity | record | retry | failure classes | FR-012-AC-6 | U |
-| PM-207 | - a step's signature made by the other enrolled key, or with another observed key type | observed_failure | identity/identity | signature kept | archive; new request | StepVerifiedGuard, VerificationGuard | FR-015-AC-9 | U |
-| PM-208 | - earlier step's signature changed or removed before the next step | unchanged | artifact/session | unchanged | archive | signing.BeginGuard | FR-004-AC-8 | U |
-| PM-209 | - signing.child_not_spawned at the primary step | partially_signed, new operation id | unavailable/tool | unchanged | sign again | LaterNotSpawnedGuard | FR-004-AC-16 | U |
+| PM-206 | - companion step: wrong file passphrase | observed_failure, step 1 | attempt_failed/identity | record | retry | failure classes | FR-012-AC-6 | D |
+| PM-207 | - a step's signature made by the other enrolled key, or with another observed key type | observed_failure | identity/identity | signature kept | archive; new request | StepVerifiedGuard, VerificationGuard | FR-015-AC-9 | D |
+| PM-208 | - earlier step's signature changed or removed before the next step | unchanged | artifact/session | unchanged | archive | signing.BeginGuard | FR-004-AC-8 | D |
+| PM-209 | - signing.child_not_spawned at the primary step | partially_signed, new operation id | unavailable/tool | unchanged | sign again | LaterNotSpawnedGuard | FR-004-AC-16 | D |
 
 ### Reconcile, report, response, evidence, archive, status
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-100 | + reconcile finds a late signature | verified | - | record | write response | VerificationGuard | FR-004-AC-3 | U |
+| PM-245 | - reconcile finds the last signature after the window closed | unknown_interaction or unchanged | policy/request | signature kept | archive; new request | VerificationGuard | FR-004-AC-26 | U |
 | PM-101 | + reconcile of verified or published | unchanged, observation returned | - | no change | - | read view | FR-004-AC-9, FR-013-AC-6 | U |
 | PM-102 | - reconcile after a tool or policy change | verified stays verified | identity/policy in the observation | no change | restore policy | read view | FR-004-AC-19, FR-004-AC-9 | U |
 | PM-103 | + report after an attempt | unchanged stage | - | record | - | begun attempt | FR-004-AC-5, FR-004-AC-20 | U |
@@ -170,8 +172,9 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-116 | + archive an enrollment stuck in publishing | archived; policy incomplete | - | moved intact, policy untouched | manual reset of the directory | offered | FR-004-AC-22 | U |
 | PM-110 | - archive during an attempt or while locked | unchanged | locked/session or interrupted/session | unchanged | reconcile first | offered | FR-004-AC-22 | U |
 | PM-111 | - crash during archive | live or archived, never both | storage/session | whole | repeat | atomic move | FR-004-AC-17, FR-004-AC-22 | F |
+| PM-246 | - a process that opened the session before its archive locks it afterwards | archived, unchanged | interrupted/session | unchanged | list again | session lock | FR-004-AC-22 | F |
 | PM-112 | + status and list | unchanged | - | no change | - | read view | FR-006-AC-6 | U |
-| PM-113 | - corrupt, missing, oversized, symlinked or unknown-version record | listed as its own entry | artifact/session | unchanged | archive | strict open | FR-004-AC-6, FR-006-AC-6 | U |
+| PM-113 | - corrupt, missing, oversized or symlinked record | listed as its own entry | artifact/session | unchanged | archive | strict open | FR-004-AC-6, FR-006-AC-6 | U |
 | PM-114 | - observed artifact removed or changed | unchanged | artifact/session | unchanged | archive | artifact digests | FR-004-AC-8, FR-004-AC-11 | U |
 | PM-115 | - undeclared kind, stage and event combination | unchanged | interrupted/session | unchanged | offered operation | transition table | FR-004-AC-7 | U |
 | PM-117 | + offered operations and next action for each saved session | unchanged | - | no change | - | offered | FR-012-AC-1, FR-012-AC-3 | U |

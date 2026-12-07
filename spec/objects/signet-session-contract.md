@@ -41,7 +41,7 @@ operations:
   - name: retry
     inputs: [session]
     output: Session
-    semantics: explicit human request; return a failed attempt without a signature to not_started with a new operation_id
+    semantics: explicit human request; return a failed attempt without a signature to not_started, or for a later step to partially_signed, with a new operation_id
   - name: archive
     inputs: [session_id]
     output: ArchivedSession
@@ -75,7 +75,7 @@ operations:
     output: PolicyState
     semantics: create a verifier policy after the receiver's own expected fingerprint and mode for every key match
 invariants:
-  - session_id never changes; operation_id changes only with a return to not_started
+  - session_id never changes; operation_id changes only when a step ends without or after its attempt, by child_not_spawned, retry or a verified or observed step
   - selected request, identity and tool/provider references never change
   - observed public-key and signature digests never change
   - operator_action is never inferred from command exit, signature or flags
@@ -108,7 +108,7 @@ Returns: Session[1..1]
 
 An `OfferedOperations` answer lists each operation of the tables below with either admission or the typed refusal. A `SessionEntry` is a session id with either its summary (kind, stage, next action) or the typed refusal that made it unreadable or busy. `archive` returns an `ArchivedSession`: the archived session id and location. `PolicyState` is the state of the local policy machine.
 
-`SessionRecord` version 2 persists operation kind, stage, exact UUIDs, tool/provider provenance, the ordered step list and `ArtifactManifest`; no other version is read. Enrollment manifests declare `keys/<role>/key` and `keys/<role>/key.pub` for each generated key of the plan. Signing manifests declare, for each attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`, and the step list records which attempt's signature verified each step. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths and the recorded verified attempts of earlier steps are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity, request and the step list already selected; a Request whose signers differ from the enrollment creates no session. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
+`SessionRecord` version 2 persists operation kind, stage, exact UUIDs, tool/provider provenance, the ordered step list and `ArtifactManifest`; no other version is read. Enrollment manifests declare `keys/<role>/key` and `keys/<role>/key.pub` for each generated key of the plan. Signing manifests declare, for each attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`, and the step list records which attempt's signature verified each step. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths and the recorded verified attempts of earlier steps are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference when the session is created, after observing them, and observe them again at the import step; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity, request and the step list already selected; a Request whose signers differ from the enrollment creates no session. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
 ### reconcile
 
@@ -154,7 +154,7 @@ Grades a Response as `accept` does, under the receiver's current enrollment, the
 
 Returns: Session[1..1]
 
-For generation and signing all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. For a signing child the parent passes the child's stderr through to the terminal unchanged as it arrives and matches whole lines against the failure classes of the signing machine; only the class is kept. No transcripts, secret pipes, credential environment or caches exist. The wait has the monotonic limit of NFR-001-AC-3. Parent always regains/restores terminal ownership after success, failure, spawn error, Ctrl-C and expiry; child is reaped before return. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
+For generation and signing all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. The controlling terminal `/dev/tty` must open. For a generation or signing child the parent passes the child's stderr through to the terminal unchanged as it arrives and matches whole lines against the failure classes of the signing machine; only the class is kept. No transcripts, secret pipes, credential environment or caches exist. The wait has the monotonic limit of NFR-001-AC-3. Parent always regains/restores terminal ownership after success, failure, spawn error, Ctrl-C and expiry; child is reaped before return. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
 
 ## Features
 
@@ -173,13 +173,13 @@ Two core tables answer this for every driver: one for saved sessions and one, be
 | Kind and stage | sign | generate or import | reconcile | publish | report | response | evidence | retry | archive |
 |---|---|---|---|---|---|---|---|---|---|
 | sign, not_started | offered | - | offered | - | - | - | - | - | offered |
-| sign, partially_signed | offered | - | offered | - | - | - | - | - | offered |
+| sign, partially_signed | offered | - | offered | - | offered | - | - | - | offered |
 | sign, awaiting_human | - | - | offered | - | offered | - | - | - | - |
 | sign, observed_success | - | - | offered | - | offered | - | - | - | offered |
 | sign, observed_failure or unknown_interaction | - | - | offered | - | offered | - | - | offered | offered |
 | sign, verified | - | - | offered | - | offered | offered | offered | - | offered |
 | enroll, not_started | - | offered | - | - | - | - | - | - | offered |
-| enroll, partially_enrolled | - | offered | offered | - | - | - | - | - | offered |
+| enroll, partially_enrolled | - | offered | offered | - | offered | - | - | - | offered |
 | enroll, awaiting_human | - | - | offered | - | offered | - | - | - | - |
 | enroll, observed or unknown | - | - | offered | - | offered | - | - | - | offered |
 | enroll, ready_to_publish | - | - | offered | offered | - | - | - | - | offered |
