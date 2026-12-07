@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Private, locked, atomic session storage and verifier-owned nonce consumption.
+//! Private, locked, atomic session storage.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::openssh::{SignerMode, Verification};
+use crate::authenticator::AuthenticatorClass;
+use crate::capability::SignerCapability;
+use crate::enrollment::Enrollment;
+use crate::identity::{IdentityPolicy, LocalPolicy};
+use crate::keys::{KeyType, SignerMode};
+use crate::openssh::OpenSsh;
+use crate::openssh::Verification;
 use crate::statement::{decode, digest, Request, MAX_INPUT};
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 const REQUEST_ARTIFACT: &str = "request.json";
 const SIGNATURE_ARTIFACT: &str = "request.json.sig";
 const KEY_ARTIFACT: &str = "key";
 const PUBLIC_KEY_ARTIFACT: &str = "key.pub";
+/// Version of the session record; no other version is read.
+pub const SESSION_VERSION: u32 = 2;
 
 /// A durable operation's kind.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -151,6 +159,7 @@ pub fn next_stage(kind: OperationKind, from: Stage, event: Transition) -> Result
         _ => {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "event is forbidden in this operation state",
             ))
         }
@@ -230,7 +239,7 @@ pub struct Provenance {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRecord {
-    /// Exactly version one.
+    /// Exactly [`SESSION_VERSION`].
     pub version: u32,
     /// Random session identifier, also the directory name.
     pub session_id: Uuid,
@@ -242,6 +251,10 @@ pub struct SessionRecord {
     pub stage: Stage,
     /// Declared route.
     pub mode: SignerMode,
+    /// Planned key type, fixed at creation.
+    pub key_type: KeyType,
+    /// Declared class, fixed at creation.
+    pub declared_class: AuthenticatorClass,
     /// Literal enrolled principal.
     pub principal: String,
     /// Expected exact identity; absent until enrollment reconciles.
@@ -272,7 +285,7 @@ pub struct SessionRecord {
 /// Locked private operation directory; dropping releases the kernel lock.
 pub struct Session {
     directory: PathBuf,
-    _lock: File,
+    _lock: FileLock,
     /// Current strict checkpoint, persisted explicitly by save.
     record: SessionRecord,
     persisted: SessionRecord,
@@ -285,7 +298,24 @@ impl Session {
     pub(crate) fn record_mut(&mut self) -> &mut SessionRecord {
         &mut self.record
     }
+    /// The begin transition, which only a signer capability for this
+    /// session's tool, mode and key type opens.
+    #[implements("FR-005-AC-12")]
+    pub(crate) fn begin(&mut self, tool: &OpenSsh, capability: &SignerCapability) -> Result<()> {
+        capability.check(tool, self.record.mode, self.record.key_type)?;
+        self.advance(Transition::Begin)
+    }
     pub(crate) fn transition(&mut self, event: Transition) -> Result<()> {
+        if event == Transition::Begin {
+            return Err(Error::new(
+                ErrorCode::Interrupted,
+                ErrorLayer::Session,
+                "begin needs a signer capability",
+            ));
+        }
+        self.advance(event)
+    }
+    fn advance(&mut self, event: Transition) -> Result<()> {
         self.record.stage = next_stage(self.record.kind, self.record.stage, event)?;
         Ok(())
     }
@@ -298,16 +328,17 @@ impl Session {
     /// Create a new unique directory and its checkpoint under a private root.
     #[implements("FR-004-AC-1", "FR-004-AC-4", "NFR-001-AC-1")]
     pub(crate) fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
-        private_dir(root)?;
+        private_dir(root, ErrorLayer::Session)?;
         if record.session_id.is_nil() {
             record.session_id = Uuid::new_v4();
         }
         let directory = root.join(record.session_id.to_string());
-        private_dir(&directory)?;
-        let lock = lock_file(&directory.join("lock"))?;
+        private_dir(&directory, ErrorLayer::Session)?;
+        let lock = lock_file(&directory.join("lock"), ErrorLayer::Session)?;
         if record.stage != Stage::NotStarted {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "new sessions must be not_started",
             ));
         }
@@ -324,14 +355,21 @@ impl Session {
     /// Open and exclusively lock a session. UUID selection prevents traversal.
     #[implements("FR-004-AC-4", "FR-004-AC-6", "FR-004-AC-11")]
     pub fn open(root: &Path, id: Uuid) -> Result<Self> {
-        check_private(root, true)?;
+        check_private(root, true, ErrorLayer::Session)?;
         let directory = root.join(id.to_string());
-        check_private(&directory, true)?;
-        let lock = lock_file(&directory.join("lock"))?;
-        let record: SessionRecord = decode(&read_private(&directory.join("session.json"))?)?;
-        if record.version != 1 || record.session_id != id || record.operation_id.is_nil() {
+        check_private(&directory, true, ErrorLayer::Session)?;
+        let lock = lock_file(&directory.join("lock"), ErrorLayer::Session)?;
+        let record: SessionRecord = decode(
+            &read_private(&directory.join("session.json"), ErrorLayer::Session)?,
+            ErrorLayer::Session,
+        )?;
+        if record.version != SESSION_VERSION
+            || record.session_id != id
+            || record.operation_id.is_nil()
+        {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "unsupported or mismatched session identity",
             ));
         }
@@ -368,19 +406,25 @@ impl Session {
     /// Refuse a signing session that does not own its exact durable request claim.
     #[implements("FR-004-AC-12")]
     pub(crate) fn check_request_claim(&self) -> Result<()> {
-        let digest = self
-            .record
-            .request_digest
-            .as_deref()
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request digest missing"))?;
-        let root = self
-            .directory
-            .parent()
-            .ok_or_else(|| Error::new(ErrorCode::Artifact, "session root missing"))?;
-        let owner = read_private(&request_claim_path(root,digest)).map_err(|_| Error::new(ErrorCode::Interrupted,"exact request claim is absent or malformed; signing requires operator reconciliation"))?;
+        let digest = self.record.request_digest.as_deref().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Session,
+                "signing request digest missing",
+            )
+        })?;
+        let root = self.directory.parent().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Artifact,
+                ErrorLayer::Session,
+                "session root missing",
+            )
+        })?;
+        let owner = read_private(&request_claim_path(root,digest), ErrorLayer::Session).map_err(|_| Error::new(ErrorCode::Interrupted, ErrorLayer::Session,"exact request claim is absent or malformed; signing requires operator reconciliation"))?;
         if owner != self.record.session_id.to_string().as_bytes() {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "exact request claim belongs to another session",
             ));
         }
@@ -392,15 +436,18 @@ impl Session {
             self.check_artifacts()?;
         }
         if self.record.stage == Stage::Published {
-            let intent = self
-                .record
-                .publication
-                .as_ref()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "published intent missing"))?;
+            let intent = self.record.publication.as_ref().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Session,
+                    "published intent missing",
+                )
+            })?;
             let actual = LocalPolicy::new(&intent.directory).snapshot()?;
             if self.record.enrollment.as_ref() != Some(&actual.enrollment) {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Policy,
                     "published policy differs from terminal checkpoint",
                 ));
             }
@@ -418,6 +465,8 @@ impl Session {
             || old.operation_id != new.operation_id
             || old.kind != new.kind
             || old.mode != new.mode
+            || old.key_type != new.key_type
+            || old.declared_class != new.declared_class
             || old.principal != new.principal
             || old.request != new.request
             || old.request_digest != new.request_digest
@@ -438,29 +487,23 @@ impl Session {
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Session,
                 "selected session references or observed artifacts changed",
             ));
         }
-        if let Some(previous) = &old.enrollment {
-            let mut expected = previous.clone();
-            if expected.allowed_signers_digest.is_empty() && old.publication.is_some() {
-                if let Some(publication) = &old.publication {
-                    expected.allowed_signers_digest = publication.allowed_signers_digest.clone();
-                }
-            }
-            if new.enrollment.as_ref() != Some(previous)
-                && new.enrollment.as_ref() != Some(&expected)
-            {
-                return Err(Error::new(
-                    ErrorCode::Identity,
-                    "selected enrollment identity changed",
-                ));
-            }
+        if old.enrollment.is_some() && old.enrollment != new.enrollment {
+            return Err(Error::new(
+                ErrorCode::Identity,
+                ErrorLayer::Session,
+                "selected enrollment identity changed",
+            ));
         }
         self.check_terminal_artifacts()?;
         atomic_write(
             &self.directory.join("session.json"),
-            &serde_json::to_vec_pretty(&self.record)?,
+            &serde_json::to_vec_pretty(&self.record)
+                .map_err(Error::json_at(ErrorLayer::Session))?,
+            ErrorLayer::Session,
         )?;
         self.persisted = self.record.clone();
         Ok(())
@@ -469,10 +512,13 @@ impl Session {
     #[implements("FR-004-AC-3", "FR-004-AC-6", "FR-004-AC-8")]
     pub fn check_artifacts(&self) -> Result<()> {
         if let Some(request) = &self.record.request {
-            let expected = request.signing_bytes()?;
-            let actual = read_private(&self.payload_path()).map_err(|_| {
+            let expected = request
+                .signing_bytes()
+                .map_err(|error| error.at(ErrorLayer::Session))?;
+            let actual = read_private(&self.payload_path(), ErrorLayer::Session).map_err(|_| {
                 Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "immutable request artifact disappeared or is inaccessible",
                 )
             })?;
@@ -481,43 +527,67 @@ impl Session {
             {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "immutable request artifact differs",
                 ));
             }
         }
         if let Some(expected) = &self.record.signature_digest {
-            if digest(&read_private(&self.signature_path()).map_err(|_| {
-                Error::new(
-                    ErrorCode::Artifact,
-                    "observed signature disappeared or is inaccessible",
-                )
-            })?) != *expected
+            if digest(
+                &read_private(&self.signature_path(), ErrorLayer::Session).map_err(|_| {
+                    Error::new(
+                        ErrorCode::Artifact,
+                        ErrorLayer::Session,
+                        "observed signature disappeared or is inaccessible",
+                    )
+                })?,
+            ) != *expected
             {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "observed signature artifact differs",
                 ));
             }
         }
         if let Some(expected) = &self.record.public_key_digest {
             let enrollment = self.record.enrollment.as_ref().ok_or_else(|| {
-                Error::new(ErrorCode::Identity, "observed public identity missing")
+                Error::new(
+                    ErrorCode::Identity,
+                    ErrorLayer::Session,
+                    "observed public identity missing",
+                )
             })?;
-            let metadata = fs::symlink_metadata(&enrollment.public_key).map_err(|_| {
-                Error::new(ErrorCode::Artifact, "observed public identity disappeared")
-            })?;
+            let metadata =
+                fs::symlink_metadata(&enrollment.primary().public_key).map_err(|_| {
+                    Error::new(
+                        ErrorCode::Artifact,
+                        ErrorLayer::Session,
+                        "observed public identity disappeared",
+                    )
+                })?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "observed public identity must remain a regular nonsymlink file",
                 ));
             }
-            if digest(&read_bounded(&enrollment.public_key).map_err(|_| {
-                Error::new(ErrorCode::Artifact, "observed public identity disappeared")
-            })?) != *expected
+            if digest(
+                &read_bounded(&enrollment.primary().public_key, ErrorLayer::Session).map_err(
+                    |_| {
+                        Error::new(
+                            ErrorCode::Artifact,
+                            ErrorLayer::Session,
+                            "observed public identity disappeared",
+                        )
+                    },
+                )?,
+            ) != *expected
             {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "observed public identity bytes changed",
                 ));
             }
@@ -528,8 +598,9 @@ impl Session {
 
 #[implements("FR-004-AC-6", "FR-004-AC-8", "FR-004-AC-11")]
 fn validate_record(record: &SessionRecord) -> Result<()> {
-    crate::statement::validate_atom(&record.principal)?;
-    if record.version != 1
+    crate::statement::validate_atom(&record.principal)
+        .map_err(|error| error.at(ErrorLayer::Session))?;
+    if record.version != SESSION_VERSION
         || record.operation_id.is_nil()
         || record.artifacts != ArtifactManifest::for_kind(record.kind)
         || !record.provenance.keygen.is_absolute()
@@ -541,20 +612,20 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Session,
             "session version, identity, provenance or artifact manifest invalid",
         ));
     }
     if let Some(enrollment) = &record.enrollment {
-        if enrollment.version != 1
-            || enrollment.principal != record.principal
-            || enrollment.mode != record.mode
-            || enrollment.declared_class != record.mode.declared_class()
-            || !enrollment.handle.is_absolute()
-            || !enrollment.public_key.is_absolute()
-            || !crate::statement::is_fingerprint(&enrollment.fingerprint)
+        let key = &enrollment.primary().public;
+        if enrollment.principal() != record.principal
+            || key.mode != record.mode
+            || key.key_type != record.key_type
+            || key.declared_class != record.declared_class
         {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Session,
                 "session enrollment identity mismatch",
             ));
         }
@@ -569,6 +640,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
             {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Session,
                     "enrollment has signing-only fields or state",
                 ));
             }
@@ -579,6 +651,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
             {
                 return Err(Error::new(
                     ErrorCode::Identity,
+                    ErrorLayer::Session,
                     "enrollment state requires exact identity",
                 ));
             }
@@ -587,23 +660,37 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
             {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Session,
                     "publication intent/state mismatch",
                 ));
             }
         }
         OperationKind::Sign => {
-            let request = record
-                .request
-                .as_ref()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "signing request missing"))?;
-            request.validate()?;
-            let enrollment = record
-                .enrollment
-                .as_ref()
-                .ok_or_else(|| Error::new(ErrorCode::Identity, "signing identity missing"))?;
-            if record.request_digest.as_deref() != Some(digest(&request.signing_bytes()?).as_str())
-                || enrollment.fingerprint != request.statement.signer_fingerprint
-                || record.principal != request.statement.principal
+            let request = record.request.as_ref().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Session,
+                    "signing request missing",
+                )
+            })?;
+            let enrollment = record.enrollment.as_ref().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Identity,
+                    ErrorLayer::Session,
+                    "signing identity missing",
+                )
+            })?;
+            if record.request_digest.as_deref()
+                != Some(
+                    digest(
+                        &request
+                            .signing_bytes()
+                            .map_err(|error| error.at(ErrorLayer::Session))?,
+                    )
+                    .as_str(),
+                )
+                || enrollment.signers() != request.statement().fields().signers
+                || record.principal != request.statement().fields().principal
                 || record.publication.is_some()
                 || matches!(
                     record.stage,
@@ -612,6 +699,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
             {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Session,
                     "signing fields, identity or stage mismatch",
                 ));
             }
@@ -623,6 +711,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
         {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "publication reference invalid",
             ));
         }
@@ -634,6 +723,7 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
         if !crate::statement::is_digest(observed) {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "observed artifact digest malformed",
             ));
         }
@@ -646,11 +736,16 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                     && v.principal_trusted
                     && v.check_exit == Some(0)
                     && v.verify_exit == Some(0)
-                    && v.fingerprint.as_ref() == record.enrollment.as_ref().map(|e| &e.fingerprint)
+                    && v.fingerprint.as_ref()
+                        == record
+                            .enrollment
+                            .as_ref()
+                            .map(|e| &e.primary().public.fingerprint)
             });
         if !complete {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "verified checkpoint lacks exact successful verification evidence",
             ));
         }
@@ -661,10 +756,11 @@ fn validate_record(record: &SessionRecord) -> Result<()> {
                 .enrollment
                 .as_ref()
                 .zip(record.publication.as_ref())
-                .is_some_and(|(e, p)| e.allowed_signers_digest == p.allowed_signers_digest);
+                .is_some_and(|(e, p)| e.allowed_signers_digest() == p.allowed_signers_digest);
         if !bound {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Session,
                 "published checkpoint lacks exact policy digest binding",
             ));
         }
@@ -677,7 +773,7 @@ pub(crate) fn request_claim_path(root: &Path, digest: &str) -> PathBuf {
 }
 /// Create/check a private directory without relaxing existing permissions.
 #[implements("NFR-001-AC-1")]
-pub fn private_dir(path: &Path) -> Result<()> {
+pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
     if !path.exists() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -686,20 +782,21 @@ pub fn private_dir(path: &Path) -> Result<()> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(path)?;
+        builder.create(path).map_err(Error::io_at(layer))?;
     }
-    check_private(path, true)
+    check_private(path, true, layer)
 }
 /// Reject symlinks and insecure existing files/directories before use.
 #[implements("FR-004-AC-6", "NFR-001-AC-1")]
-pub fn check_private(path: &Path, directory: bool) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+pub fn check_private(path: &Path, directory: bool, layer: ErrorLayer) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(Error::io_at(layer))?;
     if metadata.file_type().is_symlink()
         || (directory && !metadata.is_dir())
         || (!directory && !metadata.is_file())
     {
         return Err(Error::new(
             ErrorCode::Artifact,
+            layer,
             "private artifact is a symlink or has the wrong type",
         ));
     }
@@ -709,6 +806,7 @@ pub fn check_private(path: &Path, directory: bool) -> Result<()> {
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                layer,
                 "existing private storage has group/other permissions",
             ));
         }
@@ -717,6 +815,7 @@ pub fn check_private(path: &Path, directory: bool) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Unqualified,
+            layer,
             "private storage ACL qualification is pending on this platform",
         ));
     }
@@ -724,18 +823,23 @@ pub fn check_private(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 /// Read a bounded private public-data artifact, never a private key handle.
-pub fn read_private(path: &Path) -> Result<Vec<u8>> {
-    check_private(path, false)?;
-    read_bounded(path)
+pub fn read_private(path: &Path, layer: ErrorLayer) -> Result<Vec<u8>> {
+    check_private(path, false, layer)?;
+    read_bounded(path, layer)
 }
 /// Read bounded user-supplied public input.
-pub fn read_bounded(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)?;
+pub fn read_bounded(path: &Path, layer: ErrorLayer) -> Result<Vec<u8>> {
+    let file = File::open(path).map_err(Error::io_at(layer))?;
     let mut bytes = Vec::new();
     file.take(u64::try_from(MAX_INPUT).unwrap_or(u64::MAX) + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(Error::io_at(layer))?;
     if bytes.len() > MAX_INPUT {
-        return Err(Error::new(ErrorCode::Oversized, "file exceeds 1 MiB"));
+        return Err(Error::new(
+            ErrorCode::Oversized,
+            layer,
+            "file exceeds 1 MiB",
+        ));
     }
     Ok(bytes)
 }
@@ -751,137 +855,88 @@ fn options() -> OpenOptions {
 }
 /// Create a fresh private artifact; never overwrite an existing key/signature.
 #[implements("FR-005-AC-4", "NFR-001-AC-1")]
-pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = options().create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+pub fn write_new(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
+    let mut file = options()
+        .create_new(true)
+        .open(path)
+        .map_err(Error::io_at(layer))?;
+    file.write_all(bytes).map_err(Error::io_at(layer))?;
+    file.sync_all().map_err(Error::io_at(layer))?;
     Ok(())
 }
 /// Replace only one known session-owned checkpoint using a synced atomic rename.
 #[implements("FR-004-AC-1", "FR-005-AC-4")]
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::new(ErrorCode::Storage, "artifact needs a parent directory"))?;
+pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Storage,
+            layer,
+            "artifact needs a parent directory",
+        )
+    })?;
     if fs::symlink_metadata(path).is_ok() {
-        check_private(path, false)?;
+        check_private(path, false, layer)?;
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(Error::io_at(layer))?;
+    temporary.write_all(bytes).map_err(Error::io_at(layer))?;
     temporary
-        .persist(path)
-        .map_err(|_| Error::new(ErrorCode::Storage, "atomic artifact replacement failed"))?;
+        .as_file()
+        .sync_all()
+        .map_err(Error::io_at(layer))?;
+    temporary.persist(path).map_err(|_| {
+        Error::new(
+            ErrorCode::Storage,
+            layer,
+            "atomic artifact replacement failed",
+        )
+    })?;
     #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(Error::io_at(layer))?;
     Ok(())
+}
+/// A held kernel lock. Dropping it unlocks explicitly: closing alone leaves the
+/// lock held while another thread's newly spawned child still shares the
+/// descriptor, until that child executes.
+#[derive(Debug)]
+pub struct FileLock(File);
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Closing the descriptor releases the lock if unlocking fails.
+        let _ = self.0.unlock();
+    }
+}
+/// [`lock_file`] that waits up to `wait` for a holder to release.
+#[implements("FR-002-AC-2")]
+pub(crate) fn lock_file_within(path: &Path, layer: ErrorLayer, wait: Duration) -> Result<FileLock> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock_file(path, layer) {
+            Err(error) if error.code == ErrorCode::Locked && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            outcome => return outcome,
+        }
+    }
 }
 /// Kernel lock with no stale PID guessing; released automatically on process exit.
 #[implements("FR-004-AC-4", "FR-002-AC-2")]
-pub fn lock_file(path: &Path) -> Result<File> {
+pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     if fs::symlink_metadata(path).is_ok() {
-        check_private(path, false)?;
+        check_private(path, false, layer)?;
     }
-    let file = options().create(true).truncate(false).open(path)?;
+    let file = options()
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(Error::io_at(layer))?;
     file.try_lock().map_err(|_| {
         Error::new(
             ErrorCode::Locked,
+            layer,
             "another process holds this session or policy lock",
         )
     })?;
-    Ok(file)
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReplayEntry {
-    key: String,
-    expires_at: u64,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReplayRecord {
-    version: u32,
-    high_water: u64,
-    entries: Vec<ReplayEntry>,
-}
-/// Durable local replay store; verifier-owned path, never chosen by a request.
-pub struct ReplayStore {
-    directory: PathBuf,
-}
-impl ReplayStore {
-    /// Select private storage for one verifier's accepted nonces.
-    pub fn new(directory: &Path) -> Result<Self> {
-        private_dir(directory)?;
-        Ok(Self {
-            directory: directory.to_owned(),
-        })
-    }
-    /// Atomically consume a valid single-use statement after signature/trust checks.
-    #[implements("FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
-    pub fn consume(&self, request: &Request, audience: &str, now: u64) -> Result<()> {
-        request.validate()?;
-        request.statement.check_policy(audience, now)?;
-        if !request.statement.purpose.single_use() {
-            return Ok(());
-        }
-        let _lock = lock_file(&self.directory.join("lock"))?;
-        let path = self.directory.join("nonces.json");
-        let mut record: ReplayRecord = if path.exists() {
-            decode(&read_private(&path)?)?
-        } else {
-            ReplayRecord {
-                version: 1,
-                high_water: 0,
-                entries: Vec::new(),
-            }
-        };
-        if record.version != 1
-            || record.entries.len() > 8192
-            || record.high_water > crate::statement::MAX_TIME
-            || record.entries.iter().any(|e| {
-                !crate::statement::is_digest(&e.key)
-                    || e.expires_at == 0
-                    || e.expires_at > crate::statement::MAX_TIME
-            })
-        {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                "replay store version or bound invalid",
-            ));
-        }
-        if now < record.high_water {
-            return Err(Error::new(
-                ErrorCode::Policy,
-                "receiver clock precedes replay high-water",
-            ));
-        }
-        record.entries.retain(|entry| entry.expires_at > now);
-        let s = &request.statement;
-        let key = digest(&crate::statement::canonical(&(
-            s.purpose.namespace(),
-            &s.audience,
-            &s.principal,
-            &s.nonce,
-        ))?);
-        if record.entries.iter().any(|entry| entry.key == key) {
-            return Err(Error::new(
-                ErrorCode::Replay,
-                "nonce has already been accepted",
-            ));
-        }
-        if record.entries.len() >= 8192 {
-            return Err(Error::new(
-                ErrorCode::Oversized,
-                "replay store full; wait for expiry",
-            ));
-        }
-        record.entries.push(ReplayEntry {
-            key,
-            expires_at: s
-                .expires_at
-                .ok_or_else(|| Error::new(ErrorCode::Policy, "single-use expiry missing"))?,
-        });
-        record.high_water = now;
-        atomic_write(&path, &serde_json::to_vec(&record)?)
-    }
+    Ok(FileLock(file))
 }

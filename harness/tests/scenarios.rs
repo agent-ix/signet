@@ -12,10 +12,13 @@ use std::{
 };
 
 use ix_signet::{
-    identity::Enrollment,
+    enrollment::Enrollment,
+    keys::KeyRole,
     openssh::Flags,
-    statement::{digest, Purpose, Statement},
-    workflow::PublicVerification,
+    session::Session,
+    statement::{
+        digest, Purpose, Response, SignatureEntry, Statement, StatementFields, PROTOCOL_VERSION,
+    },
 };
 use ix_trace_rs::trace;
 use signet_fido_harness::{
@@ -59,8 +62,8 @@ fn request(installation: &Installation, enrollment: &Enrollment) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let statement = Statement {
-        version: 1,
+    let statement = Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
         purpose: Purpose::CliApproval {
             command: "cargo check".into(),
             working_directory: "/src".into(),
@@ -68,12 +71,13 @@ fn request(installation: &Installation, enrollment: &Enrollment) -> String {
         audience: "local".into(),
         subject_digest: digest(b"subject"),
         principal: "operator".into(),
-        signer_fingerprint: enrollment.fingerprint.clone(),
+        signers: enrollment.signers(),
         request_id: uuid::Uuid::new_v4().to_string(),
         nonce: Some(uuid::Uuid::new_v4().to_string()),
         issued_at: now,
         expires_at: Some(now + 300),
-    };
+    })
+    .unwrap();
     let input = installation.path("statement.json");
     std::fs::write(&input, serde_json::to_vec(&statement).unwrap()).unwrap();
     let (exit, result) =
@@ -98,7 +102,7 @@ fn sign(installation: &Installation, session: &str, pin: &str) -> Finished {
     Terminal::spawn(&sign_command(installation, session)).answer(pin)
 }
 
-fn verify(installation: &Installation, session: &str) -> PublicVerification {
+fn verify(installation: &Installation, session: &str) -> serde_json::Value {
     let response = installation.path(&format!("{session}.response.json"));
     let (_, result) = installation.signet_json(&[
         "verify",
@@ -107,7 +111,31 @@ fn verify(installation: &Installation, session: &str) -> PublicVerification {
         "--audience",
         "local",
     ]);
-    serde_json::from_value(result.clone()).unwrap_or_else(|error| panic!("{error}: {result}"))
+    assert!(result["signatures"][0].is_object(), "{result}");
+    result.clone()
+}
+
+/// A Response assembled by the test from a session's request and signature file.
+fn response_of_kept_signature(installation: &Installation, session: &str) -> Vec<u8> {
+    let kept = Session::open(
+        &installation.path("home/sessions"),
+        session.parse().unwrap(),
+    )
+    .unwrap();
+    let response = Response::new(
+        kept.record().request.clone().unwrap(),
+        vec![SignatureEntry {
+            role: KeyRole::Primary,
+            signature: std::fs::read_to_string(kept.signature_path()).unwrap(),
+        }],
+    )
+    .unwrap();
+    serde_json::to_vec(&response).unwrap()
+}
+
+fn observed_flags(signature: &serde_json::Value) -> Option<u8> {
+    let flags: Flags = serde_json::from_value(signature["flags"].clone()).unwrap();
+    flags.raw
 }
 
 fn signature_exists(installation: &Installation, session: &str) -> bool {
@@ -196,7 +224,7 @@ fn only_the_selected_tool_path_brings_in_the_fake() {
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-1", "NFR-002-AC-7")]
+#[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-005-AC-2", "FR-003-AC-14")]
 fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
     for (mode, flags) in MODES {
         let installation = Installation::new();
@@ -221,15 +249,19 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
         assert_eq!(calls.len(), 1, "{mode}: {calls:?}");
         assert_eq!(calls[0].reported_flags, Some(flags), "{mode}");
         assert_eq!(calls[0].pin_given, mode == "yubikey-uv", "{mode}");
+        assert_eq!(stage(&installation, &session), "verified", "{mode}");
         let report = verify(&installation, &session);
-        assert!(report.signature_valid && report.principal_trusted, "{mode}");
-        assert_eq!(report.flags, Flags { raw: Some(flags) }, "{mode}");
+        assert_eq!(report["accepted"], true, "{mode}: {report}");
+        let signature = &report["signatures"][0];
+        assert_eq!(signature["signature_valid"], true, "{mode}");
+        assert_eq!(signature["principal_trusted"], true, "{mode}");
+        assert_eq!(observed_flags(signature), Some(flags), "{mode}");
     }
 }
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-7")]
+#[trace("NFR-002-AC-7", "FR-003-AC-14")]
 fn a_scripted_flag_byte_reaches_signets_verification() {
     let installation = Installation::new();
     let enrollment = enrolled(&installation, "yubikey-touch");
@@ -240,15 +272,117 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         });
         let session = request(&installation, &enrollment);
         let finished = sign(&installation, &session, PIN);
-        // What Signet accepts is its own requirement; here only the observation.
+        // A touch enrollment needs user presence, whatever else is reported.
+        let present = byte & 0x01 != 0;
+        assert_eq!(
+            stage(&installation, &session),
+            if present {
+                "verified"
+            } else {
+                "observed_failure"
+            },
+            "{byte:#04x}"
+        );
+        // Without presence the signing step is refused, naming the enrolled
+        // mode, what it requires and what was observed.
+        let uv = if byte & 0x04 != 0 { "set" } else { "clear" };
+        let named = format!("mode yubikey_touch requires UP, observed UP clear, UV {uv}");
+        assert_eq!(finished.exit == 0, present, "{}", finished.transcript);
+        assert_eq!(
+            finished.transcript.contains(&named),
+            !present,
+            "{}",
+            finished.transcript
+        );
+        let (_, summary) = installation.signet_json(&["status", "--session", &session]);
+        let next = summary["next_action"].as_str().unwrap();
+        assert_eq!(next.starts_with("presence: "), !present, "{next}");
+        assert_eq!(next.contains(&named), !present, "{next}");
+        // A refused step writes no output file.
         let response = installation.path(&format!("{session}.response.json"));
-        assert!(response.is_file(), "{byte:#04x}: {}", finished.transcript);
+        assert_eq!(
+            response.exists(),
+            present,
+            "{byte:#04x}: {}",
+            finished.transcript
+        );
+        if !present {
+            // No product route yields a Response here, so the test assembles one
+            // from the kept signature to show how a receiver would grade it.
+            let response_bytes = response_of_kept_signature(&installation, &session);
+            std::fs::write(&response, response_bytes).unwrap();
+        }
         let report = verify(&installation, &session);
-        assert!(report.signature_valid, "{byte:#04x}");
-        assert_eq!(report.flags, Flags { raw: Some(byte) });
-        assert_eq!(report.user_present, Some(byte & 0x01 != 0));
-        assert_eq!(report.user_verified, Some(byte & 0x04 != 0));
+        let signature = &report["signatures"][0];
+        assert_eq!(signature["signature_valid"], true, "{byte:#04x}");
+        assert_eq!(observed_flags(signature), Some(byte));
+        assert_eq!(signature["user_present"], byte & 0x01 != 0);
+        assert_eq!(signature["user_verified"], byte & 0x04 != 0);
+        assert_eq!(
+            report["grade"],
+            if present {
+                "approved"
+            } else {
+                "presence_missing"
+            }
+        );
+        assert_eq!(report["accepted"], present);
     }
+}
+
+/// A signature the authenticator got wrong refuses the signing step, prints and
+/// writes no Response, and stays in the session.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-003-AC-2", "FR-008-AC-2")]
+fn a_rejected_signature_yields_no_response() {
+    let installation = Installation::new();
+    let enrollment = enrolled(&installation, "yubikey-touch");
+    installation.script(&Scenario {
+        corrupt_signature: true,
+        ..Scenario::default()
+    });
+    let session = request(&installation, &enrollment);
+    let finished = sign(&installation, &session, PIN);
+    assert_eq!(finished.exit, 2, "{}", finished.transcript);
+    assert!(
+        finished.transcript.contains("a signature does not verify"),
+        "{}",
+        finished.transcript
+    );
+    assert!(
+        !finished.transcript.contains("BEGIN SSH SIGNATURE"),
+        "{}",
+        finished.transcript
+    );
+    assert!(!installation
+        .path(&format!("{session}.response.json"))
+        .exists());
+    assert_eq!(stage(&installation, &session), "observed_failure");
+    assert!(signature_exists(&installation, &session));
+}
+
+/// Ambient helper and provider variables never reach a security-key child: the
+/// checked helper of the selected installation runs it.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-005-AC-11")]
+fn hostile_ambient_variables_do_not_replace_the_checked_helper() {
+    let installation = Installation::new();
+    let enrollment = enrolled(&installation, "yubikey-touch");
+    let session = request(&installation, &enrollment);
+    let mut command: Vec<String> = [
+        "/usr/bin/env",
+        "SSH_SK_HELPER=/bin/false",
+        "SSH_SK_PROVIDER=/nonexistent/provider",
+    ]
+    .map(String::from)
+    .to_vec();
+    command.extend(sign_command(&installation, &session));
+    let before = installation.journal().len();
+    let finished = Terminal::spawn(&command).answer(PIN);
+    assert_eq!(finished.exit, 0, "{}", finished.transcript);
+    assert_eq!(installation.calls_since(before).len(), 1);
 }
 
 /// Signet offers three of the four option combinations and one algorithm, so

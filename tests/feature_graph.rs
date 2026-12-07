@@ -33,6 +33,7 @@ fn consumer_metadata(selection: &str) -> Value {
     let provider = serde_json::to_string(env!("CARGO_MANIFEST_DIR")).unwrap();
     let features = match selection {
         "observation" => "default-features = false",
+        "policy" => "default-features = false\nfeatures = [\"policy\"]",
         "runtime" => "default-features = false\nfeatures = [\"runtime\"]",
         "default" => "default-features = true",
         _ => panic!("unknown test feature selection"),
@@ -110,7 +111,7 @@ fn normal_build_closure(metadata: &Value) -> BTreeSet<String> {
 }
 
 #[test]
-#[trace("FR-010-AC-1")]
+#[trace("FR-010-AC-1", "FR-010-AC-5")]
 fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure() {
     let metadata = consumer_metadata("observation");
     let names = normal_build_closure(&metadata);
@@ -136,6 +137,33 @@ fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure()
         assert!(
             !names.contains(forbidden),
             "observation consumer includes {forbidden}: {names:?}"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-010-AC-6")]
+fn policy_consumer_adds_only_the_json_canonicalization_and_hash_libraries() {
+    let names = normal_build_closure(&consumer_metadata("policy"));
+    for required in ["serde_json", "serde_jcs", "sha2"] {
+        assert!(
+            names.contains(required),
+            "missing policy dependency {required}"
+        );
+    }
+    for forbidden in [
+        "clap",
+        "tempfile",
+        "ratatui",
+        "crossterm",
+        "ix-cli-kit",
+        "signal-hook",
+        "uuid",
+        "thiserror",
+    ] {
+        assert!(
+            !names.contains(forbidden),
+            "policy consumer includes {forbidden}: {names:?}"
         );
     }
 }

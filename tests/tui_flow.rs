@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 use ix_signet::{
-    openssh::{OpenSsh, PromptMode, SignerMode},
+    keys::{KeyType, SignerMode},
+    openssh::{KeyUse, OpenSsh, PromptMode},
     tui::TerminalOwner,
 };
 use ix_trace_rs::trace;
@@ -299,12 +300,7 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
         let tool = if mode == "spawn_failure" {
             OpenSsh::new(&missing).unwrap()
         } else {
-            OpenSsh::new(Path::new(if mode == "failure" {
-                "/usr/bin/false"
-            } else {
-                "/usr/bin/ssh-keygen"
-            }))
-            .unwrap()
+            OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap()
         };
         if mode == "spawn_failure" {
             std::fs::remove_file(&missing).unwrap();
@@ -312,18 +308,28 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
         let key = Path::new(&directory).join("key");
         let result = owner.with_child(|| {
             assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
-            // Generation first asks the tool about its key type, so the failing
-            // tools are driven through signing, which shares the child runner.
-            if matches!(mode.as_str(), "failure" | "spawn_failure") {
-                tool.sign(
-                    SignerMode::Software,
-                    &key,
+            let software = || {
+                let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
+                tool.signer_capability(KeyType::Ed25519, SignerMode::Software)
+                    .unwrap()
+            };
+            let use_key = KeyUse {
+                mode: SignerMode::Software,
+                key_type: KeyType::Ed25519,
+                handle: &key,
+            };
+            match mode.as_str() {
+                // The removed tool cannot be started at all.
+                "spawn_failure" => tool.fingerprint(&key).map(|_| None),
+                // No key exists, so the real signing child fails.
+                "failure" => tool.sign(
+                    &software(),
+                    use_key,
                     &Path::new(&directory).join("payload"),
                     "git",
                     PromptMode::LocalTerminal,
-                )
-            } else {
-                tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
+                ),
+                _ => tool.generate(&software(), use_key, PromptMode::LocalTerminal),
             }
         });
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());

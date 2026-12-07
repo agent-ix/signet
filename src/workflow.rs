@@ -5,19 +5,27 @@
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
-use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::openssh::{
-    AuthenticatorClass, Flags, KeySupport, KeyType, OpenSsh, PromptMode, SignerMode, Verification,
+use crate::acceptance::{self, AcceptanceVerdict, SelectedPolicy, SystemClock};
+use crate::capability::{KeyCapability, SignerCapability};
+use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, PublicKey};
+use crate::grading::Grade;
+use crate::identity::{
+    check_identity, signer_line, IdentityPolicy, ImportedIdentity, KeyReferences, LocalPolicy,
+    NativeImport, ReceiverEnrollment,
 };
+use crate::keys::{KeyChoice, KeyRole, KeyType, SignerMode, Tier};
+use crate::openssh::{AuthenticatorClass, KeyUse, OpenSsh, PromptMode, Verification};
 use crate::session::{
-    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
-    Session, SessionRecord, Stage, Transition,
+    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, Session,
+    SessionRecord, Stage, Transition, SESSION_VERSION,
 };
-use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
-use crate::{Error, ErrorCode, Result};
+use crate::statement::{
+    digest, render, Profile, Request, Response, SignatureEntry, Statement, MAX_SIGNATURE,
+};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod sign_work;
 pub use sign_work::{
@@ -25,20 +33,28 @@ pub use sign_work::{
     WorkTicket,
 };
 
-/// Key types the prerequisite report states support for.
-const REPORTED_KEY_TYPES: [KeyType; 4] = [
+/// Key types the prerequisite report states a security-key or post-quantum
+/// capability for.
+const REPORTED_KEY_TYPES: [KeyType; 5] = [
     KeyType::Ed25519Sk,
+    KeyType::EcdsaSk,
     KeyType::Ecdsa384Sk,
     KeyType::Mldsa44Ed25519,
     KeyType::Mldsa87P384,
 ];
-/// One observed answer from the selected `ssh-keygen`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct KeyTypeSupport {
+/// One route's observed key capability, with the strength of its key type.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RouteReport {
+    /// Signer mode the capability was asked for.
+    pub mode: SignerMode,
     /// Key type asked about.
     pub key_type: KeyType,
-    /// What the tool did with it.
-    pub support: KeySupport,
+    /// Strength tier of that key type.
+    pub tier: Tier,
+    /// The capability machine's answer.
+    pub capability: KeyCapability,
+    /// What a refused route lacks.
+    pub reason: Option<String>,
 }
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
@@ -47,35 +63,59 @@ pub struct SetupReport {
     pub keygen: PathBuf,
     /// Sibling ssh version.
     pub openssh_version: String,
-    /// Software fixtures are available with OpenSSH.
-    pub software: bool,
-    /// Observed key type support of the selected executable.
-    pub key_types: Vec<KeyTypeSupport>,
-    /// FIDO route is a candidate until a device operation succeeds.
-    pub yubikey: &'static str,
-    /// Existing measured macOS provider is present.
-    pub macos_native_existing_identity: bool,
+    /// The software Ed25519 route.
+    pub software: RouteReport,
+    /// Each security-key and post-quantum type.
+    pub key_types: Vec<RouteReport>,
+    /// Import of an existing macOS native identity.
+    pub macos_native: RouteReport,
+    /// What choosing the native route, or a hardware declaration of its
+    /// strength, means.
+    pub macos_native_requires: &'static str,
     /// Trusted display capabilities remain unavailable.
     pub trusted_display: bool,
     /// Clear local prerequisites and next action.
     pub next_action: &'static str,
 }
+/// Strength statement of the native route and the hardware declarations that
+/// share it.
+const NATIVE_REQUIRES: &str = "macos_native, macos_se_biometric and windows_hello_tpm keys are \
+    tier classical_256: each needs a post-quantum companion key, and a verifier policy may grade \
+    one alone as below policy";
+#[implements("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17")]
+fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteReport> {
+    let assessed = tool.assess(key_type, mode)?;
+    Ok(RouteReport {
+        mode,
+        key_type,
+        tier: key_type.tier(),
+        capability: assessed.capability(),
+        reason: assessed
+            .reason()
+            .map(|reason| reason.refusal(key_type, tool.path()).message.into()),
+    })
+}
 /// Detect tools/providers without creating identities or installing packages.
-#[implements("FR-005-AC-1", "FR-005-AC-6")]
+#[implements("FR-005-AC-1", "FR-005-AC-6", "FR-005-AC-17")]
 pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
     let key_types = REPORTED_KEY_TYPES
         .into_iter()
         .map(|key_type| {
-            Ok(KeyTypeSupport {
-                key_type,
-                support: tool.key_type_support(key_type)?,
-            })
+            let mode = if key_type.is_security_key() {
+                SignerMode::YubikeyTouch
+            } else {
+                SignerMode::Software
+            };
+            route(tool, key_type, mode)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(SetupReport {
-        keygen: tool.path().to_owned(), openssh_version: tool.version()?, software: true, key_types,
-        yubikey: "requires FIDO-capable OpenSSH, connected device and a local terminal; capability is not a hardware measurement",
-        macos_native_existing_identity: cfg!(target_os = "macos") && Path::new("/usr/lib/ssh-keychain.dylib").is_file(),
+        keygen: tool.path().to_owned(),
+        openssh_version: tool.version()?,
+        software: route(tool, KeyType::Ed25519, SignerMode::Software)?,
+        key_types,
+        macos_native: route(tool, KeyType::EcdsaSk, SignerMode::MacosNative)?,
+        macos_native_requires: NATIVE_REQUIRES,
         trusted_display: false,
         next_action: "Enroll one signer. Local file passphrase protects the handle; FIDO PIN/biometric verifies you; touch establishes presence.",
     })
@@ -94,19 +134,27 @@ fn provenance(tool: &OpenSsh, mode: SignerMode) -> Provenance {
         signet_revision: signet_revision.to_owned(),
     }
 }
+/// The facts of a session's one key, fixed at creation.
+struct SessionKey {
+    mode: SignerMode,
+    key_type: KeyType,
+    declared_class: AuthenticatorClass,
+}
 fn new_record(
     tool: &OpenSsh,
     kind: OperationKind,
-    mode: SignerMode,
+    key: SessionKey,
     principal: &str,
 ) -> SessionRecord {
     SessionRecord {
-        version: 1,
+        version: SESSION_VERSION,
         session_id: Uuid::nil(),
         operation_id: Uuid::new_v4(),
         kind,
         stage: Stage::NotStarted,
-        mode,
+        mode: key.mode,
+        key_type: key.key_type,
+        declared_class: key.declared_class,
         principal: principal.to_owned(),
         enrollment: None,
         request: None,
@@ -119,42 +167,44 @@ fn new_record(
         verification: None,
         operator_action: OperatorAction::Unknown,
         pending_action: "Ready for an explicit operation; resume never retries it".into(),
-        provenance: provenance(tool, mode),
+        provenance: provenance(tool, key.mode),
     }
 }
-/// Create an enrollment checkpoint before any key generation.
-#[implements("FR-004-AC-1", "FR-005-AC-2", "FR-005-AC-7")]
-pub fn begin_enrollment(
-    root: &Path,
-    tool: &OpenSsh,
-    mode: SignerMode,
-    principal: &str,
-) -> Result<Session> {
-    validate_atom(principal)?;
-    if mode == SignerMode::MacosNative && !cfg!(target_os = "macos") {
+/// One-step sessions hold one key. A companion needs its own signing step.
+#[implements("FR-005-AC-12")]
+fn single_key<T>(companion: Option<&T>) -> Result<()> {
+    if companion.is_some() {
         return Err(Error::new(
-            ErrorCode::Unqualified,
-            "native provider requires the measured macOS route",
+            ErrorCode::Unavailable,
+            ErrorLayer::Session,
+            "dual enrollment and signing are not available in this build",
         ));
     }
-    if let Some(key_type) = mode.key_type() {
-        tool.require_key_type(key_type)?;
+    Ok(())
+}
+/// Create an enrollment checkpoint before any key generation.
+#[implements(
+    "FR-004-AC-1",
+    "FR-005-AC-2",
+    "FR-005-AC-7",
+    "FR-005-AC-12",
+    "FR-015-AC-1"
+)]
+pub fn begin_enrollment(root: &Path, tool: &OpenSsh, plan: &EnrollmentPlan) -> Result<Session> {
+    for choice in plan.keys().iter() {
+        tool.signer_capability(choice.key_type(), choice.mode())?;
     }
+    single_key(plan.keys().companion())?;
+    let choice: &KeyChoice = plan.keys().primary();
+    let key = SessionKey {
+        mode: choice.mode(),
+        key_type: choice.key_type(),
+        declared_class: choice.declared_class(),
+    };
     Session::create(
         root,
-        new_record(tool, OperationKind::Enroll, mode, principal),
+        new_record(tool, OperationKind::Enroll, key, plan.principal()),
     )
-}
-/// Exact existing native identity selected by the operator, never an inventory label.
-pub struct NativeImport<'a> {
-    /// Existing local handle path; contents are never read.
-    pub handle: &'a Path,
-    /// Matching explicitly selected public file.
-    pub public_key: &'a Path,
-    /// Exact CTK identity hash/reference established outside Signet.
-    pub identity_reference: &'a str,
-    /// Independently selected fingerprint expected from the public file.
-    pub expected_fingerprint: &'a str,
 }
 /// Run exactly one explicit enrollment, then verify the resulting public identity.
 #[implements(
@@ -174,53 +224,36 @@ pub fn run_enrollment(
     {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "enrollment has already been attempted; resume only inspects artifacts",
         ));
     }
     ensure_tool(session, tool)?;
+    let capability = tool.signer_capability(session.record().key_type, session.record().mode)?;
     if session.record().mode == SignerMode::MacosNative {
-        let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
-        validate_atom(native.identity_reference)?;
-        for path in [native.handle, native.public_key] {
-            let metadata = std::fs::symlink_metadata(path)?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(Error::new(
-                    ErrorCode::Artifact,
-                    "native identity reference must be a regular nonsymlink file",
-                ));
-            }
-        }
-        let handle = std::fs::canonicalize(native.handle)?;
-        let public_key = std::fs::canonicalize(native.public_key)?;
-        if tool.fingerprint(&public_key)? != native.expected_fingerprint {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                "native public identity does not match the selected fingerprint",
-            ));
-        }
-        let enrollment = Enrollment {
-            version: 1,
-            fingerprint: native.expected_fingerprint.to_owned(),
-            principal: session.record().principal.clone(),
-            handle,
-            public_key,
-            native_identity: Some(native.identity_reference.to_owned()),
-            mode: session.record().mode,
-            declared_class: session.record().mode.declared_class(),
-            allowed_signers_digest: String::new(),
-        };
-        enrollment.validate(tool)?;
+        let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, ErrorLayer::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
+        let imported = ImportedIdentity::observe(tool, &native)?;
+        let enrollment = one_key_enrollment(session, tool, imported.into_parts())?;
         session.record_mut().enrollment = Some(enrollment);
         session.save()?;
     }
-    session.transition(Transition::Begin)?;
+    session.begin(tool, &capability)?;
     session.record_mut().pending_action =
         "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
     session.save()?;
     if session.record().mode == SignerMode::MacosNative {
         session.record_mut().command_exit = Some(0);
     } else {
-        let result = tool.generate(session.record().mode, &session.key_path(), prompt);
+        let destination = session.key_path();
+        let result = tool.generate(
+            &capability,
+            KeyUse {
+                mode: session.record().mode,
+                key_type: session.record().key_type,
+                handle: &destination,
+            },
+            prompt,
+        );
         seal_owned(session)?;
         match result {
             Ok(exit) => {
@@ -240,6 +273,48 @@ pub fn run_enrollment(
     session.save()?;
     reconcile_enrollment(session, tool)
 }
+/// Record the identity of a session's one key, only when the tool reads the
+/// planned key type from its public key.
+#[implements("FR-015-AC-4", "FR-005-AC-3", "FR-013-AC-1")]
+fn one_key_enrollment(
+    session: &Session,
+    tool: &OpenSsh,
+    references: KeyReferences,
+) -> Result<Enrollment> {
+    let record = session.record();
+    let (key_type, fingerprint) = tool.observe_public_key(&references.public_key)?;
+    if *key_type.get() != record.key_type {
+        return Err(Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Identity,
+            "public key type differs from the planned key type",
+        ));
+    }
+    let passphrase_protected = match references.native_identity {
+        // A native handle is never opened.
+        Some(_) => false,
+        None => tool.passphrase_protected(&references.handle)?,
+    };
+    let public = PublicKey {
+        role: KeyRole::Primary,
+        mode: record.mode,
+        key_type: record.key_type,
+        declared_class: record.declared_class,
+        fingerprint: fingerprint.get().clone(),
+        allowed_signers_line: signer_line(&record.principal, &references.public_key)?,
+    };
+    Enrollment::new(
+        &record.principal,
+        vec![EnrolledKey {
+            public,
+            handle: references.handle,
+            public_key: references.public_key,
+            native_identity: references.native_identity,
+            passphrase_protected,
+        }],
+    )
+    .map_err(|error| error.at(ErrorLayer::Identity))
+}
 #[implements("FR-004-AC-2", "FR-004-AC-5", "FR-004-AC-8", "FR-004-AC-9")]
 fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     seal_owned(session)?;
@@ -251,23 +326,22 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
         && session.key_path().is_file()
         && session.public_path().is_file()
     {
-        let fingerprint = tool.fingerprint(&session.public_path())?;
-        let enrollment = Enrollment {
-            version: 1,
-            fingerprint,
-            principal: session.record().principal.clone(),
-            handle: std::fs::canonicalize(session.key_path())?,
-            public_key: std::fs::canonicalize(session.public_path())?,
+        let parts = KeyReferences {
+            handle: std::fs::canonicalize(session.key_path())
+                .map_err(Error::io_at(ErrorLayer::Session))?,
+            public_key: std::fs::canonicalize(session.public_path())
+                .map_err(Error::io_at(ErrorLayer::Session))?,
             native_identity: None,
-            mode: session.record().mode,
-            declared_class: session.record().mode.declared_class(),
-            allowed_signers_digest: String::new(),
         };
+        let enrollment = one_key_enrollment(session, tool, parts)?;
         session.record_mut().enrollment = Some(enrollment);
     }
     if let Some(enrollment) = &session.record().enrollment {
-        enrollment.validate(tool)?;
-        let public_digest = digest(&session::read_bounded(&enrollment.public_key)?);
+        check_identity(enrollment, tool)?;
+        let public_digest = digest(&session::read_bounded(
+            &enrollment.primary().public_key,
+            ErrorLayer::Identity,
+        )?);
         session.record_mut().public_key_digest = Some(public_digest);
         session.transition(Transition::IdentityObserved)?;
         session.record_mut().pending_action = "Public identity found. Publish into an explicitly selected fresh local policy; key possession is checked at first signature.".into();
@@ -286,25 +360,34 @@ pub fn publish_enrollment(
 ) -> Result<Enrollment> {
     ensure_tool(session, tool)?;
     if session.record().kind != OperationKind::Enroll {
-        return Err(Error::new(ErrorCode::Invalid, "session is not enrollment"));
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "session is not enrollment",
+        ));
     }
     reconcile_enrollment(session, tool)?;
     let enrollment = session.record().enrollment.clone().ok_or_else(|| {
         Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "no exact public identity is available",
         )
     })?;
     if session.record().stage == Stage::Published {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "enrollment already published",
         ));
     }
     if let Some(intent) = &session.record().publication {
-        if std::fs::canonicalize(policy.directory())? != intent.directory {
+        if std::fs::canonicalize(policy.directory()).map_err(Error::io_at(ErrorLayer::Policy))?
+            != intent.directory
+        {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Policy,
                 "publication target cannot change",
             ));
         }
@@ -315,30 +398,35 @@ pub fn publish_enrollment(
         session.save()?;
     }
     reconcile_publication(session, tool, true)?;
-    session
-        .record()
-        .enrollment
-        .clone()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))
+    session.record().enrollment.clone().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Session,
+            "publication identity missing",
+        )
+    })
 }
 
 #[implements("FR-004-AC-10", "FR-005-AC-5")]
 fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: bool) -> Result<()> {
     session.check_artifacts()?;
-    let enrollment = session
-        .record()
-        .enrollment
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))?;
-    let intent = session
-        .record()
-        .publication
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "publication intent missing"))?;
+    let enrollment = session.record().enrollment.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Session,
+            "publication identity missing",
+        )
+    })?;
+    let intent = session.record().publication.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "publication intent missing",
+        )
+    })?;
     let result =
         LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
-    if let Some(enrollment) = result {
-        session.record_mut().enrollment = Some(enrollment);
+    if result {
         let event = if session.record().stage == Stage::Published {
             Transition::RevalidatePublished
         } else {
@@ -350,6 +438,7 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
         if session.record().stage == Stage::Published {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Policy,
                 "published policy artifact disappeared",
             ));
         }
@@ -359,7 +448,14 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
     session.save()
 }
 /// Make a typed file request and immutable session before signing.
-#[implements("FR-001-AC-5", "FR-004-AC-1", "FR-004-AC-12", "FR-006-AC-5")]
+#[implements(
+    "FR-001-AC-5",
+    "FR-004-AC-1",
+    "FR-004-AC-12",
+    "FR-004-AC-13",
+    "FR-006-AC-5",
+    "FR-015-AC-7"
+)]
 pub fn begin_request(
     root: &Path,
     tool: &OpenSsh,
@@ -368,29 +464,36 @@ pub fn begin_request(
     profile: Profile,
 ) -> Result<Session> {
     let snapshot = policy.snapshot()?;
-    snapshot.enrollment.validate(tool)?;
-    if statement.signer_fingerprint != snapshot.enrollment.fingerprint
-        || statement.principal != snapshot.enrollment.principal
+    let enrollment = &snapshot.enrollment;
+    if statement.fields().signers != enrollment.signers()
+        || statement.fields().principal != enrollment.principal()
     {
         return Err(Error::new(
             ErrorCode::Identity,
-            "request does not select the enrolled principal and fingerprint",
+            ErrorLayer::Identity,
+            "request does not select the enrolled principal and signers",
         ));
     }
+    for key in enrollment.keys().iter() {
+        tool.signer_capability(key.public.key_type, key.public.mode)?;
+    }
+    single_key(enrollment.keys().companion())?;
+    check_identity(enrollment, tool)?;
     let request = Request::new(statement, profile)?;
-    let mut record = new_record(
-        tool,
-        OperationKind::Sign,
-        snapshot.enrollment.mode,
-        &snapshot.enrollment.principal,
-    );
+    let primary = &enrollment.primary().public;
+    let key = SessionKey {
+        mode: primary.mode,
+        key_type: primary.key_type,
+        declared_class: primary.declared_class,
+    };
+    let mut record = new_record(tool, OperationKind::Sign, key, enrollment.principal());
     let bytes = request.signing_bytes()?;
-    session::private_dir(root)?;
-    let _request_lock = session::lock_file(&root.join("requests.lock"))?;
+    session::private_dir(root, ErrorLayer::Session)?;
+    let _request_lock = session::lock_file(&root.join("requests.lock"), ErrorLayer::Session)?;
     let request_digest = digest(&bytes);
     let claim = session::request_claim_path(root, &request_digest);
     if std::fs::symlink_metadata(&claim).is_ok() {
-        return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
+        return Err(Error::new(ErrorCode::Interrupted, ErrorLayer::Session, "this exact request already has a session; use status/resume instead of signing it again"));
     }
     record.request_digest = Some(request_digest);
     record.request = Some(request);
@@ -399,15 +502,25 @@ pub fn begin_request(
         &record
             .enrollment
             .as_ref()
-            .ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?
+            .ok_or_else(|| {
+                Error::new(ErrorCode::Identity, ErrorLayer::Session, "identity missing")
+            })?
+            .primary()
             .public_key,
+        ErrorLayer::Identity,
     )?));
     record.session_id = Uuid::new_v4();
-    session::write_new(&claim, record.session_id.to_string().as_bytes())?;
+    session::write_new(
+        &claim,
+        record.session_id.to_string().as_bytes(),
+        ErrorLayer::Session,
+    )?;
     #[cfg(unix)]
-    std::fs::File::open(root)?.sync_all()?;
+    std::fs::File::open(root)
+        .and_then(|directory| directory.sync_all())
+        .map_err(Error::io_at(ErrorLayer::Session))?;
     let session = Session::create(root, record)?;
-    session::write_new(&session.payload_path(), &bytes)?;
+    session::write_new(&session.payload_path(), &bytes, ErrorLayer::Session)?;
     Ok(session)
 }
 #[implements("FR-004-AC-8")]
@@ -420,6 +533,7 @@ fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Tool,
             "selected tool differs from session provenance",
         ));
     }
@@ -453,8 +567,12 @@ pub fn sign(
     let payload = session.payload_path();
     let ticket = begin_sign_work(session, tool, policy, &selection, action)?;
     let result = tool.sign(
-        selection.enrollment.mode,
-        &selection.enrollment.handle,
+        ticket.capability(),
+        KeyUse {
+            mode: selection.mode(),
+            key_type: selection.key_type(),
+            handle: &selection.enrollment.primary().handle,
+        },
         &payload,
         selection.namespace(),
         prompt,
@@ -465,110 +583,39 @@ pub fn sign(
     };
     ticket.complete(tool, policy, evidence)
 }
-/// Safe public observations shared by CLI responses and evidence exports.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublicVerification {
-    /// Cryptographic validity, independent of principal policy.
-    pub signature_valid: bool,
-    /// Exact expected fingerprint and local allowed principal matched.
-    pub principal_trusted: bool,
-    /// Exact observed successful fingerprint.
-    pub fingerprint: Option<String>,
-    /// Raw diagnostic flags; null differs from zero.
-    pub flags: Flags,
-    /// Observed presence; null means unknown.
-    pub user_present: Option<bool>,
-    /// Observed verification (PIN or biometric); null means unknown.
-    pub user_verified: Option<bool>,
-    /// Enrollment declaration associated only with a trusted fingerprint.
-    pub declared_class: Option<AuthenticatorClass>,
-    /// Recomputed renderer binding matched.
-    pub display_digest_bound: bool,
-    /// No helper is enrolled/qualified in this product block.
-    pub helper_enrollment_trusted: bool,
-    /// No current route proves trusted display.
-    pub trusted_display: bool,
-    /// Policy and replay consumption actually accepted this request.
-    pub accepted: bool,
+/// Whether a signer's own signature counts as made: every identity fact holds.
+/// A receiver's strength rule does not turn a made signature into a failed one.
+#[implements("FR-003-AC-14", "FR-015-AC-9")]
+const fn signature_verified(grade: Grade) -> bool {
+    match grade {
+        Grade::Approved | Grade::WeakAlgorithm | Grade::BelowPolicy | Grade::PostQuantumMissing => {
+            true
+        }
+        Grade::InvalidSignature
+        | Grade::KeyTypeMismatch
+        | Grade::Untrusted
+        | Grade::PresenceMissing
+        | Grade::Incomplete => false,
+    }
 }
-/// The key type verification must be able to handle, from local policy only.
-/// An imported identity declares no type, so the tool must instead read its
-/// enrolled public key where that file is present.
-#[implements("FR-003-AC-12")]
-fn expected_key_type(tool: &OpenSsh, enrollment: &Enrollment) -> Result<Option<KeyType>> {
-    if let Some(key_type) = enrollment.mode.key_type() {
-        return Ok(Some(key_type));
-    }
-    if !enrollment.public_key.is_file() {
-        return Ok(None);
-    }
-    if tool.try_fingerprint(&enrollment.public_key)?.is_some() {
-        return Ok(None);
-    }
-    Err(Error::new(
-        ErrorCode::Unavailable,
-        format!(
-            "selected ssh-keygen {} cannot read the enrolled public key {}: \
-             it does not support the key type or the file is damaged",
-            tool.path().display(),
-            enrollment.public_key.display()
-        ),
-    ))
-}
-#[implements("FR-003-AC-4", "FR-001-AC-5", "FR-003-AC-12")]
-fn inspect(
+/// Re-evaluate a signer's own response against its own policy. The audience is
+/// the one the signer put in the request.
+#[implements("FR-017-AC-6", "FR-003-AC-4")]
+fn evaluate_own(
     response: &Response,
     tool: &OpenSsh,
     policy: &dyn IdentityPolicy,
-) -> Result<(PublicVerification, Verification)> {
-    response.validate()?;
-    let snapshot = policy.snapshot()?;
-    let s = &response.request.statement;
-    let observation = tool.verify_raw(
-        &response.request.signing_bytes()?,
-        response.signature.as_bytes(),
-        s.purpose.namespace(),
-        &s.principal,
-        &s.signer_fingerprint,
-        expected_key_type(tool, &snapshot.enrollment)?,
-        &snapshot.allowed_signers,
-    )?;
-    let trusted = observation.principal_trusted
-        && snapshot.enrollment.fingerprint == s.signer_fingerprint
-        && snapshot.enrollment.principal == s.principal;
-    let report = PublicVerification {
-        signature_valid: observation.signature_valid,
-        principal_trusted: trusted,
-        fingerprint: observation.fingerprint.clone(),
-        flags: observation.flags,
-        user_present: observation.flags.user_present(),
-        user_verified: observation.flags.user_verified(),
-        declared_class: trusted.then_some(snapshot.enrollment.declared_class),
-        display_digest_bound: true,
-        helper_enrollment_trusted: false,
-        trusted_display: false,
-        accepted: false,
-    };
-    Ok((report, observation))
-}
-/// Verify and accept with independent audience/clock/local replay policy.
-#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-003-AC-4")]
-pub fn verify(
-    response: &Response,
-    tool: &OpenSsh,
-    policy: &dyn IdentityPolicy,
-    audience: &str,
-    now: u64,
-    replay: &ReplayStore,
-) -> Result<PublicVerification> {
-    response.request.statement.check_policy(audience, now)?;
-    let (mut report, _) = inspect(response, tool, policy)?;
-    if report.signature_valid && report.principal_trusted {
-        replay.consume(&response.request, audience, now)?;
-        report.accepted = true;
-    }
-    Ok(report)
+    verifier: &SelectedPolicy,
+) -> Result<acceptance::Observed> {
+    let receiver = ReceiverEnrollment::of_signer(&policy.snapshot()?)?;
+    acceptance::inspect(
+        response,
+        &receiver,
+        verifier,
+        &response.request().statement().fields().audience,
+        &SystemClock,
+        tool,
+    )
 }
 /// Reconcile existing artifacts only. No generation/signature command is run.
 #[implements(
@@ -586,13 +633,35 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
         return reconcile_enrollment(session, tool);
     }
     let observation = inspect_sign_session(session, tool, policy)?;
-    apply_sign_observation(session, observation)
+    apply_sign_observation(session, observation).map(drop)
+}
+
+/// Reconcile the attempt that just ran. A signature that does not verify refuses
+/// the signing step, after the signature and the failed stage are saved.
+#[implements("FR-003-AC-2", "FR-003-AC-14")]
+fn finish_sign(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
+    let observation = inspect_sign_session(session, tool, policy)?;
+    apply_sign_observation(session, observation)?.map_or(Ok(()), Err)
 }
 
 struct SignObservation {
     signature_digest: String,
-    report: PublicVerification,
     verification: Verification,
+    refusal: Option<Error>,
+}
+
+/// What a signing step reports for a signature that did not verify: missing
+/// presence as the verdict states it, and every other reason as a rejected
+/// signature of this identity.
+#[implements("FR-003-AC-2", "FR-003-AC-14")]
+fn signing_refusal(verdict: &AcceptanceVerdict) -> Option<Error> {
+    if signature_verified(verdict.grade()) {
+        return None;
+    }
+    verdict.refusal().map(|refused| match refused.code {
+        ErrorCode::Presence => refused,
+        _ => Error::new(ErrorCode::Signature, ErrorLayer::Identity, refused.message),
+    })
 }
 
 #[implements(
@@ -613,17 +682,33 @@ fn inspect_sign_session(
     if session.record().enrollment.as_ref() != Some(&policy.snapshot()?.enrollment) {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Policy,
             "current policy differs from immutable session identity",
         ));
     }
     if !session.signature_path().exists() {
         return Ok(None);
     }
-    let response = response(session)?;
-    let (report, verification) = inspect(&response, tool, policy)?;
+    let response = session_response(session)?;
+    let observed = evaluate_own(&response, tool, policy, &SelectedPolicy::built_in()?)?;
+    let mut verification = observed.primary.ok_or_else(|| {
+        Error::new(
+            ErrorCode::Signature,
+            ErrorLayer::Session,
+            "the primary signature was not observed",
+        )
+    })?;
+    verification.principal_trusted = observed
+        .verdict
+        .signatures()
+        .iter()
+        .all(|signature| signature.principal_trusted);
     Ok(Some(SignObservation {
-        signature_digest: digest(response.signature.as_bytes()),
-        report,
+        signature_digest: digest(&session::read_private(
+            &session.signature_path(),
+            ErrorLayer::Session,
+        )?),
+        refusal: signing_refusal(&observed.verdict),
         verification,
     }))
 }
@@ -638,45 +723,84 @@ fn inspect_sign_session(
 fn apply_sign_observation(
     session: &mut Session,
     observation: Option<SignObservation>,
-) -> Result<()> {
+) -> Result<Option<Error>> {
     let Some(SignObservation {
         signature_digest,
-        report,
         verification,
+        refusal,
     }) = observation
     else {
         session.transition(Transition::SignatureAbsent)?;
         session.record_mut().pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
-        return session.save();
+        session.save()?;
+        return Ok(None);
     };
     session.record_mut().signature_digest = Some(signature_digest);
     session.record_mut().verification = Some(verification);
-    session.transition(if report.signature_valid && report.principal_trusted {
+    session.transition(if refusal.is_none() {
         Transition::SignatureVerified
     } else {
         Transition::SignatureRejected
     })?;
-    session.record_mut().pending_action = if session.record().stage == Stage::Verified { "Signature verified. Human prompt action remains separately reported; export evidence or return the response." } else { "Verification failed; inspect identity and artifacts. No automatic retry is permitted." }.into();
-    session.save()
-}
-/// Read an exact session-owned response without parsing the SSHSIG.
-#[implements("FR-006-AC-5")]
-pub fn response(session: &Session) -> Result<Response> {
-    session.check_artifacts()?;
-    let request = session
-        .record()
-        .request
-        .clone()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "session has no signing request"))?;
-    let signature = String::from_utf8(session::read_private(&session.signature_path())?)
-        .map_err(|_| Error::new(ErrorCode::Invalid, "signature must be ASCII OpenSSH text"))?;
-    let response = Response {
-        version: 1,
-        request,
-        signature,
+    session.record_mut().pending_action = match &refusal {
+        Some(refused) => {
+            format!("{refused}. Archive and create a new request; no automatic retry is permitted.")
+        }
+        None => "Signature verified. Human prompt action remains separately reported; export evidence or return the response.".into(),
     };
-    response.validate()?;
-    Ok(response)
+    session.save()?;
+    Ok(refusal)
+}
+/// The Response of a verified session. No other session yields one.
+#[implements("FR-006-AC-5", "FR-008-AC-2")]
+pub fn response(session: &Session) -> Result<Response> {
+    if session.record().stage != Stage::Verified {
+        return Err(Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Session,
+            "only a verified session yields a response",
+        ));
+    }
+    session_response(session)
+}
+/// Assemble the session-owned artifacts for verification, without parsing the
+/// SSHSIG.
+#[implements("FR-006-AC-5")]
+fn session_response(session: &Session) -> Result<Response> {
+    session.check_artifacts()?;
+    let request = session.record().request.clone().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "session has no signing request",
+        )
+    })?;
+    let signature = String::from_utf8(session::read_private(
+        &session.signature_path(),
+        ErrorLayer::Session,
+    )?)
+    .map_err(|_| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "signature must be ASCII OpenSSH text",
+        )
+    })?;
+    if signature.len() > MAX_SIGNATURE {
+        return Err(Error::new(
+            ErrorCode::Oversized,
+            ErrorLayer::Session,
+            "signature exceeds its bound",
+        ));
+    }
+    Response::new(
+        request,
+        vec![SignatureEntry {
+            role: KeyRole::Primary,
+            signature,
+        }],
+    )
+    .map_err(|error| error.at(ErrorLayer::Session))
 }
 fn seal_owned(session: &Session) -> Result<()> {
     for path in [
@@ -688,21 +812,24 @@ fn seal_owned(session: &Session) -> Result<()> {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "owned artifact has unexpected type",
                 ));
             }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(Error::io_at(ErrorLayer::Session))?;
             }
         }
     }
     Ok(())
 }
+/// Version of the evidence export.
+const EXPORT_VERSION: u32 = 2;
 /// Public evidence bundle built from a fixed schema, never a directory archive.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub struct EvidenceExport {
     /// Evidence protocol version.
     pub version: u32,
@@ -713,7 +840,7 @@ pub struct EvidenceExport {
     /// Exact request and opaque signature.
     pub response: Response,
     /// Sanitized independent observations with no raw logs or private references.
-    pub verification: PublicVerification,
+    pub verification: AcceptanceVerdict,
     /// Digest of exact signed request bytes.
     pub request_digest: String,
     /// Digest of exact signature bytes.
@@ -727,22 +854,27 @@ pub fn export(
     session: &mut Session,
     tool: &OpenSsh,
     policy: &dyn IdentityPolicy,
+    verifier: &SelectedPolicy,
 ) -> Result<EvidenceExport> {
     resume(session, tool, policy)?;
     if session.record().stage != Stage::Verified {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "only verified signatures can export public evidence",
         ));
     }
     let response = response(session)?;
-    let (verification, _) = inspect(&response, tool, policy)?;
+    let verification = evaluate_own(&response, tool, policy, verifier)?.verdict;
     Ok(EvidenceExport {
-        version: 1,
+        version: EXPORT_VERSION,
         session_id: session.record().session_id,
         operation_id: session.record().operation_id,
-        request_digest: digest(&response.request.signing_bytes()?),
-        signature_digest: digest(response.signature.as_bytes()),
+        request_digest: digest(&response.request().signing_bytes()?),
+        signature_digest: digest(&session::read_private(
+            &session.signature_path(),
+            ErrorLayer::Session,
+        )?),
         response,
         verification,
         operator_action: session.record().operator_action,
@@ -750,60 +882,40 @@ pub fn export(
 }
 /// Full safe renderer used before handing a local terminal to OpenSSH.
 pub fn signing_text(session: &Session) -> Result<String> {
-    let request = session
-        .record()
-        .request
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "no request to display"))?;
-    render(&request.statement, Profile::FullV1)
+    let request = session.record().request.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "no request to display",
+        )
+    })?;
+    render(request.statement(), Profile::FullV2)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use ix_trace_rs::trace;
 
-    use super::{expected_key_type, Enrollment, KeyType, OpenSsh, SignerMode};
-    use crate::ErrorCode;
+    use super::{signature_verified, Grade};
 
+    /// A signer's own signature missing a required flag is a failed attempt; a
+    /// receiver's strength rule alone is not.
     #[test]
-    #[trace("FR-003-AC-12")]
-    fn expected_type_separates_an_unreadable_public_key_from_an_ambiguous_one() {
-        let Ok(tool) = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")) else {
-            eprintln!("unavailable: no /usr/bin/ssh-keygen");
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let public_key = directory.path().join("identity.pub");
-        let mut enrollment = Enrollment {
-            version: 1,
-            fingerprint: String::new(),
-            principal: "operator".into(),
-            handle: directory.path().join("identity"),
-            public_key: public_key.clone(),
-            native_identity: Some("synthetic-reference".into()),
-            mode: SignerMode::MacosNative,
-            declared_class: SignerMode::MacosNative.declared_class(),
-            allowed_signers_digest: String::new(),
-        };
-        let expected = |enrollment: &Enrollment| expected_key_type(&tool, enrollment);
-        let record = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM+IXtdoS6DfXx/xSMf8SfOaXiTpil9jisuE9K5BGmIH test\n";
-
-        // An absent file makes no availability claim.
-        assert_eq!(expected(&enrollment).unwrap(), None);
-        std::fs::write(&public_key, record).unwrap();
-        assert_eq!(expected(&enrollment).unwrap(), None);
-
-        std::fs::write(&public_key, format!("{record}{record}")).unwrap();
-        assert_eq!(expected(&enrollment).unwrap_err().code, ErrorCode::Identity);
-
-        std::fs::write(&public_key, "not a public key\n").unwrap();
-        let unreadable = expected(&enrollment).unwrap_err();
-        assert_eq!(unreadable.code, ErrorCode::Unavailable);
-        assert!(unreadable.message.contains("or the file is damaged"));
-
-        enrollment.mode = SignerMode::Software;
-        assert_eq!(expected(&enrollment).unwrap(), Some(KeyType::Ed25519));
+    #[trace("FR-003-AC-14", "FR-015-AC-9")]
+    fn only_identity_facts_decide_whether_a_signature_was_made() {
+        let made: Vec<_> = Grade::ALL
+            .iter()
+            .copied()
+            .filter(|&grade| signature_verified(grade))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                Grade::WeakAlgorithm,
+                Grade::BelowPolicy,
+                Grade::PostQuantumMissing,
+                Grade::Approved
+            ]
+        );
     }
 }

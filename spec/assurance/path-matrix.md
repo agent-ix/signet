@@ -181,7 +181,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-120 | + acceptance.admit, open_set, observe_signature, grade, accept; nonce.consume | accepted, consumed | - | nonce, high-water | - | AdmitGuard, SetShapeGuard, NextRoleGuard, GradeGuard, acceptance.ConsumeGuard | FR-002-AC-2, FR-017-AC-1 | U |
-| PM-121 | - acceptance.refuse: wrong audience, not yet valid, expired, missing nonce, changed binding | refused | policy/request | no change | new request | AdmitGuard | FR-002-AC-1 | U |
+| PM-121 | - acceptance.refuse: wrong audience, not yet valid, expired, missing nonce | refused | policy/request | no change | new request | AdmitGuard | FR-002-AC-1 | U |
 | PM-122 | - hostile response: oversize, unknown field, non-ASCII signature | refused | invalid/request | no change | resend | AdmitGuard | FR-006-AC-5 | U |
 | PM-123 | - key type the tool cannot handle | refused | unavailable/tool | no change | capable tool | SetShapeGuard | FR-003-AC-12 | U |
 | PM-124 | - bad signature, wrong namespace, tool-imitating signature text | accepted false | signature/request | no change | resend | grade invalid_signature | FR-003-AC-1, FR-003-AC-12 | U |
@@ -206,10 +206,10 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-210 | + dual set with both signatures valid and UP (GV-05) | accepted | - | nonce, high-water | - | GradeGuard, acceptance.ConsumeGuard | FR-017-AC-9 | D |
-| PM-211 | - partial dual set: companion signature only, or primary only (GV-07) | accepted false, incomplete | signature/request | no change | complete signing; new request | grade incomplete | FR-017-AC-9 | U |
+| PM-211 | - partial dual set: companion signature only, or primary only (GV-07) | accepted false, incomplete | signature/request | no change | complete signing; new request | grade incomplete | FR-017-AC-9 | U (grading function); D (ML-DSA signatures through OpenSSH) |
 | PM-212 | - one bad signature in a dual set, companion or primary (GV-08, GV-09, GV-23) | accepted false, invalid_signature | signature/request | no change | new request | grade invalid_signature | FR-017-AC-9, FR-017-AC-4 | D |
-| PM-213 | - below-policy keys: below the minimum tier, outside the accepted list or missing post-quantum (GV-02, GV-03, GV-14, GV-16) | accepted false, below_policy, weak_algorithm or post_quantum_missing | algorithm/policy | no change | enroll a stronger key or a companion | grade | FR-016-AC-6 | U |
-| PM-214 | - observed key type differs from the enrolled type (GV-11, GV-12) | accepted false, key_type_mismatch | identity/identity | no change | correct enrollment | grade key_type_mismatch | FR-017-AC-3, FR-015-AC-9 | U |
+| PM-213 | - below-policy keys: below the minimum tier, outside the accepted list or missing post-quantum (GV-02, GV-03, GV-14, GV-16) | accepted false, below_policy, weak_algorithm or post_quantum_missing | algorithm/policy | no change | enroll a stronger key or a companion | grade | FR-016-AC-6 | U; D (GV-14 ML-DSA companion through OpenSSH) |
+| PM-214 | - observed key type differs from the enrolled type (GV-11, GV-12) | accepted false, key_type_mismatch | identity/identity | no change | correct enrollment | grade key_type_mismatch | FR-017-AC-3, FR-015-AC-9 | U; D (GV-12 ML-DSA signature through OpenSSH) |
 | PM-215 | + re-evaluation of an accepted Response, including after the window closed and under a stricter rule (GV-19, GV-20) | graded, accepted false | - | no change, replay store untouched | - | reevaluate path | FR-017-AC-6, FR-017-AC-7 | U |
 | PM-216 | + grading before and at a cut-over: before it only require_post_quantum is deferred and every other configured rule applies (GV-17, GV-18, GV-26) | graded; policy.post_quantum_deferred and grade_after_cut_over before it | - | no change | - | rule in force | FR-016-AC-7, FR-016-AC-8 | U |
 | PM-217 | - Response with an unenrolled or repeated role (GV-24) | refused | invalid/request | no change | resend | SetShapeGuard | FR-017-AC-2 | U |
@@ -236,7 +236,9 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-187 | - signing, enrollment or publication with a verifier policy | unchanged | policy/policy | unchanged | select a signer policy | offered_home | FR-014-AC-3 | U |
 | PM-188 | + trust import of a dual public enrollment with an expectation for each key | verifier | - | verifier pair | verify responses | TrustGuard | FR-014-AC-2, FR-015-AC-6 | U |
 | PM-189 | - expectation missing for a key, an extra expectation, or a never-sole primary without a companion | absent | identity/identity or invalid/request | nothing | obtain the right file or fingerprints | TrustGuard | FR-014-AC-2, FR-015-AC-2 | U |
-| PM-223 | - Request, Response, enrollment, public enrollment, session record or shared metadata of a version other than 2 | refused | invalid/request or artifact/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
+| PM-223 | - Request or Response of a version other than 2 | refused | invalid/request | unchanged | new request | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
+| PM-240 | - enrollment, public enrollment or shared metadata in a policy directory of a version other than 2 | refused | policy/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-005-AC-3 | U |
+| PM-241 | - session record of a version other than 2 | refused | invalid/session | unchanged | reset by hand | strict decoder | FR-003-AC-9 | U |
 
 ### Terminal view and command line
 
@@ -261,7 +263,9 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-170 | + helper.prepare, cancel, release | prepared, cancelled, vacant | - | nothing | - | PrepareGuard, GenerationGuard | FR-009-AC-1, FR-009-AC-4 | U |
-| PM-171 | - bad request, fingerprint, buffer or second preparation | vacant | invalid/request | nothing | prepare again | PrepareGuard | FR-009-AC-2, FR-009-AC-3 | U |
+| PM-171 | - bad request, null buffer, or input above the bound | vacant | invalid/request or oversized/request | nothing | prepare again | PrepareGuard | FR-009-AC-2, FR-009-AC-3 | U |
+| PM-242 | - expected fingerprint is not that of the Request's primary signer | vacant | identity/identity | nothing | prepare again | PrepareGuard | FR-009-AC-2 | U |
+| PM-243 | - second preparation while one operation is admitted | unchanged | locked/request | nothing | cancel or release | PrepareGuard | FR-009-AC-4 | U |
 | PM-172 | - stale generation; sign refused | unchanged | unqualified/provider or cancelled/request | nothing | - | GenerationGuard | FR-009-AC-4, FR-009-AC-5 | U |
 | PM-173 | + agent.listen, request_signature, grant, reply, teardown | closed, verified | - | signature | - | ListenGuard, RequestGuard, GrantGuard | FR-011-AC-6 | U |
 | PM-174 | - preflight fails or cancelled before listening | closed, not_started | cancelled/request | unchanged | run again | ListenGuard | FR-011-AC-1, FR-011-AC-5 | U |

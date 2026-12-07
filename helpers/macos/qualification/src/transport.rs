@@ -3,10 +3,11 @@
 use futures_util::{SinkExt, StreamExt};
 use ix_signet::{
     identity::IdentityPolicy,
-    openssh::{OpenSsh, SignerMode},
+    keys::SignerMode,
+    openssh::OpenSsh,
     session::{OperatorAction, Session},
     workflow::{self, CompletionEvidence, SignSelection},
-    Error, ErrorCode, Result,
+    Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
 use signature::Signer;
@@ -30,16 +31,20 @@ use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken};
 const FRAME_LIMIT: usize = 16 * 1024;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
-fn failure(code: ErrorCode) -> Error {
-    Error::new(code, "software agent qualification refused or interrupted")
+fn failure(code: ErrorCode, layer: ErrorLayer) -> Error {
+    Error::new(
+        code,
+        layer,
+        "software agent qualification refused or interrupted",
+    )
 }
 
 #[implements("FR-011-AC-5")]
 fn check_phase(cancel: &CancellationToken, end: Instant) -> Result<()> {
     if cancel.is_cancelled() {
-        Err(failure(ErrorCode::Cancelled))
+        Err(failure(ErrorCode::Cancelled, ErrorLayer::Request))
     } else if Instant::now() >= end {
-        Err(failure(ErrorCode::Timeout))
+        Err(failure(ErrorCode::Timeout, ErrorLayer::Tool))
     } else {
         Ok(())
     }
@@ -51,11 +56,11 @@ where
     F: std::future::Future<Output = Result<()>>,
 {
     if tokio::time::Instant::now() >= end {
-        return Err(failure(ErrorCode::Timeout));
+        return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool));
     }
     tokio::time::timeout_at(end, output)
         .await
-        .map_err(|_| failure(ErrorCode::Timeout))?
+        .map_err(|_| failure(ErrorCode::Timeout, ErrorLayer::Tool))?
 }
 
 #[implements("FR-011-AC-5")]
@@ -89,7 +94,7 @@ impl SoftwareKey {
             #[cfg(test)]
             gate: None,
         })
-        .map_err(|_| failure(ErrorCode::Unavailable))
+        .map_err(|_| failure(ErrorCode::Unavailable, ErrorLayer::Tool))
     }
     /// Public record for explicitly declared Software enrollment.
     #[implements("FR-011-AC-6")]
@@ -97,7 +102,7 @@ impl SoftwareKey {
         self.key
             .public_key()
             .to_openssh()
-            .map_err(|_| failure(ErrorCode::Identity))
+            .map_err(|_| failure(ErrorCode::Identity, ErrorLayer::Identity))
     }
 }
 
@@ -140,7 +145,7 @@ impl Limits {
             || self.verification > max.verification
             || self.teardown > max.teardown
         {
-            return Err(failure(ErrorCode::Invalid));
+            return Err(failure(ErrorCode::Invalid, ErrorLayer::Request));
         }
         Ok(())
     }
@@ -168,31 +173,31 @@ struct Approved {
 fn encode(value: &impl Encode) -> Result<Vec<u8>> {
     let len = value
         .encoded_len()
-        .map_err(|_| failure(ErrorCode::Invalid))?;
+        .map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
     if len > FRAME_LIMIT {
-        return Err(failure(ErrorCode::Oversized));
+        return Err(failure(ErrorCode::Oversized, ErrorLayer::Request));
     }
     let mut bytes = Vec::with_capacity(len);
     value
         .encode(&mut bytes)
-        .map_err(|_| failure(ErrorCode::Invalid))?;
+        .map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
     Ok(bytes)
 }
 impl Approved {
     #[implements("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-6")]
     fn new(selection: &SignSelection, key: &SoftwareKey) -> Result<Self> {
         if selection.mode() != SignerMode::Software {
-            return Err(failure(ErrorCode::Unqualified));
+            return Err(failure(ErrorCode::Unqualified, ErrorLayer::Provider));
         }
         let public = ssh_key::PublicKey::from_openssh(
             std::str::from_utf8(selection.public_key())
-                .map_err(|_| failure(ErrorCode::Identity))?,
+                .map_err(|_| failure(ErrorCode::Identity, ErrorLayer::Identity))?,
         )
-        .map_err(|_| failure(ErrorCode::Identity))?;
+        .map_err(|_| failure(ErrorCode::Identity, ErrorLayer::Identity))?;
         if public.key_data() != key.key.public_key().key_data()
             || public.fingerprint(HashAlg::Sha256).to_string() != selection.fingerprint()
         {
-            return Err(failure(ErrorCode::Identity));
+            return Err(failure(ErrorCode::Identity, ErrorLayer::Identity));
         }
         let credential = PublicCredential::Key(public.key_data().clone());
         let data = SshSig::signed_data(
@@ -200,7 +205,7 @@ impl Approved {
             HashAlg::Sha512,
             selection.signing_bytes(),
         )
-        .map_err(|_| failure(ErrorCode::Invalid))?;
+        .map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
         let sign = encode(&Request::SignRequest(SignRequest {
             credential: credential.clone(),
             data: data.clone(),
@@ -216,18 +221,21 @@ impl Approved {
     #[implements("FR-011-AC-3", "FR-011-AC-4")]
     fn decode(&self, frame: &[u8]) -> Result<Request> {
         if frame != self.identity && frame != self.sign {
-            return Err(failure(ErrorCode::Invalid));
+            return Err(failure(ErrorCode::Invalid, ErrorLayer::Request));
         }
         let mut reader = frame;
-        let request = Request::decode(&mut reader).map_err(|_| failure(ErrorCode::Invalid))?;
-        reader.finish(()).map_err(|_| failure(ErrorCode::Invalid))?;
+        let request = Request::decode(&mut reader)
+            .map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
+        reader
+            .finish(())
+            .map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
         match &request {
             Request::RequestIdentities => {}
             Request::SignRequest(sign)
                 if sign.credential == self.credential
                     && sign.data == self.data
                     && sign.flags == 0 => {}
-            _ => return Err(failure(ErrorCode::Invalid)),
+            _ => return Err(failure(ErrorCode::Invalid, ErrorLayer::Request)),
         }
         Ok(request)
     }
@@ -269,18 +277,18 @@ pub fn qualify(
 ) -> Result<Qualification> {
     limits.validate()?;
     if tokio::runtime::Handle::try_current().is_ok() {
-        return Err(failure(ErrorCode::Invalid));
+        return Err(failure(ErrorCode::Invalid, ErrorLayer::Request));
     }
     if cancel.is_cancelled() {
-        return Err(failure(ErrorCode::Cancelled));
+        return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request));
     }
     let overall = Instant::now()
         .checked_add(limits.overall)
-        .ok_or_else(|| failure(ErrorCode::Invalid))?;
+        .ok_or_else(|| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
     let preparation = overall.min(
         Instant::now()
             .checked_add(limits.preparation)
-            .ok_or_else(|| failure(ErrorCode::Invalid))?,
+            .ok_or_else(|| failure(ErrorCode::Invalid, ErrorLayer::Request))?,
     );
     let prepared_tool = tool.clone().with_deadline(preparation);
     let selection = workflow::prepare_sign(session, &prepared_tool, policy)?;
@@ -292,25 +300,32 @@ pub fn qualify(
         .checked_add(2 * 65536 + 1024)
         .is_none_or(|size| size > 1048576)
     {
-        return Err(failure(ErrorCode::Oversized));
+        return Err(failure(ErrorCode::Oversized, ErrorLayer::Request));
     }
     if cancel.is_cancelled() || Instant::now() >= preparation {
-        return Err(failure(if cancel.is_cancelled() {
-            ErrorCode::Cancelled
+        return Err(if cancel.is_cancelled() {
+            failure(ErrorCode::Cancelled, ErrorLayer::Request)
         } else {
-            ErrorCode::Timeout
-        }));
+            failure(ErrorCode::Timeout, ErrorLayer::Tool)
+        });
     }
-    let endpoint = tempfile::Builder::new().prefix("signet-agent-").tempdir()?;
+    let endpoint = tempfile::Builder::new()
+        .prefix("signet-agent-")
+        .tempdir()
+        .map_err(Error::io_at(ErrorLayer::Tool))?;
     let socket = endpoint.path().join("agent.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let listener =
+        std::os::unix::net::UnixListener::bind(&socket).map_err(Error::io_at(ErrorLayer::Tool))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(Error::io_at(ErrorLayer::Tool))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(Error::io_at(ErrorLayer::Tool))?;
     let (events, mut receive) = mpsc::channel::<GrantRequest>(1);
     let payload = session.payload_path();
     let public = endpoint.path().join("selected.pub");
-    ix_signet::session::write_new(&public, selection.public_key())?;
+    ix_signet::session::write_new(&public, selection.public_key(), ErrorLayer::Tool)?;
     let namespace = selection.namespace().to_owned();
     let child_tool = tool.path().to_owned();
     let shutdown = CancellationToken::new();
@@ -344,7 +359,7 @@ pub fn qualify(
                 )),
                 Err(_) => RunResult {
                     exit: None,
-                    result: Err(failure(ErrorCode::Unavailable)),
+                    result: Err(failure(ErrorCode::Unavailable, ErrorLayer::Tool)),
                 },
             }
         });
@@ -353,9 +368,9 @@ pub fn qualify(
         let admission = match grant {
             Some(grant) => {
                 if cancel.is_cancelled() {
-                    Err(failure(ErrorCode::Cancelled))
+                    Err(failure(ErrorCode::Cancelled, ErrorLayer::Request))
                 } else if Instant::now() >= overall {
-                    Err(failure(ErrorCode::Timeout))
+                    Err(failure(ErrorCode::Timeout, ErrorLayer::Tool))
                 } else {
                     let admission_end = overall.min(Instant::now() + limits.preparation);
                     let check = || check_phase(&cancel, admission_end);
@@ -377,18 +392,18 @@ pub fn qualify(
                     })
                 }
             }
-            None => Err(failure(if cancel.is_cancelled() {
-                ErrorCode::Cancelled
+            None => Err(if cancel.is_cancelled() {
+                failure(ErrorCode::Cancelled, ErrorLayer::Request)
             } else {
-                ErrorCode::Interrupted
-            })),
+                failure(ErrorCode::Interrupted, ErrorLayer::Tool)
+            }),
         };
         if admission.is_err() {
             shutdown.cancel();
         }
         let RunResult { exit, result } = thread.join().unwrap_or_else(|_| RunResult {
             exit: None,
-            result: Err(failure(ErrorCode::Interrupted)),
+            result: Err(failure(ErrorCode::Interrupted, ErrorLayer::Tool)),
         });
         let result = match admission_failure {
             Some(error) => Err(error),
@@ -401,7 +416,7 @@ pub fn qualify(
                     _ => {
                         let error = result
                             .err()
-                            .unwrap_or_else(|| failure(ErrorCode::Cancelled));
+                            .unwrap_or_else(|| failure(ErrorCode::Cancelled, ErrorLayer::Request));
                         let evidence = CompletionEvidence::unknown(exit, error);
                         let evidence = if cancel.is_cancelled() {
                             evidence.with_operator_action(OperatorAction::CancelAttempted)
@@ -410,7 +425,7 @@ pub fn qualify(
                         };
                         return ticket
                             .complete(tool, policy, evidence)
-                            .and(Err(failure(ErrorCode::Interrupted)));
+                            .and(Err(failure(ErrorCode::Interrupted, ErrorLayer::Tool)));
                     }
                 };
                 let verification_end = overall.min(Instant::now() + limits.verification);
@@ -430,7 +445,7 @@ pub fn qualify(
             },
         }
     });
-    let cleanup = endpoint.close().map_err(Error::from);
+    let cleanup = endpoint.close().map_err(Error::io_at(ErrorLayer::Tool));
     match (result, cleanup) {
         (Err(mut error), Err(cleanup)) => {
             error.context.insert(
@@ -450,15 +465,18 @@ async fn drain(mut input: impl AsyncRead + Unpin) -> Result<()> {
     let mut count = 0usize;
     let mut bytes = [0u8; 4096];
     loop {
-        let read = input.read(&mut bytes).await?;
+        let read = input
+            .read(&mut bytes)
+            .await
+            .map_err(Error::io_at(ErrorLayer::Tool))?;
         if read == 0 {
             return Ok(());
         }
         count = count
             .checked_add(read)
-            .ok_or_else(|| failure(ErrorCode::Oversized))?;
+            .ok_or_else(|| failure(ErrorCode::Oversized, ErrorLayer::Request))?;
         if count > OUTPUT_LIMIT {
-            return Err(failure(ErrorCode::Oversized));
+            return Err(failure(ErrorCode::Oversized, ErrorLayer::Request));
         }
     }
 }
@@ -484,14 +502,14 @@ async fn serve(
     let mut gate = key.gate;
     loop {
         if stats.connections >= 4 {
-            return Err(failure(ErrorCode::Oversized));
+            return Err(failure(ErrorCode::Oversized, ErrorLayer::Request));
         }
         let (socket, _) = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+            _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
             _ = stop.cancelled() => return Ok(stats),
-            _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
-            accepted = listener.accept() => accepted?,
+            _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
+            accepted = listener.accept() => accepted.map_err(Error::io_at(ErrorLayer::Tool))?,
         };
         stats.connections += 1;
         let mut framed = LengthDelimitedCodec::builder()
@@ -499,19 +517,19 @@ async fn serve(
             .new_framed(socket);
         loop {
             if stats.frames >= 8 {
-                return Err(failure(ErrorCode::Oversized));
+                return Err(failure(ErrorCode::Oversized, ErrorLayer::Request));
             }
             let frame = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
                 _ = stop.cancelled() => return Ok(stats),
-                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
+                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
                 frame = framed.next() => frame,
             };
             let Some(frame) = frame else {
                 break;
             };
-            let frame = frame.map_err(|_| failure(ErrorCode::Invalid))?;
+            let frame = frame.map_err(|_| failure(ErrorCode::Invalid, ErrorLayer::Request))?;
             stats.frames += 1;
             let response = match approved.decode(&frame)? {
                 Request::RequestIdentities => Response::IdentitiesAnswer(vec![Identity {
@@ -523,13 +541,13 @@ async fn serve(
                     let (grant, admitted) = oneshot::channel();
                     events
                         .try_send(grant)
-                        .map_err(|_| failure(ErrorCode::Interrupted))?;
+                        .map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))?;
                     tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                        _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
                         _ = stop.cancelled() => return Ok(stats),
-                        _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
-                        result = admitted => result.map_err(|_| failure(ErrorCode::Interrupted))?,
+                        _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
+                        result = admitted => result.map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))?,
                     }
                     end = overall;
                     let signing_key = Arc::clone(&key.key);
@@ -541,36 +559,36 @@ async fn serve(
                         let _ = gate.started.send(());
                         tokio::select! {
                             biased;
-                            _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                            _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
                             _ = stop.cancelled() => return Ok(stats),
-                            _ = tokio::time::sleep_until(reply_end) => return Err(failure(ErrorCode::Timeout)),
-                            released = gate.release => released.map_err(|_| failure(ErrorCode::Interrupted))?,
+                            _ = tokio::time::sleep_until(reply_end) => return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
+                            released = gate.release => released.map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))?,
                         }
                     }
                     let mut signing = tokio::task::spawn_blocking(move || {
                         signing_key
                             .try_sign(&data)
-                            .map_err(|_| failure(ErrorCode::Signature))
+                            .map_err(|_| failure(ErrorCode::Signature, ErrorLayer::Provider))
                     });
                     let signature = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => { let _ = signing.await; return Err(failure(ErrorCode::Cancelled)); },
+                        _ = cancel.cancelled() => { let _ = signing.await; return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)); },
                         _ = stop.cancelled() => { let _ = signing.await; return Ok(stats); },
-                        _ = tokio::time::sleep_until(reply_end) => { let _ = signing.await; return Err(failure(ErrorCode::Timeout)); },
-                        signature = &mut signing => signature.map_err(|_| failure(ErrorCode::Interrupted))??,
+                        _ = tokio::time::sleep_until(reply_end) => { let _ = signing.await; return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)); },
+                        signature = &mut signing => signature.map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))??,
                     };
                     end = overall.min(tokio::time::Instant::now() + limits.waiting);
                     Response::SignResponse(signature)
                 }
-                _ => return Err(failure(ErrorCode::Invalid)),
+                _ => return Err(failure(ErrorCode::Invalid, ErrorLayer::Request)),
             };
             let bytes = encode(&response)?;
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled)),
+                _ = cancel.cancelled() => return Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
                 _ = stop.cancelled() => return Ok(stats),
-                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout)),
-                sent = framed.send(bytes.as_slice()) => sent.map_err(|_| failure(ErrorCode::Interrupted))?,
+                _ = tokio::time::sleep_until(end) => return Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
+                sent = framed.send(bytes.as_slice()) => sent.map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))?,
             }
         }
     }
@@ -597,16 +615,16 @@ async fn run(
     } = invocation;
     let mut exit = None;
     let result = async {
-        let listener = UnixListener::from_std(listener)?;
+        let listener = UnixListener::from_std(listener).map_err(Error::io_at(ErrorLayer::Tool))?;
         let end = tokio::time::Instant::from_std(overall.min(Instant::now() + limits.waiting));
         let stop = CancellationToken::new();
         let mut child = Command::new(tool).args(["-Y", "sign", "-f"]).arg(public).args(["-n", namespace, "-O", "hashalg=sha512"]).arg(payload)
             .env_remove("SSH_SK_PROVIDER").env_remove("SSH_ASKPASS").env_remove("DISPLAY").env("SSH_ASKPASS_REQUIRE", "never").env("SSH_AUTH_SOCK", socket)
-            .env("LC_ALL", "C").env("TZ", "UTC").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| failure(ErrorCode::Unavailable))?;
+            .env("LC_ALL", "C").env("TZ", "UTC").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| failure(ErrorCode::Unavailable, ErrorLayer::Tool))?;
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            child.start_kill()?;
-            let _ = child.wait().await?;
-            return Err(failure(ErrorCode::Unavailable));
+            child.start_kill().map_err(Error::io_at(ErrorLayer::Tool))?;
+            let _ = child.wait().await.map_err(Error::io_at(ErrorLayer::Tool))?;
+            return Err(failure(ErrorCode::Unavailable, ErrorLayer::Tool));
         };
         let mut io = Box::pin(async move { tokio::try_join!(drain(stdout), drain(stderr)) });
         let mut io_done = false;
@@ -615,10 +633,10 @@ async fn run(
         let outcome = loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => break Err(failure(ErrorCode::Cancelled)),
-                _ = shutdown.cancelled() => break Err(failure(ErrorCode::Interrupted)),
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout)),
-                observed = child.wait() => { match observed { Ok(status) => { exit = status.code(); break Ok(()); }, Err(error) => break Err(error.into()) } },
+                _ = cancel.cancelled() => break Err(failure(ErrorCode::Cancelled, ErrorLayer::Request)),
+                _ = shutdown.cancelled() => break Err(failure(ErrorCode::Interrupted, ErrorLayer::Tool)),
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(overall)) => break Err(failure(ErrorCode::Timeout, ErrorLayer::Tool)),
+                observed = child.wait() => { match observed { Ok(status) => { exit = status.code(); break Ok(()); }, Err(error) => break Err(Error::io_at(ErrorLayer::Tool)(error)) } },
                 result = &mut io, if !io_done => { io_done = true; match result { Ok(_) => {}, Err(error) => break Err(error) } },
                 result = &mut server => { server_done = Some(result); break Ok(()); },
             }
@@ -626,18 +644,18 @@ async fn run(
         let teardown_end = teardown_deadline(tokio::time::Instant::from_std(overall), limits.teardown);
         stop.cancel();
         let reaped = async {
-            if child.try_wait()?.is_none() { child.start_kill()?; }
-            let observed = child.wait().await?;
+            if child.try_wait().map_err(Error::io_at(ErrorLayer::Tool))?.is_none() { child.start_kill().map_err(Error::io_at(ErrorLayer::Tool))?; }
+            let observed = child.wait().await.map_err(Error::io_at(ErrorLayer::Tool))?;
             if exit.is_none() { exit = observed.code(); }
             Ok::<_, Error>(())
         }.await;
-        let stats = match server_done { Some(result) => result, None => server.await }.map_err(|_| failure(ErrorCode::Interrupted))?;
+        let stats = match server_done { Some(result) => result, None => server.await }.map_err(|_| failure(ErrorCode::Interrupted, ErrorLayer::Tool))?;
         let drained = if io_done { Ok(()) } else { finish_output(async { (&mut io).await.map(|_| ()) }, teardown_end).await };
         outcome?;
         reaped?;
         drained?;
         let stats = stats?;
-        if exit != Some(0) || stats.callbacks != 1 { return Err(failure(ErrorCode::Signature)); }
+        if exit != Some(0) || stats.callbacks != 1 { return Err(failure(ErrorCode::Signature, ErrorLayer::Tool)); }
         Ok(stats)
     }.await;
     RunResult { exit, result }

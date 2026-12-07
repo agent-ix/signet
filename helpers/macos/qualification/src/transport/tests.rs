@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 use super::*;
+use ix_signet::acceptance::SelectedPolicy;
 use ix_signet::{
-    identity::{Enrollment, IdentitySnapshot},
+    enrollment::{EnrolledKey, Enrollment, PublicKey},
+    identity::IdentitySnapshot,
+    keys::{KeyRole, KeyType},
     openssh::AuthenticatorClass,
     session::{self, Stage},
-    statement::{digest, Profile, Purpose, Statement},
+    statement::{digest, Profile, Purpose, Statement, StatementFields, NAMESPACES},
 };
 use ix_trace_rs::trace;
 
@@ -33,28 +36,49 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let key = SoftwareKey::generate().unwrap();
         let public = directory.path().join("policy.pub");
-        session::write_new(&public, key.public_key().unwrap().as_bytes()).unwrap();
+        session::write_new(
+            &public,
+            key.public_key().unwrap().as_bytes(),
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         let handle = directory.path().join("reference-only");
-        session::write_new(&handle, b"software key lives only in memory").unwrap();
+        session::write_new(
+            &handle,
+            b"software key lives only in memory",
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
         let fingerprint = tool.fingerprint(&public).unwrap();
-        let allowed = format!("operator {}\n", key.public_key().unwrap()).into_bytes();
-        let policy = Policy {
-            enrollment: Enrollment {
-                version: 1,
-                fingerprint: fingerprint.clone(),
-                principal: "operator".into(),
+        let enrollment = Enrollment::new(
+            "operator",
+            vec![EnrolledKey {
+                public: PublicKey {
+                    role: KeyRole::Primary,
+                    mode: SignerMode::Software,
+                    key_type: KeyType::Ecdsa,
+                    declared_class: AuthenticatorClass::Software,
+                    fingerprint,
+                    allowed_signers_line: format!(
+                        "operator namespaces=\"{}\" {}",
+                        NAMESPACES.join(","),
+                        key.public_key().unwrap().trim_end()
+                    ),
+                },
                 handle,
                 public_key: public,
                 native_identity: None,
-                mode: SignerMode::Software,
-                declared_class: AuthenticatorClass::Software,
-                allowed_signers_digest: digest(&allowed),
-            },
-            allowed,
+                passphrase_protected: false,
+            }],
+        )
+        .unwrap();
+        let policy = Policy {
+            allowed: enrollment.allowed_signers(),
+            enrollment,
         };
-        let statement = Statement {
-            version: 1,
+        let statement = Statement::try_from(StatementFields {
+            version: 2,
             purpose: Purpose::CliApproval {
                 command: "cargo check".into(),
                 working_directory: "/src".into(),
@@ -62,18 +86,19 @@ impl Fixture {
             audience: "local".into(),
             subject_digest: digest(b"subject"),
             principal: "operator".into(),
-            signer_fingerprint: fingerprint,
+            signers: policy.enrollment.signers(),
             request_id: uuid::Uuid::new_v4().to_string(),
             nonce: Some(uuid::Uuid::new_v4().to_string()),
             issued_at: 100,
             expires_at: Some(200),
-        };
+        })
+        .unwrap();
         let session = workflow::begin_request(
             &directory.path().join("sessions"),
             &tool,
             &policy,
             statement,
-            Profile::FullV1,
+            Profile::FullV2,
         )
         .unwrap();
         Self {
@@ -109,16 +134,20 @@ fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     );
     let verification = &fixture.session.record().verification.as_ref().unwrap();
     assert!(verification.signature_valid && verification.principal_trusted);
-    let evidence = workflow::export(&mut fixture.session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(
-        evidence.verification.declared_class,
-        Some(AuthenticatorClass::Software)
-    );
-    assert_eq!(evidence.verification.user_present, None);
-    assert_eq!(evidence.verification.user_verified, None);
-    assert!(
-        !evidence.verification.helper_enrollment_trusted && !evidence.verification.trusted_display
-    );
+    let evidence = workflow::export(
+        &mut fixture.session,
+        &fixture.tool,
+        &fixture.policy,
+        &SelectedPolicy::built_in().unwrap(),
+    )
+    .unwrap();
+    let signature = &evidence.verification.signatures()[0];
+    assert_eq!(signature.declared_class, AuthenticatorClass::Software);
+    assert_eq!(signature.user_present, None);
+    assert_eq!(signature.user_verified, None);
+    let verdict = serde_json::to_value(&evidence.verification).unwrap();
+    assert_eq!(verdict["helper_enrollment_trusted"], false);
+    assert_eq!(verdict["trusted_display"], false);
 }
 
 #[test]

@@ -230,11 +230,16 @@ pub fn sign(scenario: &Scenario, assertion: Assertion<'_>) -> Result<Signed, Ref
         honest |= USER_VERIFICATION;
     }
     let flags = scenario.reported_flags.unwrap_or(honest);
+    let corruption: &[u8] = if scenario.corrupt_signature {
+        b"corrupted"
+    } else {
+        b""
+    };
     let signed_data = [
         hash(&[assertion.application]).as_slice(),
         &[flags],
         &COUNTER.to_be_bytes(),
-        &hash(&[assertion.data]),
+        &hash(&[assertion.data, corruption]),
     ]
     .concat();
     let secret = seed(&tag, &handle[36..]);

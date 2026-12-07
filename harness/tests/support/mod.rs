@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! One OpenSSH installation per test, and a pseudo-terminal to answer prompts.
+// Each test binary uses its own part of this module.
+#![allow(dead_code)]
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},

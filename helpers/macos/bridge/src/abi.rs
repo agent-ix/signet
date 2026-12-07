@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ix_signet::statement::MAX_INPUT;
-use ix_signet::{Error, ErrorCode, Result};
+use ix_signet::{Error, ErrorCode, ErrorLayer, Result};
 use ix_trace_rs::implements;
 
 use crate::registry::{self, Registry};
@@ -75,7 +75,13 @@ fn registry() -> Result<MutexGuard<'static, Registry>> {
     REGISTRY
         .get_or_init(|| Mutex::new(Registry::new()))
         .lock()
-        .map_err(|_| Error::new(ErrorCode::Storage, "helper registry lock failed"))
+        .map_err(|_| {
+            Error::new(
+                ErrorCode::Storage,
+                ErrorLayer::Session,
+                "helper registry lock failed",
+            )
+        })
 }
 
 /// Report the loaded ABI's version before preparing any operation.
@@ -247,10 +253,19 @@ unsafe fn read_input<'call>(
     length: u32,
     maximum: usize,
 ) -> Result<&'call [u8]> {
-    let length = usize::try_from(length)
-        .map_err(|_| Error::new(ErrorCode::Oversized, "input length does not fit"))?;
+    let length = usize::try_from(length).map_err(|_| {
+        Error::new(
+            ErrorCode::Oversized,
+            ErrorLayer::Request,
+            "input length does not fit",
+        )
+    })?;
     if length > maximum {
-        return Err(Error::new(ErrorCode::Oversized, "input exceeds its bound"));
+        return Err(Error::new(
+            ErrorCode::Oversized,
+            ErrorLayer::Request,
+            "input exceeds its bound",
+        ));
     }
     if length == 0 {
         return Ok(&[]);
@@ -258,6 +273,7 @@ unsafe fn read_input<'call>(
     if pointer.is_null() {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Request,
             "nonempty input needs a buffer",
         ));
     }

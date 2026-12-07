@@ -7,7 +7,7 @@ use ix_signet::{
     openssh::PromptMode,
     session::{self, OperatorAction, Stage},
     workflow::{self, CompletionEvidence},
-    Error, ErrorCode,
+    Error, ErrorCode, ErrorLayer,
 };
 use ix_trace_rs::trace;
 
@@ -37,16 +37,13 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(disk.stage, Stage::AwaitingHuman);
     assert_eq!(
-        fixture
-            .tool
-            .sign(
-                fixture.enrollment.mode,
-                &fixture.enrollment.handle,
-                &payload,
-                selection.namespace(),
-                PromptMode::BatchFixture
-            )
-            .unwrap(),
+        common::sign(
+            &fixture.tool,
+            &fixture.enrollment.primary().handle,
+            &payload,
+            selection.namespace()
+        )
+        .unwrap(),
         Some(0)
     );
     let error = ticket
@@ -55,7 +52,11 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
             &fixture.policy,
             CompletionEvidence::unknown(
                 Some(0),
-                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+                Error::new(
+                    ErrorCode::Cancelled,
+                    ErrorLayer::Request,
+                    "operator cancelled",
+                ),
             )
             .with_operator_action(OperatorAction::CancelAttempted),
         )
@@ -94,7 +95,12 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
     )
     .is_err());
     assert_eq!(other.record().stage, Stage::NotStarted);
-    session::write_new(&first.signature_path(), b"unobserved signature").unwrap();
+    session::write_new(
+        &first.signature_path(),
+        b"unobserved signature",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let before = std::fs::read(first.directory().join("session.json")).unwrap();
     assert_eq!(
         workflow::sign(
@@ -116,7 +122,12 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
         std::fs::read(first.directory().join("session.json")).unwrap(),
         before
     );
-    session::atomic_write(&other.payload_path(), b"mutated").unwrap();
+    session::atomic_write(
+        &other.payload_path(),
+        b"mutated",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         workflow::prepare_sign(&other, &fixture.tool, &fixture.policy)
             .unwrap_err()
@@ -187,7 +198,11 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
             &fixture.policy,
             CompletionEvidence::unknown(
                 Some(0),
-                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+                Error::new(
+                    ErrorCode::Cancelled,
+                    ErrorLayer::Request,
+                    "operator cancelled",
+                ),
             ),
         )
         .unwrap_err();
@@ -221,7 +236,11 @@ fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
         CompletionEvidence::observed(Some(0)).with_operator_action(OperatorAction::Confirmed);
     let error = ticket
         .complete_guarded(&fixture.tool, &fixture.policy, evidence, &|| {
-            Err(Error::new(ErrorCode::Timeout, "phase deadline expired"))
+            Err(Error::new(
+                ErrorCode::Timeout,
+                ix_signet::ErrorLayer::Tool,
+                "phase deadline expired",
+            ))
         })
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Timeout);
@@ -229,4 +248,76 @@ fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
     assert_eq!(selected.record().command_exit, Some(0));
     assert_eq!(selected.record().operator_action, OperatorAction::Confirmed);
     assert!(selected.record().verification.is_none());
+}
+
+/// PM-081 and PM-106: a signature of the wrong namespace, of another key or cut
+/// short refuses the step, is kept, and yields no Response by any route.
+#[test]
+#[trace("FR-003-AC-2", "FR-008-AC-2", "FR-006-AC-5")]
+fn a_rejected_signature_refuses_the_step_and_yields_no_response() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    let interrupted = (ErrorCode::Interrupted, ErrorLayer::Session);
+    for case in ["namespace", "foreign key", "truncated"] {
+        let mut session = fixture.request();
+        let selection = workflow::prepare_sign(&session, &fixture.tool, &fixture.policy).unwrap();
+        let payload = session.payload_path();
+        let path = session.signature_path();
+        let export_to = ix_signet::acceptance::SelectedPolicy::built_in().unwrap();
+        let ticket = workflow::begin_sign_work(
+            &mut session,
+            &fixture.tool,
+            &fixture.policy,
+            &selection,
+            OperatorAction::Unknown,
+        )
+        .unwrap();
+        let signer = if case == "foreign key" {
+            &other
+        } else {
+            &fixture
+        };
+        let namespace = if case == "namespace" {
+            "file"
+        } else {
+            selection.namespace()
+        };
+        common::sign(
+            &fixture.tool,
+            &signer.enrollment.primary().handle,
+            &payload,
+            namespace,
+        )
+        .unwrap();
+        if case == "truncated" {
+            let whole = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        }
+        let kept = std::fs::read(&path).unwrap();
+        let refused = ticket
+            .complete(
+                &fixture.tool,
+                &fixture.policy,
+                CompletionEvidence::observed(Some(0)),
+            )
+            .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Signature, ErrorLayer::Identity),
+            "{case}"
+        );
+        assert_eq!(session.record().stage, Stage::ObservedFailure, "{case}");
+        assert_eq!(std::fs::read(&path).unwrap(), kept, "{case}");
+        let none = workflow::response(&session).map(drop).unwrap_err();
+        assert_eq!((none.code, none.layer), interrupted, "{case}");
+        // Reconciling reports the same state and still yields nothing.
+        workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
+        assert_eq!(session.record().stage, Stage::ObservedFailure, "{case}");
+        let none = workflow::response(&session).map(drop).unwrap_err();
+        assert_eq!((none.code, none.layer), interrupted, "{case}");
+        let none = workflow::export(&mut session, &fixture.tool, &fixture.policy, &export_to)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!((none.code, none.layer), interrupted, "{case}");
+    }
 }

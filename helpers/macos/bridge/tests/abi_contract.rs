@@ -19,11 +19,14 @@ fn code(result: &SignetHelperResult) -> &str {
     "FR-011-AC-7"
 )]
 fn generated_abi_refuses_bad_ranges_and_stale_operations_without_partial_output() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../tests/vectors/statements.json")).unwrap();
-    let statement: Statement = serde_json::from_value(vectors[0]["statement"].clone()).unwrap();
-    let fingerprint = statement.signer_fingerprint.clone();
-    let request = Request::new(statement, Profile::FullV1).unwrap();
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../spec/assurance/golden-vectors-v2.json"
+    ))
+    .unwrap();
+    let statement: Statement =
+        serde_json::from_value(vectors["statements"][0]["statement"].clone()).unwrap();
+    let fingerprint = statement.fields().signers[0].fingerprint.clone();
+    let request = Request::new(statement, Profile::FullV2).unwrap();
     let bytes = request.signing_bytes().unwrap();
     // SAFETY: Unknown ABI is required to refuse before reading either input.
     let wrong_abi = unsafe {

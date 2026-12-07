@@ -1,23 +1,59 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Key type support of real `ssh-keygen` executables. No test here asks a FIDO
-//! device to do anything. Tests that need a tool this host lacks print
-//! `unavailable:` and assert nothing for that tool.
+//! Key capability of real `ssh-keygen` executables, and what the enrollment,
+//! signing and verification paths do with it. No test here asks a FIDO device
+//! to do anything. ML-DSA signatures are verified in the harness.
 mod common;
 use common::Fixture;
+use ix_signet::acceptance::{accept, AcceptanceVerdict, ReceiverClock, SelectedPolicy};
+use ix_signet::enrollment::{EnrollmentPlan, KeyRequest};
+use ix_signet::identity::{IdentityPolicy, ImportedIdentity, LocalPolicy, NativeImport};
+use ix_signet::keys::KeyRole;
+use ix_signet::statement::SignatureEntry;
 use ix_signet::{
-    identity::IdentityPolicy,
-    openssh::{KeySupport, KeyType, OpenSsh, PromptMode, SignerMode},
-    session::{self, OperatorAction, ReplayStore, Session, Stage},
+    capability::KeyCapability,
+    keys::{KeyType, SignerMode, Tier},
+    openssh::{KeyUse, OpenSsh, PromptMode},
+    replay::ReplayStore,
+    session::{self, OperatorAction, Session, Stage},
     statement::Response,
-    workflow, ErrorCode,
+    workflow, ErrorCode, ErrorLayer,
+};
+#[cfg(target_os = "macos")]
+use ix_signet::{
+    enrollment::{EnrolledKey, Enrollment},
+    identity::IdentitySnapshot,
+    statement::{Profile, Statement, StatementFields},
 };
 use ix_trace_rs::trace;
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
+
+struct At(u64);
+impl ReceiverClock for At {
+    fn now(&self) -> ix_signet::Result<u64> {
+        Ok(self.0)
+    }
+}
+/// The fixture's receiver accepting `response` with `tool`.
+fn receive(
+    fixture: &Fixture,
+    response: &Response,
+    tool: &OpenSsh,
+) -> ix_signet::Result<AcceptanceVerdict> {
+    accept(
+        response,
+        &fixture.policy.receiver()?,
+        &SelectedPolicy::built_in()?,
+        "local",
+        &At(150),
+        tool,
+        &ReplayStore::new(&fixture.directory.path().join("replay"))?,
+    )
+}
 
 const SYSTEM_KEYGEN: &str = "/usr/bin/ssh-keygen";
 /// A real signature whose key type name was altered to one no tool implements.
@@ -48,34 +84,18 @@ fn local_keygens() -> Vec<PathBuf> {
     found
 }
 
-/// Independent of Signet's probe: really generate a throwaway software key.
-fn generates_mldsa(keygen: &Path, key: &Path) -> bool {
-    Command::new(keygen)
-        .args(["-q", "-t", "mldsa44-ed25519", "-N", "", "-C", "test", "-f"])
-        .arg(key)
-        .env_remove("SSH_AUTH_SOCK")
-        .env_remove("SSH_ASKPASS")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// One tool that generates ML-DSA keys and one that does not, where present.
-fn mldsa_tools() -> (Option<PathBuf>, Option<PathBuf>) {
-    let scratch = tempfile::tempdir().unwrap();
-    let (capable, incapable): (Vec<_>, Vec<_>) = local_keygens()
-        .into_iter()
-        .enumerate()
-        .partition(|(index, path)| generates_mldsa(path, &scratch.path().join(index.to_string())));
-    let first = |tools: Vec<(usize, PathBuf)>| tools.into_iter().map(|(_, path)| path).next();
-    (first(capable), first(incapable))
-}
+/// The types the prerequisite report names, with the algorithm each tool lists.
+const REPORTED: [(KeyType, &str); 5] = [
+    (KeyType::Ed25519Sk, "sk-ssh-ed25519@openssh.com"),
+    (KeyType::EcdsaSk, "sk-ecdsa-sha2-nistp256@openssh.com"),
+    (KeyType::Ecdsa384Sk, "sk-ecdsa-sha2-nistp384@openssh.com"),
+    (KeyType::Mldsa44Ed25519, "ssh-mldsa44-ed25519"),
+    (KeyType::Mldsa87P384, "ssh-mldsa87-p384"),
+];
 
 #[test]
-#[trace("FR-005-AC-6")]
-fn key_type_support_agrees_with_each_local_tool() {
+#[trace("FR-005-AC-1", "FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17")]
+fn the_setup_report_agrees_with_each_local_tool() {
     let mut compared = 0;
     for keygen in local_keygens() {
         // The sibling client's own key list is an oracle the probe does not use.
@@ -89,43 +109,51 @@ fn key_type_support_agrees_with_each_local_tool() {
         let listed = String::from_utf8(listed.stdout).unwrap();
         let tool = OpenSsh::new(&keygen).unwrap();
         let report = workflow::setup(&tool).unwrap();
-        let expected: Vec<_> = [
-            (KeyType::Ed25519Sk, "sk-ssh-ed25519@openssh.com"),
-            (KeyType::Ecdsa384Sk, "sk-ecdsa-sha2-nistp384@openssh.com"),
-            (KeyType::Mldsa44Ed25519, "ssh-mldsa44-ed25519"),
-            (KeyType::Mldsa87P384, "ssh-mldsa87-p384"),
-        ]
-        .into_iter()
-        .map(|(key_type, algorithm)| workflow::KeyTypeSupport {
-            key_type,
-            support: if listed.lines().any(|line| line == algorithm) {
-                KeySupport::Supported
-            } else {
-                KeySupport::Unsupported
-            },
-        })
-        .collect();
-        assert_eq!(report.key_types, expected, "{}", keygen.display());
-        assert_eq!(
-            tool.key_type_support(KeyType::Ed25519).unwrap(),
-            KeySupport::Supported
-        );
-        eprintln!("compared {}: {:?}", keygen.display(), report.key_types);
+        assert_eq!(report.software.capability, KeyCapability::Available);
+        assert_eq!(report.software.tier, Tier::Classical256);
+        assert_eq!(report.key_types.len(), REPORTED.len());
+        for (route, (key_type, algorithm)) in report.key_types.iter().zip(REPORTED) {
+            assert_eq!(route.key_type, key_type);
+            assert_eq!(route.tier, key_type.tier());
+            let recognized = listed.lines().any(|line| line == algorithm);
+            assert_eq!(
+                route.capability == KeyCapability::Unsupported,
+                !recognized,
+                "{} {route:?}",
+                keygen.display()
+            );
+            if !key_type.keygen_name().ends_with("-sk") && recognized {
+                assert_eq!(route.capability, KeyCapability::Available);
+            }
+            assert_eq!(
+                route.reason.is_none(),
+                route.capability == KeyCapability::Available,
+                "{route:?}"
+            );
+        }
+        assert_eq!(report.macos_native.tier, Tier::Classical256);
+        assert!(report.macos_native_requires.contains("companion"));
+        assert!(report.macos_native_requires.contains("below policy"));
         compared += 1;
     }
-    if compared == 0 {
-        eprintln!("unavailable: no ssh-keygen with a sibling ssh");
-    }
+    assert!(compared > 0, "no ssh-keygen with a sibling ssh");
     let silent = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
-    assert_eq!(
-        silent.key_type_support(KeyType::Ed25519).unwrap(),
-        KeySupport::Undetermined
-    );
+    let report = workflow::setup(&silent).unwrap();
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["software"]["capability"], "undetermined");
+    assert_eq!(json["software"]["tier"], "classical_256");
+    assert_eq!(json["key_types"][2]["tier"], "classical_384");
+    assert_eq!(json["key_types"][3]["tier"], "post_quantum_dual");
+    assert!(json["software"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains(&silent.path().display().to_string()));
 }
 
+/// PM-021 and PM-020.
 #[test]
-#[trace("FR-005-AC-7")]
-fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything() {
+#[trace("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-12")]
+fn enrollment_begins_only_with_an_available_capability() {
     let directory = tempfile::tempdir().unwrap();
     let tool = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
     let root = directory.path().join("sessions");
@@ -133,7 +161,8 @@ fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything
         (SignerMode::Software, "ed25519"),
         (SignerMode::YubikeyTouch, "ed25519-sk"),
     ] {
-        let refused = workflow::begin_enrollment(&root, &tool, mode, "operator").err();
+        let plan = EnrollmentPlan::admit("operator", [KeyRequest::primary(mode)]).unwrap();
+        let refused = workflow::begin_enrollment(&root, &tool, &plan).err();
         let refused = refused.expect("enrollment must be refused");
         assert_eq!(refused.code, ErrorCode::Unavailable);
         assert_eq!(refused.context["capability"], name);
@@ -142,25 +171,353 @@ fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything
         assert!(refused.message.contains(&tool.path().display().to_string()));
     }
     assert!(!root.exists(), "a refused enrollment left session state");
-    let key = directory.path().join("key");
-    let refused = tool
-        .generate(SignerMode::Software, &key, PromptMode::BatchFixture)
-        .unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(!key.exists());
-
-    let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
-    if system.key_type_support(KeyType::Mldsa87P384).unwrap() == KeySupport::Supported {
-        eprintln!("unavailable: system ssh-keygen implements mldsa87-p384");
-        return;
+    // Apple's build recognizes ed25519-sk and has no built-in FIDO provider.
+    #[cfg(target_os = "macos")]
+    {
+        let apple = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+        let plan =
+            EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::YubikeyTouch)])
+                .unwrap();
+        let Err(refused) = workflow::begin_enrollment(&root, &apple, &plan) else {
+            panic!("a build without a provider began a security-key enrollment");
+        };
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Unavailable, ErrorLayer::Provider)
+        );
+        assert!(!root.exists());
     }
-    let refused = system.require_key_type(KeyType::Mldsa87P384).unwrap_err();
+    // No released OpenSSH makes an ecdsa384-sk key.
+    let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    let unreleased = EnrollmentPlan::admit(
+        "operator",
+        [KeyRequest {
+            key_type: Some(KeyType::Ecdsa384Sk),
+            ..KeyRequest::primary(SignerMode::YubikeyTouch)
+        }],
+    )
+    .unwrap();
+    let Err(refused) = workflow::begin_enrollment(&root, &system, &unreleased) else {
+        panic!("an unreleased key type began a session");
+    };
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Unavailable, ErrorLayer::Tool)
+    );
+    assert!(!root.exists());
+    let plan = common::software_plan();
+    let session = workflow::begin_enrollment(&root, &system, &plan).unwrap();
+    assert_eq!(session.record().stage, Stage::NotStarted);
+    assert!(!session.key_path().exists());
+}
+
+/// A capability for another tool or mode starts no child.
+#[test]
+#[trace("FR-005-AC-12")]
+fn a_capability_serves_only_its_own_tool_mode_and_type() {
+    let directory = tempfile::tempdir().unwrap();
+    let key = directory.path().join("key");
+    let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    let capability = common::software_capability(&system);
+    let other = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+    for (tool, mode, key_type) in [
+        (&other, SignerMode::Software, KeyType::Ed25519),
+        (&system, SignerMode::YubikeyTouch, KeyType::Ed25519),
+        (&system, SignerMode::Software, KeyType::Ecdsa),
+    ] {
+        let use_key = KeyUse {
+            mode,
+            key_type,
+            handle: &key,
+        };
+        let refused = tool
+            .generate(&capability, use_key, PromptMode::BatchFixture)
+            .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Unavailable, ErrorLayer::Tool)
+        );
+        assert!(!key.exists());
+    }
+}
+
+/// PM-053, interim: today's import refuses a Request whose key the tool cannot
+/// sign with, before any claim.
+#[cfg(target_os = "macos")]
+#[test]
+#[trace("FR-004-AC-13", "FR-005-AC-7", "FR-005-AC-10")]
+fn import_refuses_an_unavailable_signer_capability_before_any_claim() {
+    let fixture = Fixture::new();
+    let mut public = fixture.enrollment.primary().public.clone();
+    public.mode = SignerMode::YubikeyTouch;
+    public.key_type = KeyType::Ed25519Sk;
+    public.declared_class = ix_signet::keys::default_class(SignerMode::YubikeyTouch);
+    let enrollment = Enrollment::new(
+        "operator",
+        vec![EnrolledKey {
+            public,
+            ..fixture.enrollment.primary().clone()
+        }],
+    )
+    .unwrap();
+    let selected = Selected(IdentitySnapshot {
+        allowed_signers: enrollment.allowed_signers(),
+        enrollment: enrollment.clone(),
+    });
+    let statement = Statement::try_from(StatementFields {
+        signers: enrollment.signers(),
+        ..fixture.fields()
+    })
+    .unwrap();
+    // Apple's build recognizes the type and has no built-in FIDO provider.
+    let Err(refused) = workflow::begin_request(
+        &fixture.root,
+        &fixture.tool,
+        &selected,
+        statement,
+        Profile::FullV2,
+    ) else {
+        panic!("import must refuse");
+    };
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Unavailable, ErrorLayer::Provider)
+    );
+    // Only the fixture's own enrollment session exists.
+    assert_eq!(std::fs::read_dir(&fixture.root).unwrap().count(), 1);
+}
+#[cfg(target_os = "macos")]
+struct Selected(IdentitySnapshot);
+#[cfg(target_os = "macos")]
+impl IdentityPolicy for Selected {
+    fn snapshot(&self) -> ix_signet::Result<IdentitySnapshot> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The preflight of an existing session refuses the same way and starts nothing.
+#[test]
+#[trace("FR-004-AC-13", "FR-005-AC-7")]
+fn the_signing_preflight_refuses_an_unavailable_capability_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let session = fixture.request();
+    let id = session.record().session_id;
+    let path = session.directory().join("session.json");
+    // A tool that answers nothing, with the same sibling ssh and so version.
+    let incapable = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+    let mut record = session.record().clone();
+    record.provenance.keygen = incapable.path().to_owned();
+    drop(session);
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&record).unwrap(),
+        ErrorLayer::Session,
+    )
+    .unwrap();
+    let mut session = Session::open(&fixture.root, id).unwrap();
+    let refused = workflow::sign(
+        &mut session,
+        &incapable,
+        &fixture.policy,
+        PromptMode::BatchFixture,
+        OperatorAction::Unknown,
+    )
+    .unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(refused.message.contains("does not support"));
-    assert!(refused.message.contains("mldsa87-p384"));
-    assert!(refused
-        .message
-        .contains(&system.path().display().to_string()));
+    assert_eq!(refused.context["capability"], "ed25519");
+    assert_eq!(session.record().stage, Stage::NotStarted);
+    assert!(!session.signature_path().exists());
+}
+
+/// Non-test Rust sources of the crate and its helpers, by repository path.
+fn product_sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut pending = vec![root.join("src"), root.join("helpers")];
+    let mut sources = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" && name != "tests" {
+                    pending.push(path);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let product = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let path = path.strip_prefix(root).unwrap().display().to_string();
+                sources.push((path, product.to_owned()));
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
+
+/// Each function's name and the lines up to the next function.
+fn functions(source: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        let mut head = line.trim_start();
+        for qualifier in ["pub ", "pub(crate) ", "pub(super) ", "const ", "unsafe "] {
+            head = head.strip_prefix(qualifier).unwrap_or(head);
+        }
+        if let Some(rest) = head.strip_prefix("fn ") {
+            let name = rest.split(['(', '<']).next().unwrap_or_default();
+            found.push((name.to_owned(), String::new()));
+        } else if let Some((_, body)) = found.last_mut() {
+            if !line.trim_start().starts_with("//") {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+    }
+    found
+}
+
+fn calls(body: &str, name: &str) -> bool {
+    let call = format!("{name}(");
+    body.match_indices(&call).any(|(at, _)| {
+        !body[..at].ends_with(|before: char| before.is_alphanumeric() || before == '_')
+    })
+}
+
+/// Resume, export, publication and completion ask no capability question: no
+/// product function asks one outside the listed places, and no function of the
+/// workflow that reaches one is reachable from those operations.
+#[test]
+#[trace("FR-004-AC-14")]
+fn only_generation_import_and_signing_ask_for_a_signer_capability() {
+    let sources = product_sources();
+    let mut askers = Vec::new();
+    for (path, source) in &sources {
+        for (name, body) in functions(source) {
+            if ["signer_capability", "assess", "provider_fact"]
+                .iter()
+                .any(|question| calls(&body, question))
+            {
+                askers.push(format!("{path}:{name}"));
+            }
+        }
+    }
+    assert_eq!(
+        askers,
+        [
+            "src/capability.rs:assess",
+            "src/capability.rs:signer_capability",
+            "src/workflow.rs:route",
+            "src/workflow.rs:begin_enrollment",
+            "src/workflow.rs:run_enrollment",
+            "src/workflow.rs:begin_request",
+            "src/workflow/sign_work.rs:preflight",
+        ]
+    );
+
+    let flow: Vec<_> = sources
+        .iter()
+        .filter(|(path, _)| {
+            path.starts_with("src/workflow")
+                || path == "src/session.rs"
+                || path == "src/identity.rs"
+        })
+        .flat_map(|(_, source)| functions(source))
+        .collect();
+    let mut reaching: Vec<String> = ["route", "begin_enrollment", "run_enrollment"]
+        .into_iter()
+        .chain(["begin_request", "preflight"])
+        .map(str::to_owned)
+        .collect();
+    loop {
+        let more: Vec<_> = flow
+            .iter()
+            .filter(|(name, body)| {
+                !reaching.contains(name) && reaching.iter().any(|asker| calls(body, asker))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reaching.extend(more);
+    }
+    // The walk follows calls: signing reaches the question through preparation.
+    assert!(reaching.iter().any(|name| name == "sign"), "{reaching:?}");
+    for operation in [
+        "resume",
+        "response",
+        "export",
+        "publish_enrollment",
+        "complete",
+        "complete_guarded",
+        "open",
+    ] {
+        assert!(
+            flow.iter().any(|(name, _)| name == operation),
+            "{operation}"
+        );
+        assert!(
+            !reaching.iter().any(|name| name == operation),
+            "{operation} asks a capability question: {reaching:?}"
+        );
+    }
+}
+
+/// PM-193: the public key a session finds must be of the planned type.
+#[test]
+#[trace("FR-015-AC-4", "FR-005-AC-3")]
+fn a_public_key_of_another_type_than_the_plan_is_not_recorded() {
+    let directory = tempfile::tempdir().unwrap();
+    let tool = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    let root = directory.path().join("sessions");
+    let mut session = workflow::begin_enrollment(&root, &tool, &common::software_plan()).unwrap();
+    assert!(Command::new(SYSTEM_KEYGEN)
+        .args(["-q", "-t", "ecdsa", "-N", "", "-C", "test", "-f"])
+        .arg(session.key_path())
+        .status()
+        .unwrap()
+        .success());
+    let policy = LocalPolicy::new(&directory.path().join("policy"));
+    let refused = workflow::resume(&mut session, &tool, &policy).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Identity, ErrorLayer::Identity)
+    );
+    assert!(session.record().enrollment.is_none());
+}
+
+/// FND-006: a software P-256 key is never imported as a native identity.
+#[test]
+#[trace("FR-005-AC-15")]
+fn native_import_refuses_every_type_but_a_p256_security_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let tool = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    for key_type in ["ecdsa", "ed25519"] {
+        let key = directory.path().join(key_type);
+        assert!(Command::new(SYSTEM_KEYGEN)
+            .args(["-q", "-t", key_type, "-N", "", "-C", "test", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success());
+        let public = key.with_extension("pub");
+        let fingerprint = tool.fingerprint(&public).unwrap();
+        let refused = ImportedIdentity::observe(
+            &tool,
+            &NativeImport {
+                handle: &key,
+                public_key: &public,
+                identity_reference: "native-reference",
+                expected_fingerprint: &fingerprint,
+            },
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Identity, ErrorLayer::Identity),
+            "{key_type}"
+        );
+    }
 }
 
 #[test]
@@ -169,8 +526,8 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
     for signature in [UNKNOWN_TYPE, FORGED_DIAGNOSTIC] {
         let fixture = Fixture::new();
         let genuine = workflow::response(&fixture.signed()).unwrap();
-        let statement = &genuine.request.statement;
-        let payload = genuine.request.signing_bytes().unwrap();
+        let statement = genuine.request().statement().fields();
+        let payload = genuine.request().signing_bytes().unwrap();
         let allowed = fixture.policy.snapshot().unwrap().allowed_signers;
         let observed = fixture
             .tool
@@ -179,8 +536,8 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
                 signature,
                 statement.purpose.namespace(),
                 &statement.principal,
-                &statement.signer_fingerprint,
-                Some(KeyType::Ed25519),
+                &statement.signers[0].fingerprint,
+                &fixture.tool.recognize(KeyType::Ed25519).unwrap(),
                 &allowed,
             )
             .unwrap();
@@ -191,26 +548,22 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
             .any(|line| line.ends_with("parse signature object: unknown or unsupported key type")));
         assert!(!observed.signature_valid && !observed.principal_trusted);
 
-        let hostile = Response {
-            version: 1,
-            request: genuine.request.clone(),
-            signature: String::from_utf8(signature.to_vec()).unwrap(),
+        let hostile = Response::new(
+            genuine.request().clone(),
+            vec![SignatureEntry {
+                role: KeyRole::Primary,
+                signature: String::from_utf8(signature.to_vec()).unwrap(),
+            }],
+        );
+        // Bytes outside printable ASCII never decode into a response.
+        let Ok(hostile) = hostile else {
+            continue;
         };
-        let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
-        let verify = |response: &Response| {
-            workflow::verify(
-                response,
-                &fixture.tool,
-                &fixture.policy,
-                "local",
-                150,
-                &replay,
-            )
+        let report = receive(&fixture, &hostile, &fixture.tool).unwrap();
+        assert!(!report.signatures()[0].signature_valid && !report.accepted());
+        assert!(receive(&fixture, &genuine, &fixture.tool)
             .unwrap()
-        };
-        let report = verify(&hostile);
-        assert!(!report.signature_valid && !report.accepted);
-        assert!(verify(&genuine).accepted);
+            .accepted());
 
         // One admitted attempt whose signature file is replaced by the hostile one.
         let mut pending = fixture.request();
@@ -224,14 +577,18 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
             OperatorAction::Unknown,
         )
         .unwrap();
-        session::write_new(&path, signature).unwrap();
-        ticket
+        session::write_new(&path, signature, ix_signet::ErrorLayer::Session).unwrap();
+        let refused = ticket
             .complete(
                 &fixture.tool,
                 &fixture.policy,
                 workflow::CompletionEvidence::observed(Some(0)),
             )
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Signature, ErrorLayer::Identity)
+        );
         assert_eq!(pending.record().stage, Stage::ObservedFailure);
         let retained = pending.record().verification.as_ref().unwrap();
         assert!(!retained.signature_valid);
@@ -246,14 +603,13 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     let genuine = workflow::response(&fixture.signed()).unwrap();
     // A tool that gives no evidence of supporting the enrolled Ed25519 type.
     let incapable = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
-    let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
-    let verify =
-        |tool: &OpenSsh| workflow::verify(&genuine, tool, &fixture.policy, "local", 150, &replay);
-    let refused = verify(&incapable).unwrap_err();
+    let refused = receive(&fixture, &genuine, &incapable).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
     assert_eq!(refused.context["capability"], "ed25519");
     // The refusal consumed no nonce.
-    assert!(verify(&fixture.tool).unwrap().accepted);
+    assert!(receive(&fixture, &genuine, &fixture.tool)
+        .unwrap()
+        .accepted());
 
     // An admitted attempt with a genuine signature, not yet reconciled.
     let mut pending = fixture.request();
@@ -268,16 +624,13 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
         OperatorAction::Unknown,
     )
     .unwrap();
-    fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            &fixture.enrollment.handle,
-            &payload,
-            selection.namespace(),
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    common::sign(
+        &fixture.tool,
+        &fixture.enrollment.primary().handle,
+        &payload,
+        selection.namespace(),
+    )
+    .unwrap();
     assert!(signature.is_file());
     drop(ticket);
     let id = pending.record().session_id;
@@ -288,206 +641,58 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     // sibling ssh, and so the recorded version, is the same.
     let mut repointed = original.clone();
     repointed.provenance.keygen = incapable.path().to_owned();
-    session::atomic_write(&path, &serde_json::to_vec(&repointed).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&repointed).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
     let refused = workflow::resume(&mut pending, &incapable, &fixture.policy).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
+    assert_eq!(refused.code, ErrorCode::Unavailable, "{refused:?}");
     assert_eq!(pending.record().stage, Stage::AwaitingHuman);
     assert!(pending.record().verification.is_none());
     drop(pending);
-    session::atomic_write(&path, &serde_json::to_vec(&original).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&original).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
     workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(pending.record().stage, Stage::Verified);
 }
 
+/// A P-256 security-key public line is plain data the tool reads with no device.
+/// The checked-in point is of a discarded software key, so nothing can sign for
+/// it, and any regular file stands as the handle.
 #[test]
-#[trace("FR-003-AC-12")]
-fn an_unsupported_expected_type_is_unavailable_before_verification() {
-    let fixture = Fixture::new();
-    if fixture.tool.key_type_support(KeyType::Mldsa87P384).unwrap() == KeySupport::Supported {
-        eprintln!("unavailable: system ssh-keygen implements mldsa87-p384");
-        return;
-    }
-    let genuine = workflow::response(&fixture.signed()).unwrap();
-    let statement = &genuine.request.statement;
-    let refused = fixture
-        .tool
-        .verify_raw(
-            &genuine.request.signing_bytes().unwrap(),
-            genuine.signature.as_bytes(),
-            statement.purpose.namespace(),
-            &statement.principal,
-            &statement.signer_fingerprint,
-            Some(KeyType::Mldsa87P384),
-            &fixture.policy.snapshot().unwrap().allowed_signers,
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(refused.message.contains("mldsa87-p384"));
-}
-
-#[test]
-#[trace("FR-003-AC-2", "FR-003-AC-11", "FR-003-AC-12")]
-fn a_real_mldsa_signature_verifies_and_an_older_tool_reports_unavailable() {
-    let (capable, incapable) = mldsa_tools();
-    let Some(capable) = capable else {
-        eprintln!("unavailable: no local ssh-keygen generates mldsa44-ed25519 (OpenSSH 10.4+)");
-        return;
-    };
-    eprintln!("ML-DSA round trip with {}", capable.display());
+#[trace("FR-005-AC-15")]
+fn native_import_records_a_p256_security_key_with_the_selected_fingerprint() {
+    const FINGERPRINT: &str = "SHA256:/7pqKZiMC9mkXN3abor+4e2zWbpSkGi1xUmosuyIrm8";
     let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    assert!(generates_mldsa(&capable, &key));
-    let tool = OpenSsh::new(&capable).unwrap();
-    let payload = directory.path().join("payload");
-    session::write_new(&payload, b"exact payload").unwrap();
-    assert_eq!(
-        tool.sign(
-            SignerMode::Software,
-            &key,
-            &payload,
-            "git",
-            PromptMode::BatchFixture
-        )
-        .unwrap(),
-        Some(0)
-    );
-    let signature = std::fs::read(ix_signet::openssh::signature_path(&payload)).unwrap();
-    let public = key.with_extension("pub");
-    let fingerprint = tool.fingerprint(&public).unwrap();
-    let allowed = format!("operator {}", std::fs::read_to_string(&public).unwrap());
-    let verify = |tool: &OpenSsh| {
-        tool.verify_raw(
-            b"exact payload",
-            &signature,
-            "git",
-            "operator",
-            &fingerprint,
-            Some(KeyType::Mldsa44Ed25519),
-            allowed.as_bytes(),
-        )
-    };
-    let valid = verify(&tool).unwrap();
-    assert!(valid.signature_valid && valid.principal_trusted);
-    assert_eq!(valid.fingerprint.as_deref(), Some(fingerprint.as_str()));
-    assert!(valid.verify_stdout.contains("with MLDSA44-ED25519 key "));
-    assert_eq!(
-        valid.ea_observation("operator").fingerprint.as_deref(),
-        Some(fingerprint.as_str())
-    );
-
-    let Some(incapable) = incapable else {
-        eprintln!("unavailable: every local ssh-keygen generates mldsa44-ed25519");
-        return;
-    };
-    eprintln!("older tool branch with {}", incapable.display());
-    let older = OpenSsh::new(&incapable).unwrap();
-    let refused = verify(&older).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(refused.message.contains("mldsa44-ed25519"));
-    assert!(refused
-        .message
-        .contains(&older.path().display().to_string()));
-    // Without a trusted expected type there is no availability claim.
-    let raw = older
-        .observe_raw(
-            b"exact payload",
-            &signature,
-            "git",
-            "operator",
-            allowed.as_bytes(),
-        )
-        .unwrap();
-    assert!(!raw.signature_valid);
-}
-
-/// An imported identity declares no key type, so the tool must read the enrolled
-/// public key. The import route exists only on macOS.
-#[cfg(target_os = "macos")]
-#[test]
-#[trace("FR-003-AC-12")]
-fn an_imported_identity_the_tool_cannot_read_is_unavailable() {
-    use ix_signet::{
-        identity::LocalPolicy,
-        statement::{digest, Profile, Purpose, Request, Statement},
-    };
-    let (Some(capable), Some(incapable)) = mldsa_tools() else {
-        eprintln!("unavailable: needs both an ML-DSA capable and an older ssh-keygen");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let key = directory.path().join("key");
-    assert!(generates_mldsa(&capable, &key));
-    let public = key.with_extension("pub");
-    let tool = OpenSsh::new(&capable).unwrap();
-    let fingerprint = tool.fingerprint(&public).unwrap();
-    let mut enrolling = workflow::begin_enrollment(
-        &directory.path().join("sessions"),
-        &tool,
-        SignerMode::MacosNative,
-        "operator",
-    )
-    .unwrap();
-    workflow::run_enrollment(
-        &mut enrolling,
-        &tool,
-        PromptMode::LocalTerminal,
-        Some(workflow::NativeImport {
-            handle: &key,
-            public_key: &public,
-            identity_reference: "synthetic-reference",
-            expected_fingerprint: &fingerprint,
-        }),
-    )
-    .unwrap();
-    let policy = LocalPolicy::new(&directory.path().join("policy"));
-    workflow::publish_enrollment(&mut enrolling, &tool, &policy).unwrap();
-    let request = Request::new(
-        Statement {
-            version: 1,
-            purpose: Purpose::CliApproval {
-                command: "cargo check".into(),
-                working_directory: "/src".into(),
+    let tool = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    let handle = directory.path().join("handle");
+    let public = directory.path().join("handle.pub");
+    std::fs::write(&handle, b"not a key").unwrap();
+    std::fs::write(&public, include_bytes!("fixtures/native-p256-sk.pub")).unwrap();
+    let observe = |expected_fingerprint| {
+        ImportedIdentity::observe(
+            &tool,
+            &NativeImport {
+                handle: &handle,
+                public_key: &public,
+                identity_reference: "native-reference",
+                expected_fingerprint,
             },
-            audience: "local".into(),
-            subject_digest: digest(b"subject"),
-            principal: "operator".into(),
-            signer_fingerprint: fingerprint,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            nonce: Some(uuid::Uuid::new_v4().to_string()),
-            issued_at: 100,
-            expires_at: Some(200),
-        },
-        Profile::FullV1,
-    )
-    .unwrap();
-    let payload = directory.path().join("payload");
-    session::write_new(&payload, &request.signing_bytes().unwrap()).unwrap();
-    tool.sign(
-        SignerMode::Software,
-        &key,
-        &payload,
-        request.statement.purpose.namespace(),
-        PromptMode::BatchFixture,
-    )
-    .unwrap();
-    let response = Response {
-        version: 1,
-        signature: std::fs::read_to_string(ix_signet::openssh::signature_path(&payload)).unwrap(),
-        request,
+        )
+        .map(|_| ())
     };
-    let replay = ReplayStore::new(&directory.path().join("replay")).unwrap();
-    let older = OpenSsh::new(&incapable).unwrap();
-    let refused = workflow::verify(&response, &older, &policy, "local", 150, &replay).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Unavailable);
-    assert!(refused
-        .message
-        .contains(&older.path().display().to_string()));
-    // The refusal consumed no nonce.
-    assert!(
-        workflow::verify(&response, &tool, &policy, "local", 150, &replay)
-            .unwrap()
-            .accepted
+    observe(FINGERPRINT).unwrap();
+    let refused = observe("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap_err();
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Identity, ErrorLayer::Identity)
     );
 }

@@ -3,18 +3,29 @@
 
 //! Shared statements, OpenSSH observations and durable signing workflows.
 //!
-//! The baseline exposes pure `openssh` observations and `authenticator` metadata.
-//! Enable `runtime` for statements, processes and durable operations; `cli` adds
-//! the terminal product and is enabled by default.
+//! The baseline exposes key types and their rules (`keys`), pure `openssh`
+//! observations, `grading` and `authenticator` metadata. Enable `runtime` for
+//! statements, processes and durable operations; `cli` adds the terminal product
+//! and is enabled by default.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "runtime")]
+pub mod acceptance;
 pub mod authenticator;
 #[cfg(feature = "runtime")]
+pub mod capability;
+#[cfg(feature = "runtime")]
+pub mod enrollment;
+#[cfg(feature = "runtime")]
 pub mod error;
+pub mod grading;
 #[cfg(feature = "runtime")]
 pub mod identity;
+pub mod keys;
 pub mod openssh;
+#[cfg(feature = "runtime")]
+pub mod replay;
 #[cfg(feature = "runtime")]
 pub mod session;
 #[cfg(feature = "runtime")]
@@ -25,4 +36,4 @@ pub mod tui;
 pub mod workflow;
 
 #[cfg(feature = "runtime")]
-pub use error::{Error, ErrorCode, Result};
+pub use error::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};

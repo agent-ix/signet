@@ -38,9 +38,10 @@ What verification observed for one enrolled role. Observed fields come from Open
 
 - `present`: the set held a signature for this role
 - `signature_valid`: false when absent
-- `principal_trusted`: false when absent
-- `fingerprint`: observed from the successful verification record
-- `observed_key_type`: observed from the successful verification record
+- `principal_trusted`: trusted for this role as FR-003-AC-2 states; false when absent
+- `fingerprint`: observed from the successful `-Y check-novalidate` record
+- `observed_key_type`: observed from the successful `-Y check-novalidate` record, so an untrusted key still has one
+- `flags`: of the successful `-Y verify` run; unknown otherwise
 - `tier`: of the observed key type
 - `type_accepted`: observed key type is in the rule's accepted list
 - `required_flags_met`: always true for a companion

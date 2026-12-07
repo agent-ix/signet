@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Receiving a signature set and reaching a verdict on it.
+//!
+//! Audience, clock, enrollment, verifier policy, tool and replay store are the
+//! receiver's. Nothing in the response chooses any of them.
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ix_trace_rs::implements;
+use serde::Serialize;
+
+use crate::capability::Recognized;
+use crate::grading::{
+    grade, AppliedPolicy, EnrolledRole, Grade, Graded, RoleEvidence, RoleInput, RunOutput,
+    SignatureObservation,
+};
+use crate::identity::ReceiverEnrollment;
+use crate::keys::{required_flags, KeyList, KeyRole, SignerMode, Tier};
+use crate::openssh::{OpenSsh, Verification};
+use crate::replay::ReplayStore;
+use crate::statement::{Response, SignatureEntry, Statement};
+use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
+
+pub mod policy;
+pub use policy::{PolicySources, SelectedPolicy};
+
+/// The receiver's clock, in Unix seconds.
+pub trait ReceiverClock {
+    /// The current instant.
+    fn now(&self) -> Result<u64>;
+}
+/// The system clock of the receiving host.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+impl ReceiverClock for SystemClock {
+    fn now(&self) -> Result<u64> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .map_err(|_| {
+                Error::new(
+                    ErrorCode::Policy,
+                    ErrorLayer::Replay,
+                    "system clock precedes epoch",
+                )
+            })
+    }
+}
+
+/// States of one verification of one response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AcceptanceState {
+    /// A strict bounded response was decoded.
+    Received,
+    /// Statement, audience, policy and, when consuming, the window hold.
+    Admitted,
+    /// The set's shape and the enrolled key types hold.
+    Observing,
+    /// One observation per enrolled role and one grade.
+    Graded,
+    /// Approved, and a single-use nonce is durably consumed.
+    Accepted,
+    /// Nothing is consumed.
+    Refused,
+}
+impl AcceptanceState {
+    /// Every state.
+    pub const ALL: &'static [Self] = &[
+        Self::Received,
+        Self::Admitted,
+        Self::Observing,
+        Self::Graded,
+        Self::Accepted,
+        Self::Refused,
+    ];
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Received => "received",
+            Self::Admitted => "admitted",
+            Self::Observing => "observing",
+            Self::Graded => "graded",
+            Self::Accepted => "accepted",
+            Self::Refused => "refused",
+        }
+    }
+}
+/// Operations of the acceptance machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AcceptanceStep {
+    /// `admit`.
+    Admit,
+    /// `open_set`.
+    OpenSet,
+    /// `observe_signature`.
+    Observe,
+    /// `grade`.
+    Grade,
+    /// `accept`.
+    Accept,
+    /// `refuse`.
+    Refuse,
+}
+impl AcceptanceStep {
+    /// Every operation.
+    pub const ALL: &'static [Self] = &[
+        Self::Admit,
+        Self::OpenSet,
+        Self::Observe,
+        Self::Grade,
+        Self::Accept,
+        Self::Refuse,
+    ];
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Admit => "admit",
+            Self::OpenSet => "open_set",
+            Self::Observe => "observe_signature",
+            Self::Grade => "grade",
+            Self::Accept => "accept",
+            Self::Refuse => "refuse",
+        }
+    }
+}
+/// The one transition function of the acceptance machine.
+#[implements("FR-013-AC-5", "FR-017-AC-5")]
+pub fn next(
+    state: AcceptanceState,
+    step: AcceptanceStep,
+) -> std::result::Result<AcceptanceState, UndeclaredTransition> {
+    use AcceptanceState as State;
+    use AcceptanceStep as Step;
+    let undeclared = UndeclaredTransition {
+        machine: Machine::Acceptance,
+        state: state.name(),
+        event: step.name(),
+    };
+    match state {
+        State::Received => match step {
+            Step::Admit => Ok(State::Admitted),
+            Step::Refuse => Ok(State::Refused),
+            Step::OpenSet | Step::Observe | Step::Grade | Step::Accept => Err(undeclared),
+        },
+        State::Admitted => match step {
+            Step::OpenSet => Ok(State::Observing),
+            Step::Refuse => Ok(State::Refused),
+            Step::Admit | Step::Observe | Step::Grade | Step::Accept => Err(undeclared),
+        },
+        State::Observing => match step {
+            Step::Observe => Ok(State::Observing),
+            Step::Grade => Ok(State::Graded),
+            Step::Refuse => Ok(State::Refused),
+            Step::Admit | Step::OpenSet | Step::Accept => Err(undeclared),
+        },
+        State::Graded => match step {
+            Step::Accept => Ok(State::Accepted),
+            Step::Refuse => Ok(State::Refused),
+            Step::Admit | Step::OpenSet | Step::Observe | Step::Grade => Err(undeclared),
+        },
+        State::Accepted | State::Refused => Err(undeclared),
+    }
+}
+
+/// The result of acceptance or re-evaluation of one response. Only this module
+/// builds one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AcceptanceVerdict {
+    grade: Grade,
+    tier: Option<Tier>,
+    policy: AppliedPolicy,
+    grade_after_cut_over: Option<Grade>,
+    signatures: Vec<SignatureObservation>,
+    display_digest_bound: bool,
+    window_open: bool,
+    helper_enrollment_trusted: bool,
+    trusted_display: bool,
+    accepted: bool,
+    /// The receiver's own enrolled mode, named by a presence refusal.
+    #[serde(skip)]
+    primary_mode: SignerMode,
+}
+impl AcceptanceVerdict {
+    /// The graded verdict.
+    pub const fn grade(&self) -> Grade {
+        self.grade
+    }
+    /// Highest tier among valid signatures.
+    pub const fn tier(&self) -> Option<Tier> {
+        self.tier
+    }
+    /// The policy and rule that graded.
+    pub const fn policy(&self) -> &AppliedPolicy {
+        &self.policy
+    }
+    /// The grade with a deferred requirement applied.
+    pub const fn grade_after_cut_over(&self) -> Option<Grade> {
+        self.grade_after_cut_over
+    }
+    /// One observation per enrolled role, in signing order.
+    pub fn signatures(&self) -> &[SignatureObservation] {
+        &self.signatures
+    }
+    /// The request window was open by the receiver clock.
+    pub const fn window_open(&self) -> bool {
+        self.window_open
+    }
+    /// Approved and, for a single-use purpose, its nonce consumed.
+    pub const fn accepted(&self) -> bool {
+        self.accepted
+    }
+    /// The code and layer acceptance reports for a set that is not approved.
+    #[implements("FR-017-AC-5")]
+    pub fn refusal(&self) -> Option<Error> {
+        let (code, layer, message) = match self.grade {
+            Grade::Approved => return None,
+            Grade::InvalidSignature => (
+                ErrorCode::Signature,
+                ErrorLayer::Request,
+                "a signature does not verify",
+            ),
+            Grade::Incomplete => (
+                ErrorCode::Signature,
+                ErrorLayer::Request,
+                "an enrolled role has no signature",
+            ),
+            Grade::KeyTypeMismatch => (
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "a signature's key type is not the enrolled one",
+            ),
+            Grade::Untrusted => (
+                ErrorCode::Identity,
+                ErrorLayer::Policy,
+                "a signature is not by the enrolled signer",
+            ),
+            Grade::PresenceMissing => return Some(self.presence_refusal()),
+            Grade::WeakAlgorithm => (
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+                "a key type is not accepted by the rule",
+            ),
+            Grade::BelowPolicy => (
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+                "the set is below the minimum tier",
+            ),
+            Grade::PostQuantumMissing => (
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+                "the rule requires a post-quantum signature",
+            ),
+        };
+        Some(Error::new(code, layer, message))
+    }
+    /// Name the enrolled mode, what it requires and what the primary's trust
+    /// run reported.
+    #[implements("FR-003-AC-14")]
+    fn presence_refusal(&self) -> Error {
+        let mode = self.primary_mode.as_str();
+        let required = required_flags(KeyRole::Primary, self.primary_mode);
+        let required = match (required.user_present, required.user_verified) {
+            (true, true) => "UP and UV",
+            (true, false) => "UP",
+            (false, true) => "UV",
+            (false, false) => "none",
+        };
+        let flags = self
+            .signatures
+            .iter()
+            .find(|signature| signature.role == KeyRole::Primary)
+            .map(|signature| signature.flags)
+            .unwrap_or_default();
+        let observed = match (flags.user_present(), flags.user_verified()) {
+            (Some(up), Some(uv)) => {
+                let flag = |set| if set { "set" } else { "clear" };
+                format!("UP {}, UV {}", flag(up), flag(uv))
+            }
+            _ => "unknown".to_owned(),
+        };
+        let mut refused = Error::new(
+            ErrorCode::Presence,
+            ErrorLayer::Device,
+            format!(
+                "a required presence flag is missing: mode {mode} requires {required}, \
+                 observed {observed}"
+            ),
+        );
+        for (key, value) in [
+            ("mode", mode),
+            ("required_flags", required),
+            ("observed_flags", observed.as_str()),
+        ] {
+            refused.context.insert(key.into(), value.into());
+        }
+        refused
+    }
+}
+
+/// A graded statement whose grade is approved: the authority to consume its
+/// nonce.
+#[derive(Debug)]
+pub(crate) struct Approved<'a>(&'a Statement);
+impl Approved<'_> {
+    pub(crate) const fn statement(&self) -> &Statement {
+        self.0
+    }
+}
+
+/// Whether the statement's window is open at `now`.
+pub(crate) fn window_open(statement: &Statement, now: u64) -> bool {
+    let fields = statement.fields();
+    now >= fields.issued_at && fields.expires_at.is_none_or(|end| now < end)
+}
+
+/// What the observation of a set produced.
+pub(crate) struct Observed {
+    pub(crate) verdict: AcceptanceVerdict,
+    /// Raw output of the primary's runs, kept only in private session data.
+    pub(crate) primary: Option<Verification>,
+}
+
+struct Receiver<'a> {
+    enrollment: &'a ReceiverEnrollment,
+    policy: &'a SelectedPolicy,
+    audience: &'a str,
+    tool: &'a OpenSsh,
+}
+
+/// An entry for each role must be enrolled, unrepeated and in signing order.
+#[implements("FR-017-AC-2")]
+fn entries<'a>(
+    response: &'a Response,
+    enrollment: &ReceiverEnrollment,
+) -> Result<Vec<(EnrolledRole, Option<&'a SignatureEntry>)>> {
+    let mut remaining = response.signatures().iter().peekable();
+    let paired = enrollment
+        .roles()
+        .iter()
+        .map(|role| {
+            (
+                role.clone(),
+                remaining.next_if(|entry| entry.role == role.role),
+            )
+        })
+        .collect();
+    if remaining.next().is_some() {
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Request,
+            "signature roles are not the enrolled roles once each in signing order",
+        ));
+    }
+    Ok(paired)
+}
+
+/// Run admission, the set shape, every observation and the grade.
+#[implements(
+    "FR-017-AC-1",
+    "FR-017-AC-2",
+    "FR-017-AC-3",
+    "FR-017-AC-8",
+    "FR-003-AC-4",
+    "FR-003-AC-12",
+    "FR-003-AC-13",
+    "FR-016-AC-10",
+    "FR-001-AC-5"
+)]
+fn observe_set(
+    state: &mut AcceptanceState,
+    response: &Response,
+    receiver: &Receiver<'_>,
+    consuming: bool,
+    now: u64,
+) -> Result<Observed> {
+    let statement = response.request().statement();
+    let fields = statement.fields();
+    let open = window_open(statement, now);
+    if fields.audience != receiver.audience || (consuming && !open) {
+        return Err(Error::new(
+            ErrorCode::Policy,
+            ErrorLayer::Request,
+            "audience or acceptance window does not match",
+        ));
+    }
+    *state = next(*state, AcceptanceStep::Admit)?;
+
+    // The shape is checked before any command runs.
+    let paired = entries(response, receiver.enrollment)?;
+    let recognized = paired
+        .iter()
+        .map(|(role, _)| receiver.tool.recognize(role.key_type))
+        .collect::<Result<Vec<Recognized>>>()?;
+    *state = next(*state, AcceptanceStep::OpenSet)?;
+
+    let payload = response.request().signing_bytes()?;
+    let namespace = fields.purpose.namespace();
+    let mut inputs = Vec::new();
+    let mut primary = None;
+    for ((enrolled, entry), recognized) in paired.into_iter().zip(&recognized) {
+        let evidence = match entry {
+            None => RoleEvidence::ABSENT,
+            Some(entry) => {
+                let raw = observe_role(
+                    receiver,
+                    recognized,
+                    &payload,
+                    entry,
+                    namespace,
+                    &fields.principal,
+                )?;
+                let evidence = RoleEvidence::observed(
+                    RunOutput {
+                        exit: raw.check_exit,
+                        stdout: raw.check_stdout.as_bytes(),
+                        stderr: raw.check_stderr.as_bytes(),
+                    },
+                    RunOutput {
+                        exit: raw.verify_exit,
+                        stdout: raw.verify_stdout.as_bytes(),
+                        stderr: raw.verify_stderr.as_bytes(),
+                    },
+                    namespace,
+                    &fields.principal,
+                );
+                if enrolled.role == KeyRole::Primary {
+                    primary = Some(raw);
+                }
+                evidence
+            }
+        };
+        inputs.push(RoleInput { enrolled, evidence });
+        *state = next(*state, AcceptanceStep::Observe)?;
+    }
+
+    let set = KeyList::new(inputs)
+        .map_err(|defect| Error::new(ErrorCode::Policy, ErrorLayer::Policy, defect.to_string()))?;
+    let applied = receiver
+        .policy
+        .policy()
+        .rule_in_force(Some(fields.purpose.kind()), now);
+    let Graded {
+        grade,
+        tier,
+        grade_after_cut_over,
+        signatures,
+    } = grade(&set, &applied.in_force);
+    *state = next(*state, AcceptanceStep::Grade)?;
+    Ok(Observed {
+        verdict: AcceptanceVerdict {
+            grade,
+            tier,
+            policy: AppliedPolicy::new(
+                receiver.policy.source(),
+                receiver.policy.digest().to_owned(),
+                &applied,
+            ),
+            grade_after_cut_over,
+            signatures,
+            display_digest_bound: true,
+            window_open: open,
+            helper_enrollment_trusted: false,
+            trusted_display: false,
+            accepted: false,
+            primary_mode: receiver.enrollment.primary_mode(),
+        },
+        primary,
+    })
+}
+
+/// The cryptography and trust runs of one signature, with a tool observed to
+/// recognize the enrolled key type.
+#[implements("FR-003-AC-6", "FR-003-AC-5", "FR-017-AC-8")]
+fn observe_role(
+    receiver: &Receiver<'_>,
+    recognized: &Recognized,
+    payload: &[u8],
+    entry: &SignatureEntry,
+    namespace: &str,
+    principal: &str,
+) -> Result<Verification> {
+    if recognized.keygen() != receiver.tool.path() {
+        return Err(Error::new(
+            ErrorCode::Unavailable,
+            ErrorLayer::Tool,
+            "key type was recognized by another tool",
+        ));
+    }
+    receiver.tool.observe_raw(
+        payload,
+        entry.signature.as_bytes(),
+        namespace,
+        principal,
+        receiver.enrollment.allowed_signers(),
+    )
+}
+
+/// Verify a response and, when its grade is approved, consume its nonce.
+///
+/// A set that is not approved returns a verdict with `accepted` false; its
+/// [`AcceptanceVerdict::refusal`] names the code and layer.
+#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-017-AC-5", "FR-017-AC-9")]
+pub fn accept(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    audience: &str,
+    clock: &dyn ReceiverClock,
+    tool: &OpenSsh,
+    replay: &ReplayStore,
+) -> Result<AcceptanceVerdict> {
+    let mut state = AcceptanceState::Received;
+    let receiver = Receiver {
+        enrollment: receiver,
+        policy,
+        audience,
+        tool,
+    };
+    let observed = observe_set(&mut state, response, &receiver, true, clock.now()?)?;
+    let mut verdict = observed.verdict;
+    if verdict.grade != Grade::Approved {
+        next(state, AcceptanceStep::Refuse)?;
+        return Ok(verdict);
+    }
+    replay.consume(&Approved(response.request().statement()), clock)?;
+    next(state, AcceptanceStep::Accept)?;
+    verdict.accepted = true;
+    Ok(verdict)
+}
+
+/// Grade a response again under the receiver's current enrollment and rule. It
+/// needs no open window, has no replay store to touch and accepts nothing.
+#[implements("FR-017-AC-6", "FR-017-AC-7", "FR-002-AC-3")]
+pub fn reevaluate(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    audience: &str,
+    clock: &dyn ReceiverClock,
+    tool: &OpenSsh,
+) -> Result<AcceptanceVerdict> {
+    Ok(inspect(response, receiver, policy, audience, clock, tool)?.verdict)
+}
+
+pub(crate) fn inspect(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    audience: &str,
+    clock: &dyn ReceiverClock,
+    tool: &OpenSsh,
+) -> Result<Observed> {
+    let mut state = AcceptanceState::Received;
+    let receiver = Receiver {
+        enrollment: receiver,
+        policy,
+        audience,
+        tool,
+    };
+    observe_set(&mut state, response, &receiver, false, clock.now()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::{AcceptanceVerdict, SelectedPolicy};
+    use crate::authenticator::AuthenticatorClass;
+    use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
+    use crate::keys::{KeyRole, KeyType, SignerMode};
+    use crate::openssh::Flags;
+    use crate::{ErrorCode, ErrorLayer};
+
+    #[test]
+    #[trace("FR-017-AC-5", "FR-013-AC-7", "FR-003-AC-14")]
+    fn each_grade_names_its_own_refusal_code_and_layer() {
+        let policy = SelectedPolicy::built_in().unwrap();
+        let applied = policy.policy().rule_in_force(None, 1);
+        let mut verdict = AcceptanceVerdict {
+            grade: Grade::Approved,
+            tier: None,
+            policy: AppliedPolicy::new(policy.source(), policy.digest().to_owned(), &applied),
+            grade_after_cut_over: None,
+            signatures: Vec::new(),
+            display_digest_bound: true,
+            window_open: true,
+            helper_enrollment_trusted: false,
+            trusted_display: false,
+            accepted: false,
+            primary_mode: SignerMode::YubikeyUv,
+        };
+        assert!(verdict.refusal().is_none());
+        for (grade, code, layer) in [
+            (
+                Grade::InvalidSignature,
+                ErrorCode::Signature,
+                ErrorLayer::Request,
+            ),
+            (
+                Grade::KeyTypeMismatch,
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+            ),
+            (Grade::Untrusted, ErrorCode::Identity, ErrorLayer::Policy),
+            (
+                Grade::PresenceMissing,
+                ErrorCode::Presence,
+                ErrorLayer::Device,
+            ),
+            (Grade::Incomplete, ErrorCode::Signature, ErrorLayer::Request),
+            (
+                Grade::WeakAlgorithm,
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+            ),
+            (Grade::BelowPolicy, ErrorCode::Algorithm, ErrorLayer::Policy),
+            (
+                Grade::PostQuantumMissing,
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+            ),
+        ] {
+            verdict.grade = grade;
+            let refused = verdict.refusal().unwrap();
+            assert_eq!((refused.code, refused.layer), (code, layer), "{grade:?}");
+        }
+    }
+
+    fn primary_with(flags: Option<u8>) -> SignatureObservation {
+        let flags = Flags { raw: flags };
+        SignatureObservation {
+            role: KeyRole::Primary,
+            present: true,
+            signature_valid: true,
+            principal_trusted: true,
+            fingerprint: None,
+            observed_key_type: Some(KeyType::Ed25519Sk),
+            enrolled_key_type: KeyType::Ed25519Sk,
+            key_type_matches: true,
+            tier: None,
+            type_accepted: true,
+            flags,
+            user_present: flags.user_present(),
+            user_verified: flags.user_verified(),
+            required_flags_met: false,
+            declared_class: AuthenticatorClass::YubikeyFido2,
+        }
+    }
+
+    #[test]
+    #[trace("FR-003-AC-14")]
+    fn a_presence_refusal_names_the_mode_and_the_required_and_observed_flags() {
+        let policy = SelectedPolicy::built_in().unwrap();
+        let applied = policy.policy().rule_in_force(None, 1);
+        for (mode, raw, named, required, observed) in [
+            (
+                SignerMode::YubikeyTouch,
+                Some(0x04),
+                "yubikey_touch",
+                "UP",
+                "UP clear, UV set",
+            ),
+            (
+                SignerMode::YubikeyUv,
+                Some(0x01),
+                "yubikey_uv",
+                "UP and UV",
+                "UP set, UV clear",
+            ),
+            (
+                SignerMode::MacosNative,
+                None,
+                "macos_native",
+                "UP",
+                "unknown",
+            ),
+        ] {
+            let refused = AcceptanceVerdict {
+                grade: Grade::PresenceMissing,
+                tier: None,
+                policy: AppliedPolicy::new(policy.source(), policy.digest().to_owned(), &applied),
+                grade_after_cut_over: None,
+                signatures: vec![primary_with(raw)],
+                display_digest_bound: true,
+                window_open: true,
+                helper_enrollment_trusted: false,
+                trusted_display: false,
+                accepted: false,
+                primary_mode: mode,
+            }
+            .refusal()
+            .unwrap();
+            assert_eq!(
+                (refused.code, refused.layer),
+                (ErrorCode::Presence, ErrorLayer::Device)
+            );
+            assert_eq!(refused.context["mode"], named);
+            assert_eq!(refused.context["required_flags"], required);
+            assert_eq!(refused.context["observed_flags"], observed);
+            assert!(refused.message.ends_with(&format!(
+                "mode {named} requires {required}, observed {observed}"
+            )));
+        }
+    }
+}

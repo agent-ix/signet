@@ -37,7 +37,7 @@ Every verdict records the applied policy: its source (library, flag, environment
 
 The Secure Enclave route is classical_256, is never selected by default and is never the sole key; the same holds for a key declared `windows_hello_tpm`, which is normally P-256 or RSA-2048 and is graded by its observed type. Setup and the enrollment flows state each key's tier when such a route is chosen. A receiver that requires a stronger tier for a purpose grades a Secure-Enclave-only set as `below_policy`.
 
-The tier function, the policy decoder and the grading function live in the pure observation baseline, so EA grades its own sets with the same definitions.
+The tier function, the rule and policy types with their checks, the cut-over deferral on a rule, the strength judgment and the grading function live in the pure observation baseline, and the policy byte decoder and digest live in the opt-in `policy` feature, so EA judges its own sets with the same definitions without Signet's process or storage runtime. The baseline keeps its dependency closure free of a JSON, canonicalization or hash library.
 
 ## Consequences
 

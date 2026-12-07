@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 mod common;
 use common::Fixture;
+use ix_signet::keys::KeyType;
 use ix_signet::{
     identity::IdentityPolicy,
-    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode, SignerMode},
+    keys::SignerMode,
+    openssh::{successful_fingerprint, Flags, KeyUse, OpenSsh, PromptMode},
     session,
     statement::digest,
     workflow, ErrorCode,
@@ -26,7 +28,10 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert_eq!(signed.record().stage, session::Stage::Verified);
     let response = workflow::response(&signed).unwrap();
     let snapshot = fixture.policy.snapshot().unwrap();
-    let s = &response.request.statement;
+    let s = response.request().statement().fields();
+    let signed_by = &response.signatures()[0].signature;
+    let signer = &s.signers[0].fingerprint;
+    let recognized = fixture.tool.recognize(KeyType::Ed25519).unwrap();
     let verify = |payload: &[u8],
                   signature: &[u8],
                   namespace: &str,
@@ -36,31 +41,34 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
         fixture
             .tool
             .verify_raw(
-                payload, signature, namespace, principal, expected, None, allowed,
+                payload,
+                signature,
+                namespace,
+                principal,
+                expected,
+                &recognized,
+                allowed,
             )
             .unwrap()
     };
-    let payload = response.request.signing_bytes().unwrap();
+    let payload = response.request().signing_bytes().unwrap();
     let valid = verify(
         &payload,
-        response.signature.as_bytes(),
+        signed_by.as_bytes(),
         s.purpose.namespace(),
         &s.principal,
-        &s.signer_fingerprint,
+        signer,
         &snapshot.allowed_signers,
     );
     assert!(valid.signature_valid && valid.principal_trusted);
-    assert_eq!(
-        valid.fingerprint,
-        Some(fixture.enrollment.fingerprint.clone())
-    );
+    assert_eq!(valid.fingerprint, Some(fixture.fingerprint().to_owned()));
     assert_eq!(valid.flags.raw, None);
     let untrusted = verify(
         &payload,
-        response.signature.as_bytes(),
+        signed_by.as_bytes(),
         s.purpose.namespace(),
         "other",
-        &s.signer_fingerprint,
+        signer,
         &snapshot.allowed_signers,
     );
     assert!(untrusted.signature_valid);
@@ -69,7 +77,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             &payload,
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             s.purpose.namespace(),
             &s.principal,
             &wrong_fp,
@@ -80,10 +88,10 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             b"changed",
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             s.purpose.namespace(),
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
@@ -94,7 +102,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
             b"not a signature",
             s.purpose.namespace(),
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
@@ -102,27 +110,24 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     assert!(
         !verify(
             &payload,
-            response.signature.as_bytes(),
+            signed_by.as_bytes(),
             "git",
             &s.principal,
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .signature_valid
     );
     let git_payload = signed.directory().join("tag");
-    session::write_new(&git_payload,b"object 0000\ntype commit\ntag v1\n\nApproved-Record-Id: r1\nApproved-Record-Digest: sha256:abcd\n").unwrap();
+    session::write_new(&git_payload,b"object 0000\ntype commit\ntag v1\n\nApproved-Record-Id: r1\nApproved-Record-Digest: sha256:abcd\n", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
-        fixture
-            .tool
-            .sign(
-                fixture.enrollment.mode,
-                &fixture.enrollment.handle,
-                &git_payload,
-                "git",
-                PromptMode::BatchFixture
-            )
-            .unwrap(),
+        common::sign(
+            &fixture.tool,
+            &fixture.enrollment.primary().handle,
+            &git_payload,
+            "git"
+        )
+        .unwrap(),
         Some(0)
     );
     let signature = std::fs::read(ix_signet::openssh::signature_path(&git_payload)).unwrap();
@@ -133,7 +138,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
             &signature,
             "git",
             "operator",
-            &s.signer_fingerprint,
+            signer,
             &snapshot.allowed_signers
         )
         .principal_trusted
@@ -211,7 +216,7 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
     let fixture = Fixture::new();
     let zero = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
     assert_eq!(
-        zero.fingerprint(&fixture.enrollment.public_key)
+        zero.fingerprint(&fixture.enrollment.primary().public_key)
             .unwrap_err()
             .code,
         ErrorCode::Timeout
@@ -219,7 +224,7 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
     let small = fixture.tool.clone().with_limits(Duration::from_secs(3), 0);
     assert_eq!(
         small
-            .fingerprint(&fixture.enrollment.public_key)
+            .fingerprint(&fixture.enrollment.primary().public_key)
             .unwrap_err()
             .code,
         ErrorCode::Oversized
@@ -232,20 +237,25 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
     let fixture = Fixture::new();
     let bounded = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
     let key = fixture.directory.path().join("bounded-key");
+    // The capability was observed in time; the spent deadline stops the child.
     assert_eq!(
         bounded
-            .generate(SignerMode::Software, &key, PromptMode::BatchFixture)
+            .generate(
+                &common::software_capability(&fixture.tool),
+                common::software_key(&key),
+                PromptMode::BatchFixture
+            )
             .unwrap_err()
             .code,
         ErrorCode::Timeout
     );
     let payload = fixture.directory.path().join("bounded-message");
-    session::write_new(&payload, b"exact payload").unwrap();
+    session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         bounded
             .sign(
-                SignerMode::Software,
-                &fixture.enrollment.handle,
+                &common::software_capability(&fixture.tool),
+                common::software_key(&fixture.enrollment.primary().handle),
                 &payload,
                 "git",
                 PromptMode::BatchFixture
@@ -272,48 +282,35 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
         .unwrap();
     assert!(status.success());
     let encrypted_payload = fixture.directory.path().join("encrypted-message");
-    session::write_new(&encrypted_payload, b"exact payload").unwrap();
-    let result = fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            &encrypted,
-            &encrypted_payload,
-            "git",
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    session::write_new(
+        &encrypted_payload,
+        b"exact payload",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
+    let result = common::sign(&fixture.tool, &encrypted, &encrypted_payload, "git").unwrap();
     assert_ne!(result, Some(0));
     assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
-    assert_eq!(
-        fixture
+    // A software capability never serves a hardware or native signature.
+    for mode in [SignerMode::YubikeyTouch, SignerMode::MacosNative] {
+        let refused = fixture
             .tool
             .sign(
-                SignerMode::YubikeyTouch,
-                &encrypted,
+                &common::software_capability(&fixture.tool),
+                KeyUse {
+                    mode,
+                    key_type: KeyType::Ed25519,
+                    handle: &encrypted,
+                },
                 &encrypted_payload,
                 "git",
-                PromptMode::BatchFixture
+                PromptMode::BatchFixture,
             )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unqualified
-    );
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(
-        fixture
-            .tool
-            .sign(
-                SignerMode::MacosNative,
-                &encrypted,
-                &encrypted_payload,
-                "git",
-                PromptMode::BatchFixture
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unqualified
-    );
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unavailable);
+        assert!(refused.message.contains("another tool, mode or key type"));
+        assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
+    }
 }
 
 #[test]
@@ -363,19 +360,21 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
     assert_eq!(Flags::from_verify_stderr(&records).raw, None);
     let fixture = Fixture::new();
     let payload = fixture.directory.path().join("raw-ea-payload");
-    session::write_new(&payload, b"unchanged Git tag payload\n").unwrap();
-    fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            &fixture.enrollment.handle,
-            &payload,
-            "git",
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    session::write_new(
+        &payload,
+        b"unchanged Git tag payload\n",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
+    common::sign(
+        &fixture.tool,
+        &fixture.enrollment.primary().handle,
+        &payload,
+        "git",
+    )
+    .unwrap();
     let signature = std::fs::read(ix_signet::openssh::signature_path(&payload)).unwrap();
-    let public = std::fs::read_to_string(&fixture.enrollment.public_key).unwrap();
+    let public = std::fs::read_to_string(&fixture.enrollment.primary().public_key).unwrap();
     let allowed = format!("opérator {public}");
     let raw = fixture
         .tool
@@ -388,10 +387,7 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
         )
         .unwrap();
     assert!(raw.signature_valid && raw.principal_trusted);
-    assert_eq!(
-        raw.fingerprint,
-        Some(fixture.enrollment.fingerprint.clone())
-    );
+    assert_eq!(raw.fingerprint, Some(fixture.fingerprint().to_owned()));
     assert_eq!(raw.ea_observation("opérator").fingerprint, raw.fingerprint);
     let absent = fixture
         .tool

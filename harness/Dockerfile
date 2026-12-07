@@ -37,6 +37,8 @@ ENV CARGO_HOME=/home/harness/cargo CARGO_TARGET_DIR=/home/harness/target
 COPY --chown=harness Cargo.toml Cargo.lock build.rs /src/
 COPY --chown=harness src /src/src
 COPY --chown=harness assets /src/assets
+# The scenarios read the golden vectors.
+COPY --chown=harness spec/assurance/golden-vectors-v2.json /src/spec/assurance/
 # Signet's manifest names its test targets, so cargo needs them present.
 COPY --chown=harness tests /src/tests
 COPY --chown=harness harness /src/harness

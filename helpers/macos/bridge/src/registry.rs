@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_signet::statement::{self, Request, MAX_INPUT};
-use ix_signet::{Error, ErrorCode, Result};
+use ix_signet::{Error, ErrorCode, ErrorLayer, Result};
 use ix_trace_rs::implements;
 
 enum State {
@@ -33,50 +33,69 @@ impl Registry {
         if self.active.is_some() {
             return Err(Error::new(
                 ErrorCode::Locked,
+                ErrorLayer::Request,
                 "another helper operation is admitted",
             ));
         }
         if input.len() > MAX_INPUT {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Request,
                 "request exceeds common input bound",
             ));
         }
-        let expected = std::str::from_utf8(expected)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "fingerprint is not UTF-8"))?;
+        let expected = std::str::from_utf8(expected).map_err(|_| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "fingerprint is not UTF-8",
+            )
+        })?;
         if !statement::is_fingerprint(expected) {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Request,
                 "invalid expected fingerprint",
             ));
         }
-        let request: Request = statement::decode(input)?;
-        request.validate()?;
-        if request.statement.signer_fingerprint != expected {
+        let request = Request::decode(input)?;
+        let fields = request.statement().fields();
+        // The helper signs the primary step only, and the primary is listed last.
+        if fields
+            .signers
+            .last()
+            .is_none_or(|primary| primary.fingerprint != expected)
+        {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "request signer differs from expected identity",
             ));
         }
-        let rendered = statement::render(&request.statement, request.binding.profile)?;
+        let rendered = statement::render(request.statement(), request.binding().profile)?;
         let canonical_request = request.signing_bytes()?;
         let views = [
             rendered.into_bytes(),
             canonical_request,
-            statement::canonical(&request.statement)?,
-            request.binding.text_digest.as_bytes().to_vec(),
-            request.statement.purpose.namespace().as_bytes().to_vec(),
+            statement::canonical(request.statement())?,
+            request.binding().text_digest.as_bytes().to_vec(),
+            fields.purpose.namespace().as_bytes().to_vec(),
         ];
         if views.iter().any(|bytes| bytes.len() > MAX_INPUT) {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Request,
                 "prepared output exceeds common bound",
             ));
         }
         let generation = self.next_generation;
-        self.next_generation = generation
-            .checked_add(1)
-            .ok_or_else(|| Error::new(ErrorCode::Unavailable, "operation generations exhausted"))?;
+        self.next_generation = generation.checked_add(1).ok_or_else(|| {
+            Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Request,
+                "operation generations exhausted",
+            )
+        })?;
         self.active = Some(Operation {
             generation,
             state: State::Prepared(views),
@@ -88,12 +107,22 @@ impl Registry {
     pub(crate) fn view(&self, generation: u64, selector: u32) -> Result<&[u8]> {
         let operation = self.operation(generation)?;
         match &operation.state {
-            State::Cancelled => Err(Error::new(ErrorCode::Cancelled, "operation was cancelled")),
+            State::Cancelled => Err(Error::new(
+                ErrorCode::Cancelled,
+                ErrorLayer::Request,
+                "operation was cancelled",
+            )),
             State::Prepared(views) => usize::try_from(selector)
                 .ok()
                 .and_then(|index| views.get(index))
                 .map(Vec::as_slice)
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "unknown helper view")),
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Invalid,
+                        ErrorLayer::Request,
+                        "unknown helper view",
+                    )
+                }),
         }
     }
 
@@ -114,9 +143,14 @@ impl Registry {
     #[implements("FR-009-AC-5")]
     pub(crate) fn sign(&self, generation: u64) -> Result<()> {
         match self.operation(generation)?.state {
-            State::Cancelled => Err(Error::new(ErrorCode::Cancelled, "operation was cancelled")),
+            State::Cancelled => Err(Error::new(
+                ErrorCode::Cancelled,
+                ErrorLayer::Request,
+                "operation was cancelled",
+            )),
             State::Prepared(_) => Err(Error::new(
                 ErrorCode::Unqualified,
+                ErrorLayer::Provider,
                 "native signer is not qualified",
             )),
         }
@@ -126,14 +160,26 @@ impl Registry {
         self.active
             .as_ref()
             .filter(|value| value.generation == generation)
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "stale or unknown operation"))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "stale or unknown operation",
+                )
+            })
     }
 
     fn operation_mut(&mut self, generation: u64) -> Result<&mut Operation> {
         self.active
             .as_mut()
             .filter(|value| value.generation == generation)
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "stale or unknown operation"))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "stale or unknown operation",
+                )
+            })
     }
 }
 
@@ -156,11 +202,17 @@ mod tests {
     use ix_trace_rs::trace;
 
     fn request() -> Request {
-        let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/vectors/statements.json"))
-                .unwrap();
-        let statement: Statement = serde_json::from_value(vectors[0]["statement"].clone()).unwrap();
-        Request::new(statement, Profile::FullV1).unwrap()
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../spec/assurance/golden-vectors-v2.json"
+        ))
+        .unwrap();
+        let statement: Statement =
+            serde_json::from_value(vectors["statements"][0]["statement"].clone()).unwrap();
+        Request::new(statement, Profile::FullV2).unwrap()
+    }
+    fn primary(request: &Request) -> &[u8] {
+        let signers = &request.statement().fields().signers;
+        signers.last().unwrap().fingerprint.as_bytes()
     }
 
     #[test]
@@ -169,7 +221,7 @@ mod tests {
         let mut registry = Registry::new();
         let request = request();
         let bytes = request.signing_bytes().unwrap();
-        let expected = request.statement.signer_fingerprint.as_bytes();
+        let expected = primary(&request);
         let first = registry.prepare(&bytes, expected).unwrap();
         assert_eq!(
             registry.prepare(&bytes, expected).unwrap_err().code,
@@ -211,10 +263,7 @@ mod tests {
         let request = request();
         assert_eq!(
             registry
-                .prepare(
-                    &request.signing_bytes().unwrap(),
-                    request.statement.signer_fingerprint.as_bytes()
-                )
+                .prepare(&request.signing_bytes().unwrap(), primary(&request))
                 .unwrap_err()
                 .code,
             ErrorCode::Unavailable

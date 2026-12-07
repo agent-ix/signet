@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
@@ -14,12 +13,16 @@ use ix_cli_kit::{
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
 use ix_signet::{
-    identity::{Enrollment, LocalPolicy},
-    openssh::{OpenSsh, PromptMode, SignerMode},
-    session::{self, OperatorAction, ReplayStore, Session, SessionRecord},
-    statement::{self, Profile, Request, Response},
-    workflow::{self, EvidenceExport, PublicVerification, SetupReport},
-    Error, ErrorCode, Result,
+    acceptance::{self, AcceptanceVerdict, PolicySources, SystemClock},
+    enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
+    identity::{LocalPolicy, NativeImport},
+    keys::SignerMode,
+    openssh::{OpenSsh, PromptMode},
+    replay::ReplayStore,
+    session::{self, OperatorAction, Session, SessionRecord},
+    statement::{self, Profile, Request, Response, Statement},
+    workflow::{self, EvidenceExport, SetupReport},
+    Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -50,6 +53,9 @@ struct Cli {
     /// Selected ssh-keygen (flag > SIGNET_KEYGEN > config > /usr/bin/ssh-keygen).
     #[arg(long, global = true)]
     keygen: Option<PathBuf>,
+    /// Verifier policy file (flag > SIGNET_VERIFIER_POLICY > config > built in).
+    #[arg(long, global = true)]
+    verifier_policy: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -85,7 +91,7 @@ enum Commands {
     Request {
         #[arg(long)]
         statement: PathBuf,
-        #[arg(long, value_enum, default_value = "full-v1")]
+        #[arg(long, value_enum, default_value = "full-v2")]
         profile: Profile,
         #[arg(long)]
         policy: Option<PathBuf>,
@@ -152,10 +158,12 @@ enum EvidenceCommand {
 struct FileConfig {
     home: Option<PathBuf>,
     keygen: Option<PathBuf>,
+    verifier_policy: Option<PathBuf>,
 }
 struct Settings {
     home: PathBuf,
     tool: PathBuf,
+    verifier: PolicySources,
 }
 #[derive(Serialize)]
 struct SessionSummary {
@@ -176,7 +184,10 @@ impl From<&SessionRecord> for SessionSummary {
             operation_id: record.operation_id,
             kind: record.kind,
             stage: record.stage,
-            fingerprint: record.enrollment.as_ref().map(|e| e.fingerprint.clone()),
+            fingerprint: record
+                .enrollment
+                .as_ref()
+                .map(|e| e.primary().public.fingerprint.clone()),
             operator_action: record.operator_action,
             next_action: record.pending_action.clone(),
         }
@@ -201,7 +212,7 @@ enum Output {
     Enrollment(EnrollmentResult),
     Request(RequestResult),
     Response(Response),
-    Verification(PublicVerification),
+    Verification(Box<AcceptanceVerdict>),
     Session(SessionSummary),
     Sessions(Vec<SessionSummary>),
     Evidence(EvidenceExport),
@@ -210,21 +221,36 @@ enum Output {
 fn settings(cli: &Cli) -> Result<Settings> {
     let file: FileConfig = if let Some(path) = &cli.config {
         if std::fs::metadata(path)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "named config is missing"))?
+            .map_err(|_| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "named config is missing",
+                )
+            })?
             .len()
             > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX)
         {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Request,
                 "config exceeds input bound",
             ));
         }
-        match config::load_json(path)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "named JSON config is malformed"))?
-        {
+        match config::load_json(path).map_err(|_| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "named JSON config is malformed",
+            )
+        })? {
             config::Loaded::Present(value) => value,
             config::Loaded::Absent => {
-                return Err(Error::new(ErrorCode::Invalid, "named config is missing"))
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "named config is missing",
+                ))
             }
         }
     } else {
@@ -252,7 +278,16 @@ fn settings(cli: &Cli) -> Result<Settings> {
         }),
     )
     .value;
-    Ok(Settings { home, tool })
+    let verifier = PolicySources {
+        flag: cli.verifier_policy.clone(),
+        environment: std::env::var_os("SIGNET_VERIFIER_POLICY").map(PathBuf::from),
+        config: file.verifier_policy,
+    };
+    Ok(Settings {
+        home,
+        tool,
+        verifier,
+    })
 }
 fn policy(home: &Path, selected: &Option<PathBuf>) -> LocalPolicy {
     LocalPolicy::new(selected.as_deref().unwrap_or(&home.join("policy")))
@@ -267,13 +302,17 @@ fn prompt(cli: &Cli, batch: bool) -> Result<PromptMode> {
         || !streams::stdout_is_terminal()
         || !streams::stderr_is_terminal()
     {
-        return Err(Error::new(ErrorCode::Unqualified, "human signing requires a local terminal; --batch-fixture is only for unencrypted software fixtures"));
+        return Err(Error::new(ErrorCode::Unqualified, ErrorLayer::Terminal, "human signing requires a local terminal; --batch-fixture is only for unencrypted software fixtures"));
     }
     Ok(PromptMode::LocalTerminal)
 }
 fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
     if let Some(path) = path {
-        session::write_new(path, &serde_json::to_vec_pretty(value)?)?;
+        session::write_new(
+            path,
+            &serde_json::to_vec_pretty(value).map_err(Error::json_at(ErrorLayer::Output))?,
+            ErrorLayer::Output,
+        )?;
     }
     Ok(())
 }
@@ -284,6 +323,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
     let Some(command) = &cli.command else {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Request,
             "choose a command or use a local interactive terminal",
         ));
     };
@@ -305,13 +345,18 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 Session::open(&root, *id)?
             } else {
                 let principal = principal.as_deref().ok_or_else(|| {
-                    Error::new(ErrorCode::Invalid, "enrollment principal missing")
+                    Error::new(
+                        ErrorCode::Invalid,
+                        ErrorLayer::Request,
+                        "enrollment principal missing",
+                    )
                 })?;
-                workflow::begin_enrollment(&root, &tool, *mode, principal)?
+                let plan = EnrollmentPlan::admit(principal, [KeyRequest::primary(*mode)])?;
+                workflow::begin_enrollment(&root, &tool, &plan)?
             };
             let native = match (handle, public_key, identity, fingerprint) {
                 (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
-                    Some(workflow::NativeImport {
+                    Some(NativeImport {
                         handle,
                         public_key,
                         identity_reference: identity,
@@ -322,6 +367,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 _ => {
                     return Err(Error::new(
                         ErrorCode::Invalid,
+                        ErrorLayer::Request,
                         "native import requires all exact identity fields",
                     ))
                 }
@@ -340,9 +386,9 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             Ok((
                 Output::Enrollment(EnrollmentResult {
                     session_id: session.record().session_id,
-                    fingerprint: enrolled.fingerprint,
-                    principal: enrolled.principal,
-                    declared_class: enrolled.declared_class,
+                    fingerprint: enrolled.primary().public.fingerprint.clone(),
+                    principal: enrolled.principal().to_owned(),
+                    declared_class: enrolled.primary().public.declared_class,
                 }),
                 Outcome::Ok,
             ))
@@ -353,7 +399,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             policy: selected,
             output,
         } => {
-            let statement = statement::decode(&session::read_bounded(path)?)?;
+            let statement = Statement::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
             let session = workflow::begin_request(
                 &root,
                 &tool,
@@ -361,11 +407,13 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 statement,
                 *profile,
             )?;
-            let request = session
-                .record()
-                .request
-                .clone()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "request checkpoint missing"))?;
+            let request = session.record().request.clone().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Session,
+                    "request checkpoint missing",
+                )
+            })?;
             write_output(output, &request)?;
             Ok((
                 Output::Request(RequestResult {
@@ -388,57 +436,55 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             let mut session = if let Some(id) = id {
                 Session::open(&root, *id)?
             } else {
-                let path = path
-                    .as_ref()
-                    .ok_or_else(|| Error::new(ErrorCode::Invalid, "provide session or request"))?;
-                let request: Request = statement::decode(&session::read_bounded(path)?)?;
-                request.validate()?;
+                let path = path.as_ref().ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Invalid,
+                        ErrorLayer::Request,
+                        "provide session or request",
+                    )
+                })?;
+                let request = Request::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
                 workflow::begin_request(
                     &root,
                     &tool,
                     &policy,
-                    request.statement,
-                    request.binding.profile,
+                    request.statement().clone(),
+                    request.binding().profile,
                 )?
             };
             if prompt == PromptMode::LocalTerminal {
-                streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())?;
+                streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())
+                    .map_err(Error::io_at(ErrorLayer::Output))?;
             }
             workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
             let response = workflow::response(&session)?;
             write_output(output, &response)?;
-            let outcome = if session.record().stage == session::Stage::Verified {
-                Outcome::Ok
-            } else {
-                Outcome::Partial
-            };
-            Ok((Output::Response(response), outcome))
+            Ok((Output::Response(response), Outcome::Ok))
         }
         Commands::Verify {
             response: path,
             audience,
             policy: selected,
         } => {
-            let response: Response = statement::decode(&session::read_bounded(path)?)?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "system clock precedes epoch"))?
-                .as_secs();
+            let response = Response::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
+            let verifier = settings.verifier.select()?;
+            let receiver = policy(&settings.home, selected).receiver()?;
             let replay = ReplayStore::new(&settings.home.join("replay"))?;
-            let report = workflow::verify(
+            let verdict = acceptance::accept(
                 &response,
-                &tool,
-                &policy(&settings.home, selected),
+                &receiver,
+                &verifier,
                 audience,
-                now,
+                &SystemClock,
+                &tool,
                 &replay,
             )?;
-            let outcome = if report.accepted {
+            let outcome = if verdict.accepted() {
                 Outcome::Ok
             } else {
                 Outcome::Partial
             };
-            Ok((Output::Verification(report), outcome))
+            Ok((Output::Verification(Box::new(verdict)), outcome))
         }
         Commands::Status { session: id } => {
             if let Some(id) = id {
@@ -450,8 +496,9 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             } else {
                 let mut records = Vec::new();
                 if root.exists() {
-                    for entry in std::fs::read_dir(&root)? {
-                        let entry = entry?;
+                    let storage = Error::io_at(ErrorLayer::Session);
+                    for entry in std::fs::read_dir(&root).map_err(&storage)? {
+                        let entry = entry.map_err(&storage)?;
                         if let Some(id) = entry
                             .file_name()
                             .to_str()
@@ -494,8 +541,12 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 },
         } => {
             let mut session = Session::open(&root, *id)?;
-            let evidence =
-                workflow::export(&mut session, &tool, &policy(&settings.home, selected))?;
+            let evidence = workflow::export(
+                &mut session,
+                &tool,
+                &policy(&settings.home, selected),
+                &settings.verifier.select()?,
+            )?;
             write_output(output, &evidence)?;
             Ok((Output::Evidence(evidence), Outcome::Ok))
         }
@@ -541,6 +592,7 @@ fn main() -> std::process::ExitCode {
             if cli.json {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Request,
                     "JSON mode requires a command",
                 ));
             }
@@ -551,18 +603,29 @@ fn main() -> std::process::ExitCode {
                 && streams::stderr_is_terminal()
                 && std::env::var("TERM").is_ok_and(|v| v != "dumb")
             {
-                ix_signet::tui::run(&settings.home, &OpenSsh::new(&settings.tool)?)?;
+                ix_signet::tui::run(
+                    &settings.home,
+                    &OpenSsh::new(&settings.tool)?,
+                    &settings.verifier,
+                )?;
                 return Ok(Outcome::Ok);
             }
             let mut help = Vec::new();
-            Cli::command().write_help(&mut help)?;
-            streams::write_primary_stdout(&help)?;
+            let storage = Error::io_at(ErrorLayer::Output);
+            Cli::command().write_help(&mut help).map_err(&storage)?;
+            streams::write_primary_stdout(&help).map_err(&storage)?;
             return Ok(Outcome::Ok);
         }
         let (output, outcome) = execute_command(&cli, &settings)?;
-        let text = ix_cli_kit::json::encode(&output, !cli.json)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "result encoding failed"))?;
-        streams::write_primary_stdout(format!("{text}\n").as_bytes())?;
+        let text = ix_cli_kit::json::encode(&output, !cli.json).map_err(|_| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Output,
+                "result encoding failed",
+            )
+        })?;
+        streams::write_primary_stdout(format!("{text}\n").as_bytes())
+            .map_err(Error::io_at(ErrorLayer::Output))?;
         Ok(outcome)
     });
     match result {

@@ -12,6 +12,10 @@ use ix_trace_rs::trace;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+struct Vectors {
+    statements: Vec<Vector>,
+}
+#[derive(Deserialize)]
 struct Vector {
     statement: Statement,
     canonical: String,
@@ -82,14 +86,27 @@ fn run(binary: &Path, mode: &str, fingerprint: &str, input: &[u8]) -> Output {
 fn swift_static_client_matches_vectors_and_refuses_adverse_requests_without_a_prompt() {
     let directory = tempfile::tempdir().unwrap();
     let binary = compile_swift(directory.path());
-    let vectors: Vec<Vector> =
-        serde_json::from_str(include_str!("../../../../tests/vectors/statements.json")).unwrap();
+    let vectors = serde_json::from_str::<Vectors>(include_str!(
+        "../../../../spec/assurance/golden-vectors-v2.json"
+    ))
+    .unwrap()
+    .statements;
     assert_eq!(vectors.len(), 4);
+    // The helper signs the primary step, listed last.
+    let primary = |statement: &Statement| {
+        statement
+            .fields()
+            .signers
+            .last()
+            .unwrap()
+            .fingerprint
+            .clone()
+    };
     for vector in &vectors {
         for (profile, rendered, digest) in [
-            (Profile::FullV1, &vector.full, &vector.full_digest),
+            (Profile::FullV2, &vector.full, &vector.full_digest),
             (
-                Profile::Summary64V1,
+                Profile::Summary64V2,
                 &vector.summary,
                 &vector.summary_digest,
             ),
@@ -101,9 +118,12 @@ fn swift_static_client_matches_vectors_and_refuses_adverse_requests_without_a_pr
                 ("statement", vector.canonical.as_bytes()),
                 ("binding", digest.as_bytes()),
                 ("request", input.as_slice()),
-                ("namespace", vector.statement.purpose.namespace().as_bytes()),
+                (
+                    "namespace",
+                    vector.statement.fields().purpose.namespace().as_bytes(),
+                ),
             ] {
-                let output = run(&binary, view, &vector.statement.signer_fingerprint, &input);
+                let output = run(&binary, view, &primary(&vector.statement), &input);
                 assert!(
                     output.status.success(),
                     "{view}: {}",
@@ -114,20 +134,22 @@ fn swift_static_client_matches_vectors_and_refuses_adverse_requests_without_a_pr
             }
         }
     }
-    let request = Request::new(vectors[0].statement.clone(), Profile::FullV1).unwrap();
+    let request = Request::new(vectors[0].statement.clone(), Profile::FullV2).unwrap();
     let input = request.signing_bytes().unwrap();
     let text = String::from_utf8(input.clone()).unwrap();
-    let mut mutation = request.clone();
-    mutation.statement.request_id = "changed".into();
-    let mut os_profile = request.clone();
-    os_profile.binding.profile = Profile::MacosPrompt;
-    let expected = request.statement.signer_fingerprint.as_str();
+    let value: serde_json::Value = serde_json::from_slice(&input).unwrap();
+    let mut mutation = value.clone();
+    mutation["statement"]["request_id"] = "changed".into();
+    let mut os_profile = value;
+    os_profile["binding"]["profile"] = "macos_prompt".into();
+    let expected = primary(&vectors[0].statement);
+    let expected = expected.as_str();
     let wrong_fingerprint = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBE";
     for (bytes, fingerprint, code) in [
         (
             statement::canonical(&mutation).unwrap(),
             expected,
-            "signature",
+            "invalid",
         ),
         (
             text.replacen('{', "{\"unexpected\":1,", 1).into_bytes(),

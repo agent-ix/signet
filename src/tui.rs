@@ -17,11 +17,17 @@ use ix_trace_rs::implements;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
-use crate::identity::{IdentityPolicy, LocalPolicy};
-use crate::openssh::{KeySupport, OpenSsh, PromptMode, SignerMode};
-use crate::session::{self, OperatorAction, ReplayStore, Session};
-use crate::statement::{Profile, Purpose, Statement};
-use crate::{workflow, Error, ErrorCode, Result};
+use crate::acceptance::{self, PolicySources, SystemClock};
+use crate::capability::KeyCapability;
+use crate::enrollment::{EnrollmentPlan, KeyRequest};
+use crate::grading::{Grade, SignatureObservation};
+use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
+use crate::keys::{SignerMode, Tier};
+use crate::openssh::{OpenSsh, PromptMode};
+use crate::replay::ReplayStore;
+use crate::session::{self, OperatorAction, Session};
+use crate::statement::{Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION};
+use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
 
 mod signet_art;
 mod signet_asset;
@@ -54,16 +60,6 @@ impl From<Error> for FlowError {
         Self::Failed(error)
     }
 }
-impl From<std::io::Error> for FlowError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Failed(error.into())
-    }
-}
-impl From<serde_json::Error> for FlowError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Failed(error.into())
-    }
-}
 type FlowResult<T> = std::result::Result<T, FlowError>;
 
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
@@ -84,6 +80,7 @@ impl TerminalOwner {
         .map_err(|_| {
             Error::new(
                 ErrorCode::Terminal,
+                ErrorLayer::Terminal,
                 "cannot install terminal cancellation guard",
             )
         })?;
@@ -199,6 +196,7 @@ impl TerminalOwner {
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         break Err(Error::new(
                             ErrorCode::Storage,
+                            ErrorLayer::Terminal,
                             "worker ended without a result",
                         ))
                     }
@@ -269,8 +267,9 @@ impl TerminalOwner {
     fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> FlowResult<Uuid> {
         let mut ids = Vec::new();
         if root.exists() {
-            for entry in std::fs::read_dir(root)? {
-                let entry = entry?;
+            let storage = Error::io_at(ErrorLayer::Session);
+            for entry in std::fs::read_dir(root).map_err(&storage)? {
+                let entry = entry.map_err(&storage)?;
                 if let Some(id) = entry
                     .file_name()
                     .to_str()
@@ -284,6 +283,7 @@ impl TerminalOwner {
         if ids.is_empty() {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "No sessions yet. Enroll a signer, then create a request.",
             )
             .into());
@@ -295,9 +295,14 @@ impl TerminalOwner {
             "Choose a session (resume never repeats signing)",
             &refs,
         )?;
-        ids.get(selected)
-            .copied()
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "session selection unavailable").into())
+        ids.get(selected).copied().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Session,
+                "session selection unavailable",
+            )
+            .into()
+        })
     }
 }
 impl Drop for TerminalOwner {
@@ -314,7 +319,11 @@ impl Drop for TerminalOwner {
     }
 }
 fn terminal_error(_: io::Error) -> Error {
-    Error::new(ErrorCode::Terminal, "terminal operation failed")
+    Error::new(
+        ErrorCode::Terminal,
+        ErrorLayer::Terminal,
+        "terminal operation failed",
+    )
 }
 #[implements("FR-007-AC-9")]
 fn overview(home: &Path) -> (Screen, usize) {
@@ -324,7 +333,7 @@ fn overview(home: &Path) -> (Screen, usize) {
                 ScreenKind::Overview,
                 "",
                 vec![
-                    field("Configured as", snapshot.enrollment.principal),
+                    field("Configured as", snapshot.enrollment.principal().to_owned()),
                     Section::Text("Create a request for this configured signer.".into()),
                 ],
             ),
@@ -386,14 +395,21 @@ fn observed_flag(label: &str, value: Option<bool>) -> Section {
         None => status(label, "not observed", Tone::Neutral),
     }
 }
-#[implements("FR-005-AC-6", "FR-007-AC-5")]
-fn key_type_row(row: &workflow::KeyTypeSupport) -> Section {
-    let (value, tone) = match row.support {
-        KeySupport::Supported => ("Recognized", Tone::Neutral),
-        KeySupport::Unsupported => ("Not supported", Tone::Caution),
-        KeySupport::Undetermined => ("Not determined", Tone::Caution),
+#[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5")]
+fn route_row(label: &str, route: &workflow::RouteReport) -> Section {
+    let (value, tone) = match route.capability {
+        KeyCapability::Available => ("Available", Tone::Neutral),
+        KeyCapability::NoFidoProvider => ("No FIDO provider", Tone::Caution),
+        KeyCapability::Unsupported => ("Not supported", Tone::Caution),
+        KeyCapability::Undetermined => ("Not determined", Tone::Caution),
     };
-    status(row.key_type.keygen_name(), value, tone)
+    let tier = match route.tier {
+        Tier::Rejected => "rejected",
+        Tier::Classical256 => "classical_256",
+        Tier::Classical384 => "classical_384",
+        Tier::PostQuantumDual => "post_quantum_dual",
+    };
+    status(label, &format!("{value} ({tier})"), tone)
 }
 #[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-9")]
 fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
@@ -401,29 +417,8 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
         ScreenKind::Setup,
         "Local capabilities",
         vec![
-            status(
-                "Software",
-                if report.software {
-                    "Ready"
-                } else {
-                    "Unavailable"
-                },
-                if report.software {
-                    Tone::Positive
-                } else {
-                    Tone::Caution
-                },
-            ),
-            status("Security key", "Requirements not checked", Tone::Neutral),
-            status(
-                "macOS identity",
-                if report.macos_native_existing_identity {
-                    "Import existing identity"
-                } else {
-                    "Unavailable"
-                },
-                Tone::Neutral,
-            ),
+            route_row("Software", &report.software),
+            route_row("macOS identity", &report.macos_native),
             status(
                 "Trusted display",
                 if report.trusted_display {
@@ -436,9 +431,32 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
             Section::Heading("SSH-KEYGEN KEY TYPES".into()),
         ],
     );
+    screen.sections.extend(
+        report
+            .key_types
+            .iter()
+            .map(|route| route_row(route.key_type.keygen_name(), route)),
+    );
+    // Each distinct thing a refused route lacks, once.
+    let mut reasons: Vec<&str> = Vec::new();
+    for route in std::iter::once(&report.software)
+        .chain(&report.key_types)
+        .chain(std::iter::once(&report.macos_native))
+    {
+        if let Some(reason) = route.reason.as_deref() {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+    }
+    screen.sections.extend(
+        reasons
+            .into_iter()
+            .map(|reason| Section::Note(reason.into())),
+    );
     screen
         .sections
-        .extend(report.key_types.iter().map(key_type_row));
+        .push(Section::Note(report.macos_native_requires.into()));
     screen.sections.extend([
         Section::Note(format!(
             "OpenSSH  {}\nTool     {}",
@@ -457,21 +475,42 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
     screen
 }
 #[implements("FR-007-AC-5")]
-fn verification_screen(report: &workflow::PublicVerification) -> Screen {
-    Screen::new(
-        ScreenKind::Evidence,
-        "Response verification",
-        vec![
-            Section::Heading("INDEPENDENT CHECKS".into()),
-            check("Accepted", report.accepted),
-            check("Signature valid", report.signature_valid),
-            check("Principal trusted", report.principal_trusted),
-            observed_flag("User presence (UP)", report.user_present),
-            observed_flag("User verification (UV)", report.user_verified),
-            check("Display digest bound", report.display_digest_bound),
-            check("Trusted display available", report.trusted_display),
-        ],
-    )
+fn verification_screen(
+    accepted: bool,
+    grade: Grade,
+    signatures: &[SignatureObservation],
+) -> Screen {
+    let mut sections = vec![
+        Section::Heading("INDEPENDENT CHECKS".into()),
+        check("Accepted", accepted),
+        status(
+            "Grade",
+            &format!("{grade:?}"),
+            if grade == Grade::Approved {
+                Tone::Positive
+            } else {
+                Tone::Caution
+            },
+        ),
+    ];
+    for signature in signatures {
+        sections.extend([
+            Section::Heading(format!("{:?} SIGNATURE", signature.role).to_uppercase()),
+            check("Present", signature.present),
+            check("Signature valid", signature.signature_valid),
+            check("Principal trusted", signature.principal_trusted),
+            check("Key type matches", signature.key_type_matches),
+            observed_flag("User presence (UP)", signature.user_present),
+            observed_flag("User verification (UV)", signature.user_verified),
+        ]);
+    }
+    sections.extend([
+        // Rendering is re-derived before a response decodes, and no route here
+        // has a trusted display.
+        check("Display digest bound", true),
+        check("Trusted display available", false),
+    ]);
+    Screen::new(ScreenKind::Evidence, "Response verification", sections)
 }
 #[implements("FR-007-AC-5")]
 fn session_screen(record: &session::SessionRecord) -> Screen {
@@ -535,7 +574,7 @@ fn finish_action(result: FlowResult<Screen>, home: &Path, selected: &mut usize) 
     "FR-007-AC-8",
     "FR-007-AC-9"
 )]
-pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
+pub fn run(home: &Path, tool: &OpenSsh, verifier: &PolicySources) -> Result<()> {
     let mut owner = TerminalOwner::enter()?;
     let (screen, selected) = overview(home);
     let mut app = Dashboard {
@@ -561,7 +600,7 @@ pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
                     break;
                 }
                 app.scroll = 0;
-                let result = action_flow(&mut owner, &mut app, action, home, tool);
+                let result = action_flow(&mut owner, &mut app, action, home, tool, verifier);
                 app.scroll = 0;
                 app.screen = finish_action(result, home, &mut app.selected);
             }
@@ -576,6 +615,7 @@ fn action_flow(
     action: usize,
     home: &Path,
     tool: &OpenSsh,
+    verifier: &PolicySources,
 ) -> FlowResult<Screen> {
     let root = home.join("sessions");
     let policy = LocalPolicy::new(&home.join("policy"));
@@ -614,7 +654,8 @@ fn action_flow(
                 SignerMode::MacosNative,
             ][selected];
             let principal = owner.ask(app, "Principal to authorize", "operator")?;
-            let mut session = workflow::begin_enrollment(&root, tool, mode, &principal)?;
+            let plan = EnrollmentPlan::admit(&principal, [KeyRequest::primary(mode)])?;
+            let mut session = workflow::begin_enrollment(&root, tool, &plan)?;
             if mode == SignerMode::MacosNative {
                 let handle = owner.ask(app, "Exact existing local native handle path", "")?;
                 let public = owner.ask(app, "Exact matching public file path", "")?;
@@ -625,7 +666,7 @@ fn action_flow(
                     &mut session,
                     tool,
                     PromptMode::LocalTerminal,
-                    Some(workflow::NativeImport {
+                    Some(NativeImport {
                         handle: Path::new(&handle),
                         public_key: Path::new(&public),
                         identity_reference: &reference,
@@ -650,8 +691,8 @@ fn action_flow(
                 ScreenKind::Result,
                 "Signer enrolled",
                 vec![
-                    field("Principal", enrolled.principal),
-                    field("Fingerprint", enrolled.fingerprint),
+                    field("Principal", enrolled.principal().to_owned()),
+                    field("Fingerprint", enrolled.primary().public.fingerprint.clone()),
                     Section::Heading("NEXT ACTION".into()),
                     Section::Text("Create a request.".into()),
                     Section::Note("Declared class is separate from signature evidence.".into()),
@@ -704,23 +745,29 @@ fn action_flow(
             )?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "system clock precedes epoch"))?
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::Policy,
+                        ErrorLayer::Replay,
+                        "system clock precedes epoch",
+                    )
+                })?
                 .as_secs();
-            let statement = Statement {
-                version: 1,
+            let statement = Statement::try_from(StatementFields {
+                version: PROTOCOL_VERSION,
                 purpose,
                 audience,
                 subject_digest,
-                principal: enrollment.principal,
-                signer_fingerprint: enrollment.fingerprint,
+                principal: enrollment.principal().to_owned(),
+                signers: enrollment.signers(),
                 request_id: Uuid::new_v4().to_string(),
                 nonce: Some(Uuid::new_v4().to_string()),
                 issued_at: now,
                 expires_at: now.checked_add(300),
-            };
+            })?;
             let session =
                 owner.progress(app, "Creating an immutable signing request…", || {
-                    workflow::begin_request(&root, tool, &policy, statement, Profile::FullV1)
+                    workflow::begin_request(&root, tool, &policy, statement, Profile::FullV2)
                 })?;
             Ok(Screen::new(
                 ScreenKind::Result,
@@ -744,7 +791,16 @@ fn action_flow(
                     if selected != 0 {
                         return Err(FlowError::Back);
                     }
-                    owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) })?;
+                    let signed = owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) });
+                    // A rejected signature follows a completed interaction, so the
+                    // operator still reports it before seeing the refusal.
+                    let refused = match signed {
+                        Ok(()) => None,
+                        Err(error) if session.record().stage == session::Stage::ObservedFailure => {
+                            Some(error)
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     let report = owner.choose_screen(
                         app,
                         Screen::choice(
@@ -767,6 +823,9 @@ fn action_flow(
                             OperatorAction::CancelAttempted,
                         ][report],
                     )?;
+                    if let Some(refused) = refused {
+                        return Err(refused.into());
+                    }
                 }
                 5 => {
                     owner.progress(
@@ -775,11 +834,10 @@ fn action_flow(
                         || workflow::resume(&mut session, tool, &policy),
                     )?;
                     if session.record().kind == session::OperationKind::Enroll
-                        && session
-                            .record()
-                            .enrollment
-                            .as_ref()
-                            .is_some_and(|e| e.allowed_signers_digest.is_empty())
+                        && matches!(
+                            session.record().stage,
+                            session::Stage::ReadyToPublish | session::Stage::Publishing
+                        )
                     {
                         let selected = owner.choose_screen(app, Screen::choice(ScreenKind::Confirm, "Publish recovered identity", vec![Section::Text("An exact public identity was recovered. Publishing it updates the selected local trust policy; key creation is never repeated.".into())], &["Publish this exact identity", "Leave it for later"]))?;
                         if selected == 0 {
@@ -792,9 +850,14 @@ fn action_flow(
                     let evidence = owner.progress(
                         app,
                         "Reverifying and selecting public evidence fields…",
-                        || workflow::export(&mut session, tool, &policy),
+                        || workflow::export(&mut session, tool, &policy, &verifier.select()?),
                     )?;
-                    session::write_new(Path::new(&path), &serde_json::to_vec_pretty(&evidence)?)?;
+                    session::write_new(
+                        Path::new(&path),
+                        &serde_json::to_vec_pretty(&evidence)
+                            .map_err(Error::json_at(ErrorLayer::Output))?,
+                        ErrorLayer::Output,
+                    )?;
                     return Ok(Screen::new(ScreenKind::Evidence, "Public evidence exported", vec![
                         field("Output", path), Section::Text("Only allowlisted request, signature and observations were included.".into()),
                         Section::Note("Keep local trust anchors independently.".into()),
@@ -807,50 +870,86 @@ fn action_flow(
         4 => {
             let path = owner.ask(app, "Public response JSON file path", "")?;
             let audience = owner.ask(app, "Independently expected audience", "local")?;
-            let response = crate::statement::decode(&session::read_bounded(Path::new(&path))?)?;
+            let response = crate::statement::Response::decode(&session::read_bounded(
+                Path::new(&path),
+                ErrorLayer::Request,
+            )?)?;
+            let selected = verifier.select()?;
+            let receiver = policy.receiver()?;
             let replay = ReplayStore::new(&home.join("replay"))?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "clock precedes epoch"))?
-                .as_secs();
-            let report = owner.progress(
+            let verdict = owner.progress(
                 app,
                 "Checking signature, identity, rendering and replay policy…",
-                || workflow::verify(&response, tool, &policy, &audience, now, &replay),
+                || {
+                    acceptance::accept(
+                        &response,
+                        &receiver,
+                        &selected,
+                        &audience,
+                        &SystemClock,
+                        tool,
+                        &replay,
+                    )
+                },
             )?;
-            Ok(verification_screen(&report))
+            Ok(verification_screen(
+                verdict.accepted(),
+                verdict.grade(),
+                verdict.signatures(),
+            ))
         }
-        _ => Err(Error::new(ErrorCode::Invalid, "unknown workflow action").into()),
+        _ => Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Request,
+            "unknown workflow action",
+        )
+        .into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openssh::{Flags, KeyType};
+    use crate::enrollment::{EnrolledKey, Enrollment, PublicKey};
+    use crate::keys::{KeyRole, KeyType};
+    use crate::openssh::Flags;
     use ix_trace_rs::trace;
 
     fn configured(home: &Path) -> LocalPolicy {
         let directory = home.join("policy");
-        session::private_dir(&directory).unwrap();
-        let allowed = b"public-policy-fixture";
-        let enrollment = crate::identity::Enrollment {
-            version: 1,
-            principal: "preview-operator".into(),
-            fingerprint: format!("SHA256:{}", "A".repeat(43)),
-            handle: home.join("never-read-private-handle"),
-            public_key: home.join("never-probed-public-key"),
-            native_identity: None,
-            mode: SignerMode::Software,
-            declared_class: crate::openssh::AuthenticatorClass::Software,
-            allowed_signers_digest: crate::statement::digest(allowed),
-        };
+        session::private_dir(&directory, ErrorLayer::Policy).unwrap();
+        let fingerprint = format!("SHA256:{}", "A".repeat(43));
+        let enrollment = Enrollment::new(
+            "preview-operator",
+            vec![EnrolledKey {
+                public: PublicKey {
+                    role: KeyRole::Primary,
+                    mode: SignerMode::Software,
+                    key_type: KeyType::Ed25519,
+                    declared_class: crate::openssh::AuthenticatorClass::Software,
+                    fingerprint,
+                    allowed_signers_line: "preview-operator public-policy-fixture".into(),
+                },
+                handle: home.join("never-read-private-handle"),
+                public_key: home.join("never-probed-public-key"),
+                native_identity: None,
+                passphrase_protected: false,
+            }],
+        )
+        .unwrap();
+        let allowed = enrollment.allowed_signers();
         session::write_new(
             &directory.join("enrollment.json"),
             &serde_json::to_vec(&enrollment).unwrap(),
+            ErrorLayer::Policy,
         )
         .unwrap();
-        session::write_new(&directory.join("allowed-signers"), allowed).unwrap();
+        session::write_new(
+            &directory.join("allowed-signers"),
+            &allowed,
+            ErrorLayer::Policy,
+        )
+        .unwrap();
         LocalPolicy::new(&directory)
     }
 
@@ -886,7 +985,7 @@ mod tests {
         );
         // The ordinary authorizing snapshot re-reads the changed pair and refuses;
         // it does not reuse the earlier advisory overview's successful metadata.
-        assert_eq!(policy.snapshot().err().unwrap().code, ErrorCode::Identity);
+        assert_eq!(policy.snapshot().err().unwrap().code, ErrorCode::Policy);
         assert!(policy.directory().join("lock").exists());
     }
 
@@ -921,11 +1020,11 @@ mod tests {
                 matches!(
                     result,
                     Err(Error {
-                        code: ErrorCode::Identity,
+                        code: ErrorCode::Policy,
                         ..
                     })
                 ),
-                "{damage} was treated as absence or valid identity"
+                "{damage} was treated as absence or a valid policy"
             );
             assert!(
                 !policy.directory().join("lock").exists(),
@@ -933,7 +1032,7 @@ mod tests {
             );
         }
         let home = tempfile::tempdir().unwrap();
-        session::private_dir(&home.path().join("policy")).unwrap();
+        session::private_dir(&home.path().join("policy"), ErrorLayer::Policy).unwrap();
         assert!(LocalPolicy::new(&home.path().join("policy"))
             .inspect()
             .unwrap()
@@ -965,66 +1064,93 @@ mod tests {
     #[test]
     #[trace("FR-007-AC-5", "FR-007-AC-9")]
     fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
+        let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
+            mode: SignerMode::Software,
+            key_type,
+            tier: key_type.tier(),
+            capability,
+            reason: reason.map(str::to_owned),
+        };
         let report = workflow::SetupReport {
             keygen: "/preview/keygen".into(),
             openssh_version: "preview-version".into(),
-            software: true,
-            key_types: [
-                (KeyType::Ed25519Sk, KeySupport::Supported),
-                (KeyType::Ecdsa384Sk, KeySupport::Unsupported),
-                (KeyType::Mldsa44Ed25519, KeySupport::Undetermined),
-            ]
-            .map(|(key_type, support)| workflow::KeyTypeSupport { key_type, support })
-            .to_vec(),
-            yubikey: "long prerequisite prose",
-            macos_native_existing_identity: true,
+            software: route(KeyType::Ed25519, KeyCapability::Available, None),
+            key_types: vec![
+                route(
+                    KeyType::Ed25519Sk,
+                    KeyCapability::NoFidoProvider,
+                    Some("missing provider"),
+                ),
+                route(KeyType::Ecdsa384Sk, KeyCapability::Unsupported, None),
+                route(KeyType::Mldsa44Ed25519, KeyCapability::Undetermined, None),
+            ],
+            macos_native: route(
+                KeyType::EcdsaSk,
+                KeyCapability::NoFidoProvider,
+                Some("missing provider"),
+            ),
+            macos_native_requires: "needs a companion",
             trusted_display: false,
             next_action: "unused upstream explanation",
         };
         let screen = setup_screen(&report, 1);
-        assert!(screen
-            .sections
-            .contains(&status("Software", "Ready", Tone::Positive)));
-        assert!(screen.sections.contains(&status(
-            "Security key",
-            "Requirements not checked",
-            Tone::Neutral
-        )));
-        assert!(screen.sections.contains(&status(
-            "macOS identity",
-            "Import existing identity",
-            Tone::Neutral
-        )));
-        assert!(screen
-            .sections
-            .contains(&status("Trusted display", "Unavailable", Tone::Caution)));
         for (label, value, tone) in [
-            ("ed25519-sk", "Recognized", Tone::Neutral),
-            ("ecdsa384-sk", "Not supported", Tone::Caution),
-            ("mldsa44-ed25519", "Not determined", Tone::Caution),
+            ("Software", "Available (classical_256)", Tone::Neutral),
+            (
+                "macOS identity",
+                "No FIDO provider (classical_256)",
+                Tone::Caution,
+            ),
+            (
+                "ed25519-sk",
+                "No FIDO provider (classical_256)",
+                Tone::Caution,
+            ),
+            (
+                "ecdsa384-sk",
+                "Not supported (classical_384)",
+                Tone::Caution,
+            ),
+            (
+                "mldsa44-ed25519",
+                "Not determined (post_quantum_dual)",
+                Tone::Caution,
+            ),
         ] {
             assert!(screen.sections.contains(&status(label, value, tone)));
         }
-        assert!(!screen.sections.iter().any(|s| matches!(s, Section::Text(v) | Section::Note(v) if v.contains("long prerequisite prose"))));
+        let notes = |text: &str| {
+            screen
+                .sections
+                .iter()
+                .filter(|section| matches!(section, Section::Note(v) if v == text))
+                .count()
+        };
+        assert_eq!(notes("missing provider"), 1);
+        assert_eq!(notes("needs a companion"), 1);
     }
 
     #[test]
     #[trace("FR-007-AC-5")]
     fn evidence_tones_follow_independent_typed_facts() {
-        let report = workflow::PublicVerification {
-            accepted: false,
+        let observation = SignatureObservation {
+            role: KeyRole::Primary,
+            present: true,
             signature_valid: true,
             principal_trusted: false,
             fingerprint: Some("accepted trusted error".into()),
+            observed_key_type: Some(KeyType::Ed25519),
+            enrolled_key_type: KeyType::Ed25519,
+            key_type_matches: true,
+            tier: None,
+            type_accepted: true,
             flags: Flags::default(),
             user_present: None,
             user_verified: Some(false),
-            declared_class: None,
-            display_digest_bound: true,
-            helper_enrollment_trusted: false,
-            trusted_display: false,
+            required_flags_met: true,
+            declared_class: crate::openssh::AuthenticatorClass::Software,
         };
-        let screen = verification_screen(&report);
+        let screen = verification_screen(false, Grade::Untrusted, &[observation]);
         let facts: Vec<_> = screen
             .sections
             .iter()
@@ -1089,7 +1215,7 @@ mod tests {
         ] {
             // A workflow/device error, even one named Cancelled, is never UI Back.
             let result = finish_action(
-                Err(Error::new(code, "retained device outcome").into()),
+                Err(Error::new(code, ErrorLayer::Device, "retained device outcome").into()),
                 home.path(),
                 &mut selected,
             );

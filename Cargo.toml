@@ -20,12 +20,9 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
-runtime = ["dep:serde_json", "dep:serde_jcs", "dep:sha2", "dep:thiserror", "dep:uuid", "dep:tempfile"]
+policy = ["dep:serde_json", "dep:serde_jcs", "dep:sha2"]
+runtime = ["policy", "dep:thiserror", "dep:uuid", "dep:tempfile"]
 cli = ["runtime", "dep:ix-cli-kit", "dep:clap", "dep:ratatui", "dep:crossterm", "dep:signal-hook"]
-
-[[test]]
-name = "statement_vectors"
-required-features = ["runtime"]
 
 [[test]]
 name = "session_resume"
@@ -50,6 +47,28 @@ required-features = ["cli"]
 [[test]]
 name = "tui_render"
 required-features = ["cli"]
+
+[[test]]
+name = "keys_contract"
+
+[[test]]
+name = "grading_vectors"
+
+[[test]]
+name = "policy_contract"
+required-features = ["policy"]
+
+[[test]]
+name = "wire_v2"
+required-features = ["runtime"]
+
+[[test]]
+name = "capability_contract"
+required-features = ["runtime"]
+
+[[test]]
+name = "acceptance_contract"
+required-features = ["runtime"]
 
 [dependencies]
 ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587", optional = true }

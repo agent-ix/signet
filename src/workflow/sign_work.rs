@@ -30,17 +30,21 @@ impl SignSelection {
     /// Exact independently enrolled fingerprint.
     #[implements("FR-011-AC-3")]
     pub fn fingerprint(&self) -> &str {
-        &self.enrollment.fingerprint
+        &self.enrollment.primary().public.fingerprint
     }
     /// Common namespace selected by the request purpose.
     #[implements("FR-011-AC-3")]
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
+    /// Enrolled key type of the signing key.
+    pub fn key_type(&self) -> KeyType {
+        self.enrollment.primary().public.key_type
+    }
     /// Declared route, independent of native trust or key possession.
     #[implements("FR-011-AC-6")]
     pub fn mode(&self) -> SignerMode {
-        self.enrollment.mode
+        self.enrollment.primary().public.mode
     }
 }
 
@@ -50,17 +54,30 @@ impl SignSelection {
     "FR-011-AC-2",
     "FR-004-AC-3",
     "FR-004-AC-8",
-    "FR-004-AC-12"
+    "FR-004-AC-12",
+    "FR-004-AC-13"
 )]
 pub fn prepare_sign(
     session: &Session,
     tool: &OpenSsh,
     policy: &dyn IdentityPolicy,
 ) -> Result<SignSelection> {
+    Ok(preflight(session, tool, policy)?.0)
+}
+
+/// Every check before the begin transition, ending with the signer capability
+/// begin and signing require.
+#[implements("FR-004-AC-13", "FR-005-AC-12", "FR-015-AC-7")]
+fn preflight(
+    session: &Session,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+) -> Result<(SignSelection, SignerCapability)> {
     let record = session.record();
     if record.kind != OperationKind::Sign || record.stage != Stage::NotStarted {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "sign was already attempted; explicitly reconcile without replay",
         ));
     }
@@ -71,38 +88,54 @@ pub fn prepare_sign(
         Ok(_) => {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Session,
                 "existing signature requires explicit reconciliation before any signing work",
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(Error::io_at(ErrorLayer::Session)(error)),
     }
-    let enrollment = record
-        .enrollment
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
-    enrollment.validate(tool)?;
-    if policy.snapshot()?.enrollment != *enrollment {
-        return Err(Error::new(
+    let enrollment = record.enrollment.as_ref().ok_or_else(|| {
+        Error::new(
             ErrorCode::Identity,
-            "current policy differs from the selected signing identity",
-        ));
-    }
+            ErrorLayer::Session,
+            "signing enrollment missing",
+        )
+    })?;
     let request = record
         .request
         .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
+        .ok_or_else(|| Error::new(ErrorCode::Invalid, ErrorLayer::Session, "request missing"))?;
+    let statement = request.statement().fields();
+    if statement.signers != enrollment.signers() || statement.principal != enrollment.principal() {
+        return Err(Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Identity,
+            "request does not select the enrolled principal and signers",
+        ));
+    }
+    let primary = &enrollment.primary().public;
+    let capability = tool.signer_capability(primary.key_type, primary.mode)?;
+    check_identity(enrollment, tool)?;
+    if policy.snapshot()?.enrollment != *enrollment {
+        return Err(Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Policy,
+            "current policy differs from the selected signing identity",
+        ));
+    }
     let bytes = request.signing_bytes()?;
-    Ok(SignSelection {
+    let selection = SignSelection {
         session_id: record.session_id,
         operation_id: record.operation_id,
         request_digest: digest(&bytes),
         bytes,
-        public_key: session::read_bounded(&enrollment.public_key)?,
-        namespace: request.statement.purpose.namespace().to_owned(),
+        public_key: session::read_bounded(&enrollment.primary().public_key, ErrorLayer::Identity)?,
+        namespace: request.statement().fields().purpose.namespace().to_owned(),
         enrollment: enrollment.clone(),
         provenance: record.provenance.clone(),
-    })
+    };
+    Ok((selection, capability))
 }
 
 /// Exclusive, nonserializable authority for one already checkpointed attempt.
@@ -113,6 +146,7 @@ pub fn prepare_sign(
 pub struct WorkTicket<'s> {
     session: &'s mut Session,
     selection: SignSelection,
+    capability: SignerCapability,
 }
 
 /// Repeat preflight and durably record Begin before returning any work authority.
@@ -146,15 +180,16 @@ pub fn begin_sign_work_guarded<'s>(
     action: OperatorAction,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<WorkTicket<'s>> {
-    let actual = prepare_sign(session, tool, policy)?;
+    let (actual, capability) = preflight(session, tool, policy)?;
     if actual != *selection {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Session,
             "prepared selection differs from this operation",
         ));
     }
     check()?;
-    session.transition(Transition::Begin)?;
+    session.begin(tool, &capability)?;
     session.record_mut().operator_action = action;
     session.record_mut().pending_action =
         "One signing attempt admitted; uncertainty requires explicit reconciliation, never replay."
@@ -163,6 +198,7 @@ pub fn begin_sign_work_guarded<'s>(
     Ok(WorkTicket {
         session,
         selection: actual,
+        capability,
     })
 }
 
@@ -210,6 +246,11 @@ impl CompletionEvidence {
     }
 }
 impl WorkTicket<'_> {
+    /// The signer capability this attempt was admitted with.
+    pub fn capability(&self) -> &SignerCapability {
+        &self.capability
+    }
+
     /// Reconcile an observed completion only if cancellation/deadline still allows
     /// commit after all blocking inspection. Unknown completion never reconciles.
     /// The post-inspection check linearizes success; persistence is nonpreemptible.
@@ -242,7 +283,7 @@ impl WorkTicket<'_> {
             Err(error) => return self.complete(tool, policy, guarded_failure(evidence, error)),
         };
         self.persist_completion(evidence)?;
-        apply_sign_observation(self.session, observed)
+        apply_sign_observation(self.session, observed)?.map_or(Ok(()), Err)
     }
 
     /// Consume one completion. Unknown outcomes never automatically reconcile.
@@ -262,7 +303,7 @@ impl WorkTicket<'_> {
     ) -> Result<()> {
         self.persist_completion(evidence)?;
         seal_owned(self.session)?;
-        resume(self.session, tool, policy)
+        finish_sign(self.session, tool, policy)
     }
 
     #[implements(
@@ -282,6 +323,7 @@ impl WorkTicket<'_> {
         {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "work ticket is no longer current",
             ));
         }
