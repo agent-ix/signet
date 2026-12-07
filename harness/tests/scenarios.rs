@@ -14,7 +14,9 @@ use std::{
 use ix_signet::{
     enrollment::Enrollment,
     openssh::Flags,
+    session::Session,
     statement::{digest, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
+    workflow,
 };
 use ix_trace_rs::trace;
 use signet_fido_harness::{
@@ -276,8 +278,25 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         let next = summary["next_action"].as_str().unwrap();
         assert_eq!(next.starts_with("presence: "), !present, "{next}");
         assert_eq!(next.contains(&named), !present, "{next}");
+        // A refused step writes no output file.
         let response = installation.path(&format!("{session}.response.json"));
-        assert!(response.is_file(), "{byte:#04x}: {}", finished.transcript);
+        assert_eq!(
+            response.exists(),
+            present,
+            "{byte:#04x}: {}",
+            finished.transcript
+        );
+        if !present {
+            // The receiver is still shown the kept signature, taken from the
+            // session, to grade it itself.
+            let kept = Session::open(
+                &installation.path("home/sessions"),
+                session.parse().unwrap(),
+            )
+            .unwrap();
+            let kept = workflow::response(&kept).unwrap();
+            std::fs::write(&response, serde_json::to_vec(&kept).unwrap()).unwrap();
+        }
         let report = verify(&installation, &session);
         let signature = &report["signatures"][0];
         assert_eq!(signature["signature_valid"], true, "{byte:#04x}");

@@ -456,20 +456,11 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())
                     .map_err(Error::io_at(ErrorLayer::Output))?;
             }
-            // A signature without the required presence is kept and written like
-            // any other, and the step is then reported as refused.
-            let signed = workflow::sign(&mut session, &tool, &policy, prompt, *reported_action);
-            let refused = match signed {
-                Ok(()) => None,
-                Err(error) if error.code == ErrorCode::Presence => Some(error),
-                Err(error) => return Err(error),
-            };
+            workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
             let response = workflow::response(&session)?;
-            write_output(output, &response)?;
-            if let Some(refused) = refused {
-                return Err(refused);
-            }
+            // Only a verified session's Response is written to a file.
             let outcome = if session.record().stage == session::Stage::Verified {
+                write_output(output, &response)?;
                 Outcome::Ok
             } else {
                 Outcome::Partial

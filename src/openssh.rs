@@ -190,7 +190,7 @@ pub struct Verification {
     pub signature_valid: bool,
     /// Allowed-signers success AND exact expected fingerprint.
     pub principal_trusted: bool,
-    /// Actual unique successful stdout record's fingerprint, when if expected.keygen() != self.path() {.
+    /// Actual unique successful stdout record's fingerprint, when recognized.
     pub fingerprint: Option<String>,
     /// Independent signature flags; no counter replay inference.
     pub flags: Flags,
