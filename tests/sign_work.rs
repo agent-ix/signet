@@ -257,12 +257,17 @@ fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
 /// PM-081 and PM-106: a signature of the wrong namespace, of another key or cut
 /// short refuses the step, is kept, and yields no Response by any route.
 #[test]
-#[trace("FR-003-AC-2", "FR-008-AC-2", "FR-006-AC-5")]
+#[trace("FR-001-AC-3", "FR-003-AC-2", "FR-008-AC-2", "FR-006-AC-5")]
 fn a_rejected_signature_refuses_the_step_and_yields_no_response() {
     let fixture = Fixture::new();
     let other = Fixture::new();
     let interrupted = (ErrorCode::Interrupted, ErrorLayer::Session);
-    for case in ["namespace", "foreign key", "truncated"] {
+    for case in [
+        "namespace",
+        "second-signature namespace",
+        "foreign key",
+        "truncated",
+    ] {
         let mut session = fixture.request();
         let selection = workflow::prepare_sign(&session, &fixture.tool, &fixture.policy).unwrap();
         let payload = session.payload_path();
@@ -281,10 +286,10 @@ fn a_rejected_signature_refuses_the_step_and_yields_no_response() {
         } else {
             &fixture
         };
-        let namespace = if case == "namespace" {
-            "file"
-        } else {
-            selection.namespace()
+        let namespace = match case {
+            "namespace" => "file",
+            "second-signature namespace" => "engineering-assurance-second-signature",
+            _ => selection.namespace(),
         };
         common::sign(
             &fixture.tool,

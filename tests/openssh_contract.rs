@@ -397,3 +397,46 @@ fn runtime_library_records_unknown_revision_without_cli_provenance() {
         "unknown"
     );
 }
+
+/// What Engineering Assurance runs: a detached signature by an enrolled key,
+/// verified against the published signer lines.
+#[test]
+#[trace("FR-015-AC-6")]
+fn the_signer_line_permits_a_second_signature_and_no_unlisted_namespace() {
+    let fixture = Fixture::new();
+    let allowed = fixture.policy.snapshot().unwrap().allowed_signers;
+    let recognized = fixture.tool.recognize(KeyType::Ed25519).unwrap();
+    let payload = fixture.directory.path().join("approval");
+    std::fs::write(&payload, b"approval").unwrap();
+    let signature = ix_signet::openssh::signature_path(&payload);
+    for (namespace, permitted) in [
+        ("engineering-assurance-second-signature", true),
+        ("engineering-assurance-approval", false),
+        ("engineering-assurance-second-signature.v2", false),
+        ("file", false),
+    ] {
+        let exit = common::sign(
+            &fixture.tool,
+            &fixture.enrollment.primary().handle,
+            &payload,
+            namespace,
+        )
+        .unwrap();
+        assert_eq!(exit, Some(0), "{namespace}");
+        let observed = fixture
+            .tool
+            .verify_raw(
+                b"approval",
+                &std::fs::read(&signature).unwrap(),
+                namespace,
+                "operator",
+                fixture.fingerprint(),
+                &recognized,
+                &allowed,
+            )
+            .unwrap();
+        assert!(observed.signature_valid, "{namespace}");
+        assert_eq!(observed.principal_trusted, permitted, "{namespace}");
+        std::fs::remove_file(&signature).unwrap();
+    }
+}

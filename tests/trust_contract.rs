@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use common::Fixture;
 use ix_signet::acceptance::PolicySources;
 use ix_signet::enrollment::{EnrollmentRoute, PublicEnrollment};
-use ix_signet::identity::{LocalPolicy, PolicyState};
+use ix_signet::identity::{IdentityPolicy, LocalPolicy, PolicyState};
 use ix_signet::keys::{default_class, SignerMode};
 use ix_signet::statement::{digest, Response, SignatureEntry, MAX_INPUT};
 use ix_signet::workflow::{self, Expectation, Receipt, Receiving};
@@ -560,4 +560,38 @@ fn only_a_fresh_or_partly_imported_directory_is_taken() {
     std::fs::write(stopped.directory().join(".signet-staged-killed"), "half").unwrap();
     hand.import(&stopped, &hand.file).unwrap();
     assert!(matches!(stopped.observe(), PolicyState::Verifier(_)));
+}
+
+/// A signer or verifier directory written with a line that lacks the
+/// second-signature namespace is not a policy.
+#[test]
+#[trace("FR-015-AC-6")]
+fn a_policy_whose_lines_lack_the_second_signature_namespace_is_not_read() {
+    let hand = HandOver::new();
+    let receiver = hand.receiver("receiver");
+    hand.import(&receiver, &hand.file).unwrap();
+    let without = |text: String| {
+        assert!(text.contains(",engineering-assurance-second-signature"));
+        text.replace(",engineering-assurance-second-signature", "")
+    };
+    let rewrite = |path: PathBuf| {
+        let text = without(std::fs::read_to_string(&path).unwrap());
+        std::fs::write(path, text).unwrap();
+    };
+    // The signer record stays bound to the rewritten lines, so only the line
+    // itself can refuse.
+    let signer = hand.approver.policy.directory();
+    let lines = signer.join("allowed-signers");
+    let old = without(std::fs::read_to_string(&lines).unwrap());
+    std::fs::write(&lines, &old).unwrap();
+    let record = signer.join("enrollment.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    document["allowed_signers_digest"] = json!(ix_signet::statement::digest(old.as_bytes()));
+    std::fs::write(&record, without(document.to_string())).unwrap();
+    let refused = hand.approver.policy.snapshot().map(drop);
+    assert_eq!(kind(refused), POLICY);
+
+    rewrite(receiver.directory().join("allowed-signers"));
+    rewrite(receiver.directory().join("trusted-signer.json"));
+    assert_eq!(kind(receiver.receiver().map(drop)), POLICY);
 }

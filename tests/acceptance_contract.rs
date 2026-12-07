@@ -394,6 +394,7 @@ fn a_wrong_audience_or_closed_window_refuses_and_consumes_nothing() {
 
 #[test]
 #[trace(
+    "FR-001-AC-3",
     "FR-003-AC-1",
     "FR-003-AC-2",
     "FR-003-AC-12",
@@ -417,6 +418,11 @@ fn a_set_that_is_not_approved_names_its_grade_code_and_consumes_nothing() {
         Response::new(request.clone(), vec![primary_entry(hostile)]).unwrap(),
         // The right key in another namespace.
         receiving.signed(fixture.fields(), Some("git")),
+        // The second-signature namespace the signer line also permits.
+        receiving.signed(
+            fixture.fields(),
+            Some("engineering-assurance-second-signature"),
+        ),
         // A genuine signature of a different request.
         Response::new(
             receiving.signed(fixture.fields(), None).request().clone(),
