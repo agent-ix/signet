@@ -578,13 +578,17 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
         )
         .unwrap();
         session::write_new(&path, signature, ix_signet::ErrorLayer::Session).unwrap();
-        ticket
+        let refused = ticket
             .complete(
                 &fixture.tool,
                 &fixture.policy,
                 workflow::CompletionEvidence::observed(Some(0)),
             )
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Signature, ErrorLayer::Identity)
+        );
         assert_eq!(pending.record().stage, Stage::ObservedFailure);
         let retained = pending.record().verification.as_ref().unwrap();
         assert!(!retained.signature_valid);

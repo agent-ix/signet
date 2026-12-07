@@ -13,10 +13,12 @@ use std::{
 
 use ix_signet::{
     enrollment::Enrollment,
+    keys::KeyRole,
     openssh::Flags,
     session::Session,
-    statement::{digest, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
-    workflow,
+    statement::{
+        digest, Purpose, Response, SignatureEntry, Statement, StatementFields, PROTOCOL_VERSION,
+    },
 };
 use ix_trace_rs::trace;
 use signet_fido_harness::{
@@ -111,6 +113,24 @@ fn verify(installation: &Installation, session: &str) -> serde_json::Value {
     ]);
     assert!(result["signatures"][0].is_object(), "{result}");
     result.clone()
+}
+
+/// A Response assembled by the test from a session's request and signature file.
+fn response_of_kept_signature(installation: &Installation, session: &str) -> Vec<u8> {
+    let kept = Session::open(
+        &installation.path("home/sessions"),
+        session.parse().unwrap(),
+    )
+    .unwrap();
+    let response = Response::new(
+        kept.record().request.clone().unwrap(),
+        vec![SignatureEntry {
+            role: KeyRole::Primary,
+            signature: std::fs::read_to_string(kept.signature_path()).unwrap(),
+        }],
+    )
+    .unwrap();
+    serde_json::to_vec(&response).unwrap()
 }
 
 fn observed_flags(signature: &serde_json::Value) -> Option<u8> {
@@ -287,15 +307,10 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
             finished.transcript
         );
         if !present {
-            // The receiver is still shown the kept signature, taken from the
-            // session, to grade it itself.
-            let kept = Session::open(
-                &installation.path("home/sessions"),
-                session.parse().unwrap(),
-            )
-            .unwrap();
-            let kept = workflow::response(&kept).unwrap();
-            std::fs::write(&response, serde_json::to_vec(&kept).unwrap()).unwrap();
+            // No product route yields a Response here, so the test assembles one
+            // from the kept signature to show how a receiver would grade it.
+            let response_bytes = response_of_kept_signature(&installation, &session);
+            std::fs::write(&response, response_bytes).unwrap();
         }
         let report = verify(&installation, &session);
         let signature = &report["signatures"][0];
@@ -313,6 +328,38 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         );
         assert_eq!(report["accepted"], present);
     }
+}
+
+/// A signature the authenticator got wrong refuses the signing step, prints and
+/// writes no Response, and stays in the session.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-003-AC-2", "FR-008-AC-2")]
+fn a_rejected_signature_yields_no_response() {
+    let installation = Installation::new();
+    let enrollment = enrolled(&installation, "yubikey-touch");
+    installation.script(&Scenario {
+        corrupt_signature: true,
+        ..Scenario::default()
+    });
+    let session = request(&installation, &enrollment);
+    let finished = sign(&installation, &session, PIN);
+    assert_eq!(finished.exit, 2, "{}", finished.transcript);
+    assert!(
+        finished.transcript.contains("a signature does not verify"),
+        "{}",
+        finished.transcript
+    );
+    assert!(
+        !finished.transcript.contains("BEGIN SSH SIGNATURE"),
+        "{}",
+        finished.transcript
+    );
+    assert!(!installation
+        .path(&format!("{session}.response.json"))
+        .exists());
+    assert_eq!(stage(&installation, &session), "observed_failure");
+    assert!(signature_exists(&installation, &session));
 }
 
 /// Ambient helper and provider variables never reach a security-key child: the

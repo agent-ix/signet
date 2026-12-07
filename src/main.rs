@@ -458,14 +458,8 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             }
             workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
             let response = workflow::response(&session)?;
-            // Only a verified session's Response is written to a file.
-            let outcome = if session.record().stage == session::Stage::Verified {
-                write_output(output, &response)?;
-                Outcome::Ok
-            } else {
-                Outcome::Partial
-            };
-            Ok((Output::Response(response), outcome))
+            write_output(output, &response)?;
+            Ok((Output::Response(response), Outcome::Ok))
         }
         Commands::Verify {
             response: path,

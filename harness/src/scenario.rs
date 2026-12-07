@@ -81,6 +81,8 @@ pub struct Scenario {
     pub touch: Touch,
     /// Flag byte a signature reports in place of the honest one.
     pub reported_flags: Option<u8>,
+    /// Sign other data than asked, so the signature does not verify.
+    pub corrupt_signature: bool,
 }
 
 impl Default for Scenario {
@@ -93,6 +95,7 @@ impl Default for Scenario {
             pin: Pin::Set("123456".into()),
             touch: Touch::Granted,
             reported_flags: None,
+            corrupt_signature: false,
         }
     }
 }

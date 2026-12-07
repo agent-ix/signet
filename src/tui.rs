@@ -792,11 +792,13 @@ fn action_flow(
                         return Err(FlowError::Back);
                     }
                     let signed = owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) });
-                    // Missing presence follows a completed interaction, so the
+                    // A rejected signature follows a completed interaction, so the
                     // operator still reports it before seeing the refusal.
                     let refused = match signed {
                         Ok(()) => None,
-                        Err(error) if error.code == ErrorCode::Presence => Some(error),
+                        Err(error) if session.record().stage == session::Stage::ObservedFailure => {
+                            Some(error)
+                        }
                         Err(error) => return Err(error.into()),
                     };
                     let report = owner.choose_screen(

@@ -636,9 +636,9 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
     apply_sign_observation(session, observation).map(drop)
 }
 
-/// Reconcile the attempt that just ran. Its missing presence is a refusal of the
-/// signing step, reported after the signature and the failed stage are saved.
-#[implements("FR-003-AC-14")]
+/// Reconcile the attempt that just ran. A signature that does not verify refuses
+/// the signing step, after the signature and the failed stage are saved.
+#[implements("FR-003-AC-2", "FR-003-AC-14")]
 fn finish_sign(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
     let observation = inspect_sign_session(session, tool, policy)?;
     apply_sign_observation(session, observation)?.map_or(Ok(()), Err)
@@ -646,9 +646,22 @@ fn finish_sign(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolic
 
 struct SignObservation {
     signature_digest: String,
-    verified: bool,
     verification: Verification,
-    presence_refusal: Option<Error>,
+    refusal: Option<Error>,
+}
+
+/// What a signing step reports for a signature that did not verify: missing
+/// presence as the verdict states it, and every other reason as a rejected
+/// signature of this identity.
+#[implements("FR-003-AC-2", "FR-003-AC-14")]
+fn signing_refusal(verdict: &AcceptanceVerdict) -> Option<Error> {
+    if signature_verified(verdict.grade()) {
+        return None;
+    }
+    verdict.refusal().map(|refused| match refused.code {
+        ErrorCode::Presence => refused,
+        _ => Error::new(ErrorCode::Signature, ErrorLayer::Identity, refused.message),
+    })
 }
 
 #[implements(
@@ -676,7 +689,7 @@ fn inspect_sign_session(
     if !session.signature_path().exists() {
         return Ok(None);
     }
-    let response = response(session)?;
+    let response = session_response(session)?;
     let observed = evaluate_own(&response, tool, policy, &SelectedPolicy::built_in()?)?;
     let mut verification = observed.primary.ok_or_else(|| {
         Error::new(
@@ -695,12 +708,8 @@ fn inspect_sign_session(
             &session.signature_path(),
             ErrorLayer::Session,
         )?),
-        verified: signature_verified(observed.verdict.grade()),
+        refusal: signing_refusal(&observed.verdict),
         verification,
-        presence_refusal: observed
-            .verdict
-            .refusal()
-            .filter(|refused| refused.code == ErrorCode::Presence),
     }))
 }
 
@@ -717,9 +726,8 @@ fn apply_sign_observation(
 ) -> Result<Option<Error>> {
     let Some(SignObservation {
         signature_digest,
-        verified,
         verification,
-        presence_refusal,
+        refusal,
     }) = observation
     else {
         session.transition(Transition::SignatureAbsent)?;
@@ -729,24 +737,36 @@ fn apply_sign_observation(
     };
     session.record_mut().signature_digest = Some(signature_digest);
     session.record_mut().verification = Some(verification);
-    session.transition(if verified {
+    session.transition(if refusal.is_none() {
         Transition::SignatureVerified
     } else {
         Transition::SignatureRejected
     })?;
-    session.record_mut().pending_action = match &presence_refusal {
+    session.record_mut().pending_action = match &refusal {
         Some(refused) => {
             format!("{refused}. Archive and create a new request; no automatic retry is permitted.")
         }
-        None if session.record().stage == Stage::Verified => "Signature verified. Human prompt action remains separately reported; export evidence or return the response.".into(),
-        None => "Verification failed; inspect identity and artifacts. No automatic retry is permitted.".into(),
+        None => "Signature verified. Human prompt action remains separately reported; export evidence or return the response.".into(),
     };
     session.save()?;
-    Ok(presence_refusal)
+    Ok(refusal)
 }
-/// Read an exact session-owned response without parsing the SSHSIG.
-#[implements("FR-006-AC-5")]
+/// The Response of a verified session. No other session yields one.
+#[implements("FR-006-AC-5", "FR-008-AC-2")]
 pub fn response(session: &Session) -> Result<Response> {
+    if session.record().stage != Stage::Verified {
+        return Err(Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Session,
+            "only a verified session yields a response",
+        ));
+    }
+    session_response(session)
+}
+/// Assemble the session-owned artifacts for verification, without parsing the
+/// SSHSIG.
+#[implements("FR-006-AC-5")]
+fn session_response(session: &Session) -> Result<Response> {
     session.check_artifacts()?;
     let request = session.record().request.clone().ok_or_else(|| {
         Error::new(
