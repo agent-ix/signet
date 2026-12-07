@@ -334,6 +334,9 @@ fn invalid(message: &'static str) -> Error {
 fn oversized(message: &'static str) -> Error {
     Error::new(ErrorCode::Oversized, ErrorLayer::Request, message)
 }
+fn unencodable(message: &'static str) -> Error {
+    Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
+}
 #[implements("FR-006-AC-3", "FR-006-AC-11")]
 fn settings(cli: &Cli) -> Result<Settings> {
     let file: FileConfig = if let Some(path) = &cli.config {
@@ -734,13 +737,8 @@ fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome
         return Ok(Outcome::Ok);
     };
     let done = execute_command(cli, command, &settings)?;
-    let text = ix_cli_kit::json::encode(&done.output, !cli.json).map_err(|_| {
-        Error::new(
-            ErrorCode::Invalid,
-            ErrorLayer::Output,
-            "result encoding failed",
-        )
-    })?;
+    let text = ix_cli_kit::json::encode(&done.output, !cli.json)
+        .map_err(|_| unencodable("result encoding failed"))?;
     streams::write_primary_stdout(format!("{text}\n").as_bytes())
         .map_err(Error::io_at(ErrorLayer::Output))?;
     match done.shortfall {

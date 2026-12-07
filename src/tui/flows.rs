@@ -86,6 +86,14 @@ impl View<'_, '_> {
     fn require(&self, operation: HomeOperation) -> Result<()> {
         workflow::require_home(&self.selected.policy, operation)
     }
+    /// The core's refusal of an operation a saved session does not offer now.
+    #[implements("FR-007-AC-10", "FR-012-AC-4")]
+    fn require_session(&self, id: Uuid, operation: Operation) -> Result<()> {
+        workflow::offered_operations(&self.selected.sessions(), id)
+            .into_iter()
+            .find(|(offered, _)| *offered == operation)
+            .map_or(Ok(()), |(_, admission)| admission)
+    }
     /// The saved sessions that offer any of `operations`, with what each offers.
     #[implements("FR-007-AC-10")]
     fn offering(&self, operations: &[Operation]) -> Result<Vec<SessionEntry>> {

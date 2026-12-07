@@ -35,7 +35,11 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     )?;
     let root = view.selected.sessions();
     let (tool, mut session) = match chosen {
-        Some(id) => (view.selected.tool()?, Session::open(&root, id)?),
+        Some(id) => {
+            // What was listed may have changed since.
+            view.require_session(id, Operation::Sign)?;
+            (view.selected.tool()?, Session::open(&root, id)?)
+        }
         None => {
             view.require(HomeOperation::ImportRequest)?;
             let path = view.ask("Request file path", "")?;

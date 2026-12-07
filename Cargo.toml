@@ -49,6 +49,17 @@ name = "tui_render"
 required-features = ["cli"]
 
 [[test]]
+name = "pty_contract"
+required-features = ["cli"]
+
+[[test]]
+name = "driver_parity"
+required-features = ["cli"]
+
+[[test]]
+name = "driver_audit"
+
+[[test]]
 name = "keys_contract"
 
 [[test]]

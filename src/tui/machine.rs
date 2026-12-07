@@ -6,7 +6,8 @@
 //! or core access.
 use ix_trace_rs::implements;
 
-use crate::{Error, ErrorCode, ErrorLayer, Result};
+use super::owner::terminal_refusal;
+use crate::Result;
 
 /// Where the view is.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -140,9 +141,7 @@ impl Machine {
             from == self.state && target == to && guard.holds(facts)
         });
         if !allowed {
-            return Err(Error::new(
-                ErrorCode::Terminal,
-                ErrorLayer::Terminal,
+            return Err(terminal_refusal(
                 "the terminal view refused an undeclared or unguarded step",
             ));
         }
@@ -158,6 +157,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+    use crate::{ErrorCode, ErrorLayer};
 
     const DOCUMENT: &str = include_str!("../../spec/objects/signet-terminal-machine.md");
 

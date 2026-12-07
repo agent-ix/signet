@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+//! Drive the real binary's terminal view in a pseudo-terminal: type keys and
+//! read the screen it drew.
+#![allow(dead_code)]
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const ROWS: u16 = 60;
+const COLUMNS: u16 = 160;
+const PATIENCE: Duration = Duration::from_secs(20);
+pub const ENTER: &str = "\r";
+pub const ESCAPE: &str = "\x1b";
+pub const INTERRUPT: &str = "\x03";
+/// Clears a prefilled field.
+pub const CLEAR: &str = "\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f";
+
+pub struct ViewDriver {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    chunks: mpsc::Receiver<Vec<u8>>,
+    output: Vec<u8>,
+    /// Output already matched by [`Self::prompt`].
+    seen: usize,
+}
+impl ViewDriver {
+    /// Launch `signet --home <home>` with `arguments` and no command.
+    pub fn spawn(home: &Path, arguments: &[&str]) -> Self {
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: ROWS,
+                cols: COLUMNS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
+        command.arg("--home");
+        command.arg(home);
+        command.args(arguments);
+        command.env("TERM", "xterm-256color");
+        command.env("NO_COLOR", "1");
+        for name in ["SIGNET_HOME", "SIGNET_KEYGEN", "SIGNET_VERIFIER_POLICY"] {
+            command.env_remove(name);
+        }
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let (sender, chunks) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            while let Ok(n) = reader.read(&mut buffer) {
+                if n == 0 || sender.send(buffer[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            _master: pair.master,
+            writer,
+            chunks,
+            output: Vec::new(),
+            seen: 0,
+        }
+    }
+    /// The last completely drawn screen.
+    pub fn screen(&self) -> String {
+        // Each draw ends by hiding the cursor; ignore a partial frame.
+        let end = self
+            .output
+            .windows(6)
+            .rposition(|bytes| bytes == b"\x1b[?25l")
+            .map_or(0, |start| start + 6);
+        rendered(&self.output[..end])
+    }
+    fn receive(&mut self) {
+        if let Ok(chunk) = self.chunks.recv_timeout(Duration::from_millis(50)) {
+            self.output.extend(chunk);
+        }
+    }
+    fn fail(&mut self, what: &str) -> ! {
+        let _ = self.child.kill();
+        panic!("{what}:\n{}", self.screen());
+    }
+    /// Wait until the screen shows `marker`, and return it.
+    pub fn see(&mut self, marker: &str) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let screen = self.screen();
+            if screen.contains(marker) {
+                return screen;
+            }
+            if Instant::now() >= deadline {
+                self.fail(&format!("the view did not show {marker}"));
+            }
+            self.receive();
+        }
+    }
+    pub fn send(&mut self, keys: &str) {
+        self.writer.write_all(keys.as_bytes()).unwrap();
+        self.writer.flush().unwrap();
+    }
+    /// Wait for `marker`, then type `keys`.
+    pub fn step(&mut self, marker: &str, keys: &str) {
+        self.see(marker);
+        self.send(keys);
+    }
+    /// Wait for a child's prompt in the raw output and answer it.
+    pub fn prompt(&mut self, prompt: &str, answer: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let found = self.output[self.seen..]
+                .windows(prompt.len())
+                .position(|window| window == prompt.as_bytes());
+            if let Some(at) = found {
+                self.seen += at + prompt.len();
+                break;
+            }
+            if Instant::now() >= deadline {
+                self.fail(&format!("no prompt {prompt}"));
+            }
+            self.receive();
+        }
+        // OpenSSH turns echo off after it writes the prompt.
+        std::thread::sleep(Duration::from_millis(200));
+        self.send(answer);
+    }
+    /// Wait for the process to end and report its success.
+    pub fn ended(mut self) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            if Instant::now() >= deadline {
+                self.fail("the view did not exit");
+            }
+            self.receive();
+        }
+    }
+}
+
+/// Crossterm draws cell differences with absolute cursor moves; read the cells.
+fn rendered(output: &[u8]) -> String {
+    let blank = || vec![vec![' '; usize::from(COLUMNS)]; usize::from(ROWS)];
+    let mut cells = blank();
+    let (mut row, mut column) = (0usize, 0usize);
+    let text = String::from_utf8_lossy(output);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next() != Some('[') {
+                continue;
+            }
+            let mut parameters = String::new();
+            for code in chars.by_ref() {
+                if ('@'..='~').contains(&code) {
+                    let mut numbers = parameters.split(';').map(|s| s.parse::<usize>().ok());
+                    if code == 'H' {
+                        row = numbers.next().flatten().unwrap_or(1).saturating_sub(1);
+                        column = numbers.next().flatten().unwrap_or(1).saturating_sub(1);
+                    }
+                    if code == 'J' && parameters == "2" {
+                        cells = blank();
+                    }
+                    break;
+                }
+                parameters.push(code);
+            }
+        } else if !c.is_control() {
+            if let Some(cell) = cells.get_mut(row).and_then(|line| line.get_mut(column)) {
+                *cell = c;
+            }
+            column = column.saturating_add(1);
+        }
+    }
+    cells
+        .iter()
+        .flat_map(|row| row.iter().copied().chain(['\n']))
+        .collect()
+}
+
+/// Every file under `root` with its bytes, for comparing durable state.
+pub fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path.clone());
+                found.push((path, None));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.push((path, Some(bytes)));
+            }
+        }
+    }
+    found.sort();
+    found
+}

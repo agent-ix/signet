@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 mod common;
+#[path = "common/view.rs"]
+mod view;
 use ix_signet::{
     keys::{KeyType, SignerMode},
     openssh::{KeyUse, OpenSsh},
@@ -13,6 +15,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+use view::{snapshot, ViewDriver, ENTER, ESCAPE, INTERRUPT};
 
 #[test]
 #[trace(
@@ -459,6 +462,169 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
         assert!(
             !text.contains("SYNTHETIC_TEST_PASSPHRASE_ONLY"),
             "OpenSSH echoed the synthetic passphrase"
+        );
+    }
+}
+
+const PASSPHRASE: &str = "SYNTHETIC_TEST_PASSPHRASE_ONLY";
+
+fn typed(text: &str) -> String {
+    format!("{text}{ENTER}")
+}
+fn home_of(directory: &tempfile::TempDir) -> std::path::PathBuf {
+    std::fs::canonicalize(directory.path())
+        .unwrap()
+        .join("home")
+}
+fn imported(fixture: &common::Fixture, home: &Path) -> uuid::Uuid {
+    ix_signet::workflow::import_request(
+        &home.join("sessions"),
+        &fixture.tool,
+        &fixture.policy,
+        ix_signet::statement::Request::new(fixture.live(), ix_signet::statement::Profile::FullV2)
+            .unwrap(),
+    )
+    .unwrap()
+    .record()
+    .session_id
+}
+
+/// PM-150 and PM-152: a menu action runs through choices, a field, a
+/// confirmation and the handoff to OpenSSH, and back to a result.
+#[test]
+#[trace("FR-007-AC-1", "FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-10")]
+fn a_menu_action_runs_through_input_confirmation_and_handoff() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    let mut view = ViewDriver::spawn(&home, &[]);
+    view.step("Not configured", ENTER);
+    view.step("Choose your signer", ENTER);
+    view.step("Choose the primary key type", ENTER);
+    view.step("Principal to authorize", ENTER);
+    view.step("Continue to OpenSSH", ENTER);
+    view.prompt("Enter passphrase", &typed(PASSPHRASE));
+    view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
+    view.step("Signer enrolled", ESCAPE);
+    assert!(view.ended());
+    assert!(matches!(
+        ix_signet::workflow::policy_overview(&ix_signet::identity::LocalPolicy::new(
+            &home.join("policy")
+        )),
+        ix_signet::workflow::PolicyOverview::Signer(principal) if principal == "operator"
+    ));
+}
+
+/// PM-151: an action the core does not offer shows its code and layer and
+/// changes nothing. A verifier policy is shown as trust, not as damage.
+#[test]
+#[trace("FR-007-AC-9", "FR-007-AC-10", "FR-006-AC-10", "FR-014-AC-3")]
+fn a_refused_action_shows_the_core_code_and_layer() {
+    let fixture = common::Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    ix_signet::session::private_dir(&home, ix_signet::ErrorLayer::Policy).unwrap();
+    let public = directory.path().join("public.json");
+    ix_signet::workflow::export_trust(&fixture.policy, &public).unwrap();
+    ix_signet::workflow::import_trust(
+        &ix_signet::identity::LocalPolicy::new(&home.join("policy")),
+        &fixture.tool,
+        &public,
+        &ix_signet::workflow::Expectation {
+            fingerprint: fixture.fingerprint(),
+            mode: SignerMode::Software,
+            declared_class: ix_signet::openssh::AuthenticatorClass::Software,
+            companion_fingerprint: None,
+        },
+    )
+    .unwrap();
+    let before = snapshot(&home);
+    let mut view = ViewDriver::spawn(&home, &[]);
+    let screen = view.see("Trusts");
+    assert!(screen.contains("› 05 Verify a response"), "{screen}");
+    assert!(!screen.contains("ATTENTION"));
+    // Enroll a signer.
+    view.send("kkk\r");
+    let screen = view.see("policy/policy: ");
+    assert!(screen.contains("enroll is not offered"), "{screen}");
+    // Sign, importing a request file.
+    view.send("jj\r");
+    view.step("Choose what to sign", ENTER);
+    view.see("import_request is not offered");
+    view.send(ESCAPE);
+    assert!(view.ended());
+    assert_eq!(snapshot(&home), before);
+}
+
+/// PM-153: a session that changed after it was listed is refused with the
+/// core's code, and a declined confirmation changes nothing.
+#[test]
+#[trace("FR-012-AC-2", "FR-007-AC-10", "FR-007-AC-12")]
+fn a_session_changed_since_it_was_listed_is_refused() {
+    let fixture = common::Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    let id = imported(&fixture, &home);
+    let root = home.join("sessions");
+    let policy = fixture.policy.directory().to_str().unwrap().to_owned();
+    let mut view = ViewDriver::spawn(&home, &["--policy", &policy]);
+    // Sign a request: the listed session, then Back at the confirmation.
+    view.step("Configured as", "j\r");
+    view.step("Choose what to sign", "j\r");
+    let before = snapshot(&root);
+    view.step("Review the exact request", "j\r");
+    view.see("Configured as");
+    assert_eq!(snapshot(&root), before);
+    // The same row after somebody else signed it.
+    view.send("j\r");
+    view.see("Choose what to sign");
+    let mut session = ix_signet::session::Session::open(&root, id).unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    drop(session);
+    let signed = snapshot(&root);
+    view.send("j\r");
+    view.see("interrupted/session: ");
+    view.send(ESCAPE);
+    assert!(view.ended());
+    assert_eq!(snapshot(&root), signed);
+}
+
+/// PM-156: Ctrl-C leaves from every state in which the view reads, without
+/// typing a character or changing anything.
+#[test]
+#[trace("FR-007-AC-13")]
+fn ctrl_c_leaves_from_every_reading_state_and_changes_nothing() {
+    let fixture = common::Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    imported(&fixture, &home);
+    let policy = fixture.policy.directory().to_str().unwrap().to_owned();
+    let before = (snapshot(&home), snapshot(fixture.policy.directory()));
+    let states: [(&str, &[(&str, &str)]); 4] = [
+        ("Configured as", &[]),
+        // choosing
+        ("Choose what to sign", &[("Configured as", "j\r")]),
+        // entering
+        (
+            "Request file path",
+            &[("Configured as", "j\r"), ("Choose what to sign", ENTER)],
+        ),
+        // confirming
+        (
+            "Review the exact request",
+            &[("Configured as", "j\r"), ("Choose what to sign", "j\r")],
+        ),
+    ];
+    for (state, route) in states {
+        let mut view = ViewDriver::spawn(&home, &["--policy", &policy]);
+        for &(marker, keys) in route {
+            view.step(marker, keys);
+        }
+        view.step(state, INTERRUPT);
+        assert!(view.ended(), "{state}");
+        assert_eq!(
+            (snapshot(&home), snapshot(fixture.policy.directory())),
+            before,
+            "{state}"
         );
     }
 }

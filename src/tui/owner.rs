@@ -56,12 +56,12 @@ pub(super) fn is_interrupt(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
 }
 
+/// The view's own refusal: the terminal or its machine, never a core decision.
+pub(super) fn terminal_refusal(message: &'static str) -> Error {
+    Error::new(ErrorCode::Terminal, ErrorLayer::Terminal, message)
+}
 fn terminal_error(_: io::Error) -> Error {
-    Error::new(
-        ErrorCode::Terminal,
-        ErrorLayer::Terminal,
-        "terminal operation failed",
-    )
+    terminal_refusal("terminal operation failed")
 }
 
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
@@ -315,11 +315,7 @@ impl TerminalOwner {
                         self.clock.advance(Instant::now(), &mut app.tick)
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        break Err(Error::new(
-                            ErrorCode::Storage,
-                            ErrorLayer::Terminal,
-                            "worker ended without a result",
-                        ))
+                        break Err(terminal_refusal("worker ended without a result"))
                     }
                 }
             }
