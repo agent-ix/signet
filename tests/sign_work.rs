@@ -4,8 +4,7 @@
 mod common;
 use common::Fixture;
 use ix_signet::{
-    openssh::PromptMode,
-    session::{self, OperatorAction, Stage},
+    session::{self, OperatorAction, SignStage, Stage},
     workflow::{self, CompletionEvidence},
     Error, ErrorCode, ErrorLayer,
 };
@@ -35,7 +34,7 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
     .unwrap();
     let disk: session::SessionRecord =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(disk.stage, Stage::AwaitingHuman);
+    assert_eq!(disk.stage(), Stage::Sign(SignStage::AwaitingHuman));
     assert_eq!(
         common::sign(
             &fixture.tool,
@@ -62,28 +61,27 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
         )
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
-    assert_eq!(session.record().stage, Stage::UnknownInteraction);
-    assert_eq!(session.record().command_exit, Some(0));
+    assert_eq!(session.stage(), Stage::Sign(SignStage::UnknownInteraction));
+    let attempt = session.record().attempt().unwrap();
+    assert_eq!(attempt.command_exit, Some(0));
+    assert!(attempt.verification.is_none());
     assert_eq!(
-        session.record().operator_action,
+        session.record().operator_action(),
         OperatorAction::CancelAttempted
     );
-    assert!(session.record().verification.is_none());
     assert!(workflow::prepare_sign(&session, &fixture.tool, &fixture.policy).is_err());
-    workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(session.record().stage, Stage::Verified);
-    assert_eq!(session.record().command_exit, Some(0));
-    assert_eq!(
-        session.record().operator_action,
-        OperatorAction::CancelAttempted
-    );
+    workflow::reconcile(&mut session, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(session.stage(), Stage::Sign(SignStage::Verified));
+    let step = &session.record().signing().unwrap().steps[0];
+    assert_eq!(step.verified.as_ref().unwrap().command_exit, Some(0));
+    assert_eq!(step.operator_action, OperatorAction::CancelAttempted);
 }
 
 #[test]
 #[trace("FR-011-AC-1", "FR-011-AC-2", "FR-004-AC-3", "FR-004-AC-8")]
 fn common_admission_refuses_existing_signature_drift_and_other_session_selection() {
     let fixture = Fixture::new();
-    let mut first = fixture.request();
+    let first = fixture.request();
     let selection = workflow::prepare_sign(&first, &fixture.tool, &fixture.policy).unwrap();
     let mut other = fixture.request();
     assert!(workflow::begin_sign_work(
@@ -94,7 +92,8 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
         OperatorAction::Unknown
     )
     .is_err());
-    assert_eq!(other.record().stage, Stage::NotStarted);
+    assert_eq!(other.stage(), Stage::Sign(SignStage::NotStarted));
+    first.write_attempt_request().unwrap();
     session::write_new(
         &first.signature_path(),
         b"unobserved signature",
@@ -103,15 +102,9 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
     .unwrap();
     let before = std::fs::read(first.directory().join("session.json")).unwrap();
     assert_eq!(
-        workflow::sign(
-            &mut first,
-            &fixture.tool,
-            &fixture.policy,
-            PromptMode::BatchFixture,
-            OperatorAction::Unknown
-        )
-        .unwrap_err()
-        .code,
+        workflow::prepare_sign(&first, &fixture.tool, &fixture.policy)
+            .unwrap_err()
+            .code,
         ErrorCode::Artifact
     );
     assert_eq!(
@@ -122,18 +115,25 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
         std::fs::read(first.directory().join("session.json")).unwrap(),
         before
     );
+    other.write_attempt_request().unwrap();
+    let selection = workflow::prepare_sign(&other, &fixture.tool, &fixture.policy).unwrap();
     session::atomic_write(
         &other.payload_path(),
         b"mutated",
         ix_signet::ErrorLayer::Session,
     )
     .unwrap();
-    assert_eq!(
-        workflow::prepare_sign(&other, &fixture.tool, &fixture.policy)
-            .unwrap_err()
-            .code,
-        ErrorCode::Artifact
-    );
+    let refused = workflow::begin_sign_work(
+        &mut other,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .map(drop)
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Artifact);
+    assert_eq!(other.stage(), Stage::Sign(SignStage::NotStarted));
 }
 
 #[test]
@@ -170,8 +170,8 @@ fn failed_save_grants_no_ticket_and_abandoned_ticket_never_replays() {
     drop(abandoned);
     let mut reopened = session::Session::open(&fixture.root, id).unwrap();
     assert!(workflow::prepare_sign(&reopened, &fixture.tool, &fixture.policy).is_err());
-    workflow::resume(&mut reopened, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(reopened.record().stage, Stage::UnknownInteraction);
+    workflow::reconcile(&mut reopened, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(reopened.stage(), Stage::Sign(SignStage::UnknownInteraction));
     assert!(!reopened.signature_path().exists());
 }
 
@@ -211,11 +211,11 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
         error.context.get("operation_failure").map(String::as_str),
         Some("cancelled")
     );
-    assert!(selected.record().verification.is_none());
+    assert!(selected.record().attempt().unwrap().verification.is_none());
     std::fs::rename(&moved, &directory).unwrap();
     let persisted: session::SessionRecord =
         serde_json::from_slice(&std::fs::read(directory.join("session.json")).unwrap()).unwrap();
-    assert_eq!(persisted.stage, Stage::AwaitingHuman);
+    assert_eq!(persisted.stage(), Stage::Sign(SignStage::AwaitingHuman));
 }
 
 #[test]
@@ -244,10 +244,14 @@ fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
         })
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Timeout);
-    assert_eq!(selected.record().stage, Stage::UnknownInteraction);
-    assert_eq!(selected.record().command_exit, Some(0));
-    assert_eq!(selected.record().operator_action, OperatorAction::Confirmed);
-    assert!(selected.record().verification.is_none());
+    assert_eq!(selected.stage(), Stage::Sign(SignStage::UnknownInteraction));
+    let attempt = selected.record().attempt().unwrap();
+    assert_eq!(attempt.command_exit, Some(0));
+    assert!(attempt.verification.is_none());
+    assert_eq!(
+        selected.record().operator_action(),
+        OperatorAction::Confirmed
+    );
 }
 
 /// PM-081 and PM-106: a signature of the wrong namespace, of another key or cut
@@ -306,16 +310,27 @@ fn a_rejected_signature_refuses_the_step_and_yields_no_response() {
             (ErrorCode::Signature, ErrorLayer::Identity),
             "{case}"
         );
-        assert_eq!(session.record().stage, Stage::ObservedFailure, "{case}");
+        assert_eq!(
+            session.stage(),
+            Stage::Sign(SignStage::ObservedFailure),
+            "{case}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), kept, "{case}");
         let none = workflow::response(&session).map(drop).unwrap_err();
         assert_eq!((none.code, none.layer), interrupted, "{case}");
         // Reconciling reports the same state and still yields nothing.
-        workflow::resume(&mut session, &fixture.tool, &fixture.policy).unwrap();
-        assert_eq!(session.record().stage, Stage::ObservedFailure, "{case}");
+        workflow::reconcile(&mut session, &fixture.tool, &fixture.policy).unwrap();
+        assert_eq!(
+            session.stage(),
+            Stage::Sign(SignStage::ObservedFailure),
+            "{case}"
+        );
         let none = workflow::response(&session).map(drop).unwrap_err();
         assert_eq!((none.code, none.layer), interrupted, "{case}");
-        let none = workflow::export(&mut session, &fixture.tool, &fixture.policy, &export_to)
+        let id = session.record().session_id;
+        drop(session);
+        let view = session::SessionView::read(&fixture.root, id).unwrap();
+        let none = workflow::export(&view, &fixture.tool, &fixture.policy, &export_to)
             .map(drop)
             .unwrap_err();
         assert_eq!((none.code, none.layer), interrupted, "{case}");

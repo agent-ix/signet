@@ -11,6 +11,7 @@ use crate::keys::{CompanionRule, KeyList, KeyListDefect, KeyRole, KeyType, Keyed
 
 /// Declared class, kept separate from signature observations and qualification.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthenticatorClass {
     /// Software key, no hardware claim.
@@ -21,6 +22,17 @@ pub enum AuthenticatorClass {
     MacosSeBiometric,
     /// Declared Windows Hello TPM class; platform support remains unqualified.
     WindowsHelloTpm,
+}
+impl AuthenticatorClass {
+    /// The name the class has on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::YubikeyFido2 => "yubikey_fido2",
+            Self::MacosSeBiometric => "macos_se_biometric",
+            Self::WindowsHelloTpm => "windows_hello_tpm",
+        }
+    }
 }
 
 /// Canonical textual OpenSSH SHA256 fingerprint; shared with the statement model.

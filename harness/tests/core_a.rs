@@ -215,7 +215,7 @@ fn a_build_with_a_builtin_provider_makes_security_keys_and_ml_dsa_available() {
     );
 }
 
-/// Native import is refused before any session where the native provider is
+/// PM-048: native import is refused before any session where the provider is
 /// absent, as it is on every host but macOS.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
@@ -237,44 +237,13 @@ fn a_native_plan_is_refused_where_the_native_provider_is_absent() {
     )
     .unwrap();
     let root = installation.path("sessions");
-    let Err(refused) = workflow::begin_enrollment(&root, &tool, &plan) else {
+    let policy = LocalPolicy::new(&installation.path("policy"));
+    let Err(refused) = workflow::begin_enrollment(&root, &tool, &plan, &policy, None) else {
         panic!("a native plan began without its provider");
     };
     assert_eq!(
         (refused.code, refused.layer),
         (ErrorCode::Unavailable, ErrorLayer::Provider)
-    );
-    assert!(!root.exists());
-}
-
-/// Every key of a dual plan is capable here, so the one-step refusal is what
-/// stops it.
-#[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("FR-005-AC-12", "FR-015-AC-1")]
-fn a_capable_dual_plan_begins_no_one_step_session() {
-    let installation = Installation::new();
-    let tool = OpenSsh::new(&installation.keygen()).unwrap();
-    let plan = EnrollmentPlan::admit(
-        "operator",
-        [
-            KeyRequest {
-                role: KeyRole::Companion,
-                mode: SignerMode::Software,
-                declared_class: default_class(SignerMode::Software),
-                key_type: Some(KeyType::Mldsa44Ed25519),
-            },
-            KeyRequest::primary(SignerMode::YubikeyTouch),
-        ],
-    )
-    .unwrap();
-    let root = installation.path("sessions");
-    let Err(refused) = workflow::begin_enrollment(&root, &tool, &plan) else {
-        panic!("a dual plan began a one-step session");
-    };
-    assert_eq!(
-        (refused.code, refused.layer),
-        (ErrorCode::Unavailable, ErrorLayer::Session)
     );
     assert!(!root.exists());
 }
@@ -390,6 +359,14 @@ fn a_software_p256_key_never_passes_as_a_native_identity() {
 
     // GV-14 and GV-15: the genuine security-key signature under two rules.
     let genuine = bench.sign(&primary, &signed_request, KeyRole::Primary);
+    // The native signature alone does not approve: its companion is missing.
+    let alone = bench.accept(
+        &response(&signed_request, &[&genuine]),
+        &receiver,
+        &SelectedPolicy::built_in().unwrap(),
+    );
+    assert_eq!(alone.grade(), Grade::Incomplete);
+    assert!(!alone.accepted() && !bench.nonces().exists());
     let signed = response(&signed_request, &[&first, &genuine]);
     let without_p256 = policy(
         r#"{"accepted_key_types":["mldsa44_ed25519"],"minimum_tier":"classical_256","require_post_quantum":false}"#,

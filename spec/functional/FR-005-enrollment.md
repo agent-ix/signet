@@ -39,7 +39,7 @@ When an operator configures a signer, Signet SHALL detect prerequisites and bind
 | FR-005-AC-14 | Native import records the identity, public digest and ready_to_publish in one save with no intermediate checkpoint. | Test |
 | FR-005-AC-15 | Native import records an identity only when the public key type is exactly sk-ecdsa-sha2-nistp256@openssh.com and the selected tool reads the file; any other type refuses. The authenticator class stays declared, since the type does not distinguish a Secure Enclave key from another P-256 security key. | Test |
 | FR-005-AC-16 | A failed, interrupted or timed-out generation is never retried: the session is reconciled or archived, and a further key needs a new enrollment. | Test |
-| FR-005-AC-17 | The setup report, the command-line enrollment preflight and the terminal enrollment flow state, for every key of a route, its key type and Tier. Choosing macos_native, or declaring macos_se_biometric or windows_hello_tpm, states tier classical_256, that the key needs a companion and that a verifier policy may grade it alone as below policy. | Test |
+| FR-005-AC-17 | The setup report, the command-line enrollment preflight and the terminal enrollment flow state, for every key of a route, its key type and Tier. Choosing macos_native, or declaring macos_se_biometric or windows_hello_tpm, states tier classical_256, that the key needs a companion, that without the companion's signature a set grades incomplete and that a verifier policy may also require a signature stronger than 256 bits. | Test |
 
 ## Dependencies
 

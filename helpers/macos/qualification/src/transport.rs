@@ -18,7 +18,7 @@ use std::{
     path::Path,
     process::Stdio,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -293,6 +293,17 @@ pub fn qualify(
     let prepared_tool = tool.clone().with_deadline(preparation);
     let selection = workflow::prepare_sign(session, &prepared_tool, policy)?;
     let approved = Approved::new(&selection, &key)?;
+    // No reply is due after the request window ends.
+    let overall = match selection.expires_at() {
+        Some(end) => overall.min(
+            Instant::now()
+                + (UNIX_EPOCH + Duration::from_secs(end))
+                    .duration_since(SystemTime::now())
+                    .unwrap_or_default(),
+        ),
+        None => overall,
+    };
+    let preparation = preparation.min(overall);
     // JSON escaping a bounded ASCII SSHSIG can add at most two bytes per byte.
     if selection
         .signing_bytes()
@@ -323,6 +334,7 @@ pub fn qualify(
         .set_nonblocking(true)
         .map_err(Error::io_at(ErrorLayer::Tool))?;
     let (events, mut receive) = mpsc::channel::<GrantRequest>(1);
+    session.write_attempt_request()?;
     let payload = session.payload_path();
     let public = endpoint.path().join("selected.pub");
     ix_signet::session::write_new(&public, selection.public_key(), ErrorLayer::Tool)?;

@@ -439,6 +439,19 @@ impl SignerCapability {
     }
 }
 
+#[cfg(test)]
+impl SignerCapability {
+    /// The capability of a route [`OpenSsh::granted`] names.
+    fn granted(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Self {
+        Self {
+            keygen: tool.path().to_owned(),
+            mode,
+            key_type,
+            provider: Provider::NotNeeded,
+        }
+    }
+}
+
 /// The observed answer for one route, with what it lacks.
 #[derive(Debug)]
 pub struct Assessment {
@@ -589,6 +602,10 @@ impl OpenSsh {
         key_type: KeyType,
         mode: SignerMode,
     ) -> Result<SignerCapability> {
+        #[cfg(test)]
+        if self.granted.contains(&(key_type, mode)) {
+            return Ok(SignerCapability::granted(self, key_type, mode));
+        }
         self.assess(key_type, mode)?.admit()
     }
     /// A bounded child's result, or none when the child gave no answer within
@@ -671,7 +688,6 @@ mod tests {
     use super::{classify_type, Provider, SignerCapability, TypeRecognition};
     use crate::keys::{KeyType, SignerMode};
     use crate::openssh::OpenSsh;
-    use crate::openssh::{KeyUse, PromptMode};
     use crate::{ErrorCode, ErrorLayer};
 
     fn this_program() -> OpenSsh {
@@ -683,35 +699,6 @@ mod tests {
             .get_envs()
             .find(|(key, _)| *key == OsStr::new(name))
             .map(|(_, value)| value.map(PathBuf::from))
-    }
-
-    /// A hardware key is never used unprompted, even with its own capability:
-    /// no child starts.
-    #[test]
-    #[trace("FR-005-AC-12", "NFR-001-AC-2")]
-    fn a_batch_signature_with_a_hardware_mode_starts_no_child() {
-        let tool = this_program();
-        let capability = SignerCapability {
-            keygen: tool.path().to_owned(),
-            mode: SignerMode::YubikeyTouch,
-            key_type: KeyType::Ed25519Sk,
-            provider: Provider::NotNeeded,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let refused = tool
-            .sign(
-                &capability,
-                KeyUse {
-                    mode: SignerMode::YubikeyTouch,
-                    key_type: KeyType::Ed25519Sk,
-                    handle: &directory.path().join("absent"),
-                },
-                &directory.path().join("payload"),
-                "git",
-                PromptMode::BatchFixture,
-            )
-            .unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Unqualified);
     }
 
     #[test]

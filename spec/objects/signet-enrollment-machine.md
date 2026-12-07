@@ -172,7 +172,7 @@ Pre: PublishedGuard
 | awaiting_human | unknown_interaction | interrupted | | |
 | awaiting_human | unknown_interaction | identity_absent | | |
 | observed_success | unknown_interaction | identity_absent | | |
-| observed_failure | unknown_interaction | identity_absent | | |
+| observed_failure | observed_failure | identity_absent | | |
 | unknown_interaction | unknown_interaction | identity_absent | | |
 | awaiting_human | partially_enrolled | step_identity_observed | StepIdentityGuard | |
 | observed_success | partially_enrolled | step_identity_observed | StepIdentityGuard | |
@@ -204,6 +204,18 @@ Interruption between two keys leaves one of these durable states, each with a wa
 | step 2 failed or interrupted | observed_failure or unknown_interaction, step 2 | reconcile, or archive and enroll again |
 | a companion that opens without a passphrase | the step's stage, unchanged | archive and enroll again |
 
+## Reconciliation
+
+A reconciliation holds the session lock, so no live Signet process owns the attempt. On `awaiting_human` it therefore first saves `interrupted`, to `unknown_interaction`, and only then inspects the key. A refusal from the inspection, such as an unreadable, changed or symlinked key, another key type or a companion without a passphrase, leaves a stage that offers archive. On `not_started`, `partially_enrolled`, `ready_to_publish` and `published` reconciliation writes nothing.
+
+## Attempts
+
+`operation_id` names one attempt of the current step. `child_not_spawned`, `step_identity_observed` and `identity_observed` or `identity_imported` end a step; each of the first two assigns a new `operation_id` in the same save. Each step records its own operator action; a report addresses the current step's attempt when it has begun, else the last step with a recorded identity.
+
+## Failure Classes
+
+A generation child that exits nonzero yields one class from the signing machine's class table. A class informs the operator and selects no transition and no guard.
+
 ## Diagram
 
 ```mermaid
@@ -228,7 +240,7 @@ stateDiagram-v2
   observed_failure --> ready_to_publish: identity_observed
   unknown_interaction --> ready_to_publish: identity_observed
   observed_success --> unknown_interaction: identity_absent
-  observed_failure --> unknown_interaction: identity_absent
+  observed_failure --> observed_failure: identity_absent
   ready_to_publish --> publishing: begin_publish [PublishGuard]
   publishing --> publishing: publish_incomplete
   publishing --> published: publish_complete [PublishedGuard]

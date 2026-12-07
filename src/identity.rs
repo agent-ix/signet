@@ -10,7 +10,7 @@ use crate::enrollment::{Enrollment, PublicEnrollment, PublicKey};
 use crate::grading::EnrolledRole;
 use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode};
 use crate::openssh::OpenSsh;
-use crate::session::{private_dir, read_bounded, read_private, PublicationIntent};
+use crate::session::{read_bounded, read_private};
 use crate::statement::{decode, digest, validate_atom, NAMESPACES};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
@@ -24,8 +24,10 @@ const NATIVE_KEY_NAME: &[u8] = b"sk-ecdsa-sha2-nistp256@openssh.com";
 #[implements("FR-005-AC-3", "FR-015-AC-6")]
 pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> {
     let refused = |message| Error::new(ErrorCode::Identity, ErrorLayer::Identity, message);
-    let public = String::from_utf8(read_bounded(public_key, ErrorLayer::Identity)?)
-        .map_err(|_| refused("public identity is not text"))?;
+    // A file a child made, or the operator named: never a storage failure.
+    let public = read_bounded(public_key, ErrorLayer::Identity)
+        .map_err(|_| refused("public identity cannot be read"))?;
+    let public = String::from_utf8(public).map_err(|_| refused("public identity is not text"))?;
     let public = public.trim_end_matches(['\r', '\n']);
     if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
         return Err(refused(
@@ -109,9 +111,7 @@ impl ImportedIdentity {
             let metadata =
                 std::fs::symlink_metadata(path).map_err(Error::io_at(ErrorLayer::Identity))?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(Error::new(
-                    ErrorCode::Artifact,
-                    ErrorLayer::Identity,
+                return Err(refused(
                     "native identity reference must be a regular nonsymlink file",
                 ));
             }
@@ -256,61 +256,19 @@ impl LocalPolicy {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
-    #[implements("FR-004-AC-10", "FR-005-AC-5")]
-    pub(crate) fn prepare(
+    /// Whether every intended policy file exists with exactly its bytes. With
+    /// `write_missing`, absent ones are created, allowed signers first; nothing
+    /// is ever overwritten. The caller holds the directory's lock to write.
+    #[implements("FR-004-AC-10", "FR-004-AC-17", "FR-005-AC-3", "FR-005-AC-5")]
+    pub(crate) fn intended_files(
         &self,
-        tool: &OpenSsh,
         enrollment: &Enrollment,
-    ) -> Result<PublicationIntent> {
-        private_dir(&self.directory, ErrorLayer::Policy)?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
-        if [SIGNER_RECORD, ALLOWED_SIGNERS, VERIFIER_RECORD]
-            .iter()
-            .any(|name| std::fs::symlink_metadata(self.directory.join(name)).is_ok())
-        {
-            return Err(Error::new(
-                ErrorCode::Artifact,
-                ErrorLayer::Policy,
-                "policy exists; select a new policy directory to enroll another identity",
-            ));
-        }
-        check_identity(enrollment, tool)?;
-        Ok(PublicationIntent {
-            directory: std::fs::canonicalize(&self.directory)
-                .map_err(Error::io_at(ErrorLayer::Policy))?,
-            allowed_signers_digest: enrollment.allowed_signers_digest().to_owned(),
-        })
-    }
-    #[implements("FR-004-AC-10", "FR-005-AC-3", "FR-005-AC-5")]
-    pub(crate) fn publication(
-        &self,
-        tool: &OpenSsh,
-        enrollment: &Enrollment,
-        intent: &PublicationIntent,
         write_missing: bool,
     ) -> Result<bool> {
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
-        if std::fs::canonicalize(&self.directory).map_err(Error::io_at(ErrorLayer::Policy))?
-            != intent.directory
-        {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                ErrorLayer::Policy,
-                "publication destination differs from durable intent",
-            ));
-        }
-        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
-        check_identity(enrollment, tool)?;
-        let allowed = enrollment.allowed_signers();
-        if enrollment.allowed_signers_digest() != intent.allowed_signers_digest {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                ErrorLayer::Policy,
-                "publication identity differs from durable intent",
-            ));
-        }
         let metadata =
             serde_json::to_vec_pretty(enrollment).map_err(Error::json_at(ErrorLayer::Policy))?;
+        let allowed = enrollment.allowed_signers();
         let mut missing = Vec::new();
         for (name, expected) in [
             (ALLOWED_SIGNERS, allowed.as_slice()),
@@ -323,7 +281,7 @@ impl LocalPolicy {
                         return Err(Error::new(
                             ErrorCode::Artifact,
                             ErrorLayer::Policy,
-                            "publication artifact differs; refusing overwrite",
+                            "publication artifact differs; reset the policy directory by hand",
                         ));
                     }
                 }
@@ -337,10 +295,6 @@ impl LocalPolicy {
             for (path, expected) in &missing {
                 crate::session::write_new(path, expected, ErrorLayer::Policy)?;
             }
-            #[cfg(unix)]
-            std::fs::File::open(&self.directory)
-                .and_then(|directory| directory.sync_all())
-                .map_err(Error::io_at(ErrorLayer::Policy))?;
         }
         Ok(write_missing || missing.is_empty())
     }
@@ -432,7 +386,8 @@ impl LocalPolicy {
     fn locked_state(&self) -> Result<PolicyState> {
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)
             .map_err(|_| policy_refusal())?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
+        let _lock =
+            crate::session::lock_file_shared(&self.directory.join("lock"), ErrorLayer::Policy)?;
         Ok(self.observe())
     }
     /// The receiver's facts, from either policy form.

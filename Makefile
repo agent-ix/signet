@@ -79,10 +79,14 @@ HARNESS_MANIFEST := harness/Cargo.toml
 
 # The container gets no device, capability or network, so nothing in it can
 # reach an authenticator. The scenarios check this before they run anything.
+HARNESS_RUN := docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
+
 .PHONY: fido-harness
 fido-harness:
 	docker build -f harness/Dockerfile -t $(HARNESS_IMAGE) .
-	docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges $(HARNESS_IMAGE)
+	$(HARNESS_RUN) $(HARNESS_IMAGE)
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib \
+		workflow::tests::image:: -- --ignored --test-threads=4
 
 .PHONY: fido-harness-check
 fido-harness-check:

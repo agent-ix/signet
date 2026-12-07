@@ -9,9 +9,17 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use ix_signet::{
+    enrollment::Enrollment,
+    identity::LocalPolicy,
+    openssh::OpenSsh,
+    session::Session,
+    statement::{digest, Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION},
+    workflow,
+};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use signet_fido_harness::{
     containment::Observation,
@@ -217,6 +225,56 @@ impl Terminal {
         }
     }
 
+    /// Answer the prompts of a two-key route until the child exits: the
+    /// companion's file passphrase with `companion`, a PIN with `pin`, and any
+    /// other handle passphrase with an empty line.
+    pub fn converse(mut self, companion: &str, pin: &str) -> Finished {
+        // The ends of a new-passphrase, repeat, signing-passphrase and PIN prompt.
+        const NEW: &str = "(empty for no passphrase): ";
+        const AGAIN: &str = "Enter same passphrase again: ";
+        const OPEN: &str = "/key\": ";
+        const FOR_PIN: &str = "Enter PIN for";
+        let deadline = Instant::now() + WAIT;
+        let mut seen = 0;
+        let mut chosen = String::new();
+        loop {
+            let transcript = self.transcript();
+            let next = [NEW, AGAIN, OPEN, FOR_PIN]
+                .iter()
+                .filter_map(|prompt| {
+                    transcript[seen..]
+                        .find(prompt)
+                        .map(|at| (seen + at, *prompt))
+                })
+                .min();
+            if let Some((at, prompt)) = next {
+                // The line that asks names the key file.
+                let line = transcript[..at].rsplit('\n').next().unwrap_or_default();
+                let reply = match prompt {
+                    NEW => {
+                        chosen = if line.contains("/companion/") {
+                            companion.to_owned()
+                        } else {
+                            String::new()
+                        };
+                        chosen.clone()
+                    }
+                    AGAIN => chosen.clone(),
+                    OPEN => companion.to_owned(),
+                    _ => pin.to_owned(),
+                };
+                seen = at + prompt.len();
+                std::thread::sleep(Duration::from_millis(50));
+                self.send(format!("{reply}\r").as_bytes());
+            }
+            if !self.running() {
+                return self.finish();
+            }
+            assert!(Instant::now() < deadline, "no exit: {}", self.transcript());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn finish(mut self) -> Finished {
         let deadline = Instant::now() + WAIT;
         let status = loop {
@@ -252,5 +310,62 @@ pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A live statement for the enrolled signers, expiring in `seconds`.
+pub fn statement(enrollment: &Enrollment, seconds: u64) -> Statement {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
+        purpose: Purpose::CliApproval {
+            command: "cargo check".into(),
+            working_directory: "/src".into(),
+        },
+        audience: "local".into(),
+        subject_digest: digest(b"subject"),
+        principal: "operator".into(),
+        signers: enrollment.signers(),
+        request_id: uuid::Uuid::new_v4().to_string(),
+        nonce: Some(uuid::Uuid::new_v4().to_string()),
+        issued_at: now,
+        expires_at: Some(now + seconds),
+    })
+    .unwrap()
+}
+
+impl Installation {
+    /// The signer enrollment the default home published.
+    pub fn enrollment(&self) -> Enrollment {
+        let record = std::fs::read(self.path("home/policy/enrollment.json")).unwrap();
+        serde_json::from_slice(&record).unwrap()
+    }
+    pub fn tool(&self) -> OpenSsh {
+        OpenSsh::new(&self.keygen()).unwrap()
+    }
+    pub fn policy(&self) -> LocalPolicy {
+        LocalPolicy::new(&self.path("home/policy"))
+    }
+    pub fn sessions(&self) -> PathBuf {
+        self.path("home/sessions")
+    }
+    /// Import a request into the default home and return its session id.
+    pub fn import(&self, request: &Request) -> String {
+        workflow::import_request(
+            &self.sessions(),
+            &self.tool(),
+            &self.policy(),
+            request.clone(),
+        )
+        .unwrap()
+        .record()
+        .session_id
+        .to_string()
+    }
+    pub fn open(&self, session: &str) -> Session {
+        Session::open(&self.sessions(), session.parse().unwrap()).unwrap()
     }
 }

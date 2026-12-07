@@ -7,9 +7,19 @@ use ix_signet::{
     identity::IdentitySnapshot,
     keys::{KeyRole, KeyType},
     openssh::AuthenticatorClass,
-    session::{self, Stage},
-    statement::{digest, Profile, Purpose, Statement, StatementFields, NAMESPACES},
+    session::{self, SignStage, Stage, VerifiedStep},
+    statement::{
+        digest, Profile, Purpose, Request as SigningRequest, Statement, StatementFields, NAMESPACES,
+    },
 };
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn verified(session: &Session) -> VerifiedStep {
+    session.record().signing().unwrap().steps[0]
+        .verified
+        .clone()
+        .unwrap()
+}
 use ix_trace_rs::trace;
 
 struct Policy {
@@ -77,6 +87,10 @@ impl Fixture {
             allowed: enrollment.allowed_signers(),
             enrollment,
         };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let statement = Statement::try_from(StatementFields {
             version: 2,
             purpose: Purpose::CliApproval {
@@ -89,16 +103,15 @@ impl Fixture {
             signers: policy.enrollment.signers(),
             request_id: uuid::Uuid::new_v4().to_string(),
             nonce: Some(uuid::Uuid::new_v4().to_string()),
-            issued_at: 100,
-            expires_at: Some(200),
+            issued_at: now,
+            expires_at: Some(now + 600),
         })
         .unwrap();
-        let session = workflow::begin_request(
+        let session = workflow::import_request(
             &directory.path().join("sessions"),
             &tool,
             &policy,
-            statement,
-            Profile::FullV2,
+            SigningRequest::new(statement, Profile::FullV2).unwrap(),
         )
         .unwrap();
         Self {
@@ -111,11 +124,21 @@ impl Fixture {
     }
 }
 
+/// PM-173.
 #[test]
 #[trace("FR-011-AC-1", "FR-011-AC-3", "FR-011-AC-5", "FR-011-AC-6")]
 fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     let mut fixture = Fixture::new();
-    let before = std::fs::read(fixture.session.payload_path()).unwrap();
+    let before = fixture
+        .session
+        .record()
+        .signing()
+        .unwrap()
+        .request
+        .signing_bytes()
+        .unwrap();
+    let payload = fixture.session.payload_path();
+    assert!(!payload.exists());
     assert!(!fixture.directory.path().join("policy").exists());
     let report = qualify(
         &mut fixture.session,
@@ -127,15 +150,18 @@ fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     )
     .unwrap();
     assert_eq!((report.tickets, report.callbacks), (1, 1));
-    assert_eq!(fixture.session.record().stage, Stage::Verified);
     assert_eq!(
-        std::fs::read(fixture.session.payload_path()).unwrap(),
-        before
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::Verified)
     );
-    let verification = &fixture.session.record().verification.as_ref().unwrap();
+    assert_eq!(std::fs::read(payload).unwrap(), before);
+    let verification = verified(&fixture.session).verification;
     assert!(verification.signature_valid && verification.principal_trusted);
+    let id = fixture.session.record().session_id;
+    drop(fixture.session);
+    let view = session::SessionView::read(&fixture.directory.path().join("sessions"), id).unwrap();
     let evidence = workflow::export(
-        &mut fixture.session,
+        &view,
         &fixture.tool,
         &fixture.policy,
         &SelectedPolicy::built_in().unwrap(),
@@ -150,6 +176,7 @@ fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     assert_eq!(verdict["trusted_display"], false);
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4")]
 fn exact_typed_admission_refuses_mutations_and_hostile_inner_lengths() {
@@ -205,9 +232,13 @@ fn exact_typed_admission_refuses_mutations_and_hostile_inner_lengths() {
     }))
     .unwrap();
     assert!(approved.decode(&certificate_request).is_err());
-    assert_eq!(fixture.session.record().stage, Stage::NotStarted);
+    assert_eq!(
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::NotStarted)
+    );
 }
 
+/// PM-174.
 #[test]
 #[trace("FR-011-AC-5", "FR-011-AC-6")]
 fn cancelled_before_work_has_no_signature_or_local_key_fallback() {
@@ -227,10 +258,14 @@ fn cancelled_before_work_has_no_signature_or_local_key_fallback() {
         .code,
         ErrorCode::Cancelled
     );
-    assert_eq!(fixture.session.record().stage, Stage::NotStarted);
+    assert_eq!(
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::NotStarted)
+    );
     assert!(!fixture.session.signature_path().exists());
 }
 
+/// PM-176.
 #[test]
 #[trace("FR-011-AC-1", "FR-011-AC-2", "FR-011-AC-5")]
 fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
@@ -263,7 +298,7 @@ fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
         observed.blocking_recv().unwrap();
         let record: session::SessionRecord =
             serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
-        assert_eq!(record.stage, Stage::AwaitingHuman);
+        assert_eq!(record.stage(), Stage::Sign(SignStage::AwaitingHuman));
         let processes = std::process::Command::new("/bin/ps")
             .args(["-axo", "pid=,command="])
             .output()
@@ -294,12 +329,21 @@ fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
         assert!(!reaped.status.success());
         assert!(!endpoint.exists());
     });
-    assert_eq!(fixture.session.record().stage, Stage::UnknownInteraction);
     assert_eq!(
-        fixture.session.record().operator_action,
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::UnknownInteraction)
+    );
+    assert_eq!(
+        fixture.session.record().operator_action(),
         OperatorAction::CancelAttempted
     );
-    assert!(fixture.session.record().verification.is_none());
+    assert!(fixture
+        .session
+        .record()
+        .attempt()
+        .unwrap()
+        .verification
+        .is_none());
     assert!(!fixture.session.signature_path().exists());
 }
 
@@ -329,9 +373,12 @@ fn real_child_cannot_fall_back_to_a_secret_when_the_only_port_refuses() {
     );
     assert!(observed.try_recv().is_ok());
     assert!(!fixture.session.signature_path().exists());
-    assert_eq!(fixture.session.record().stage, Stage::UnknownInteraction);
     assert_eq!(
-        fixture.session.record().operator_action,
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::UnknownInteraction)
+    );
+    assert_eq!(
+        fixture.session.record().operator_action(),
         OperatorAction::Unknown
     );
 }
@@ -383,6 +430,7 @@ impl Agent {
     }
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4")]
 fn real_socket_refuses_outer_inner_truncated_and_trailing_frames_before_grant() {
@@ -451,6 +499,7 @@ fn real_socket_refuses_outer_inner_truncated_and_trailing_frames_before_grant() 
     });
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-5")]
 fn socket_budgets_and_second_sign_never_issue_another_grant() {
@@ -544,6 +593,7 @@ fn socket_budgets_and_second_sign_never_issue_another_grant() {
     });
 }
 
+/// PM-176.
 #[test]
 #[trace("FR-011-AC-5")]
 fn admission_read_and_reply_deadlines_cancel_without_sleep_or_late_success() {
@@ -729,8 +779,11 @@ fn cancellation_inside_repeated_preflight_never_begins_or_grants_work() {
     assert!(callback.blocking_recv().is_err());
     let persisted: session::SessionRecord =
         serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
-    assert_eq!(persisted.stage, Stage::NotStarted);
-    assert_eq!(fixture.session.record().stage, Stage::NotStarted);
+    assert_eq!(persisted.stage(), Stage::Sign(SignStage::NotStarted));
+    assert_eq!(
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::NotStarted)
+    );
     assert!(!fixture.session.signature_path().exists());
 }
 
@@ -742,7 +795,7 @@ fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explici
     let (release, released) = std::sync::mpsc::sync_channel(1);
     let policy = BarrierPolicy {
         policy: &fixture.policy,
-        pause_at: 4,
+        pause_at: 3,
         calls: std::sync::atomic::AtomicUsize::new(0),
         entered,
         release: std::sync::Mutex::new(released),
@@ -767,8 +820,8 @@ fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explici
         assert!(signature.exists());
         let persisted: session::SessionRecord =
             serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
-        assert_eq!(persisted.stage, Stage::AwaitingHuman);
-        assert!(persisted.verification.is_none());
+        assert_eq!(persisted.stage(), Stage::Sign(SignStage::AwaitingHuman));
+        assert!(persisted.attempt().unwrap().verification.is_none());
         external.cancel();
         release.release();
         assert_eq!(
@@ -778,16 +831,22 @@ fn cancellation_inside_common_verification_keeps_exit_zero_unknown_until_explici
     });
     let persisted: session::SessionRecord =
         serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
-    assert_eq!(persisted.stage, Stage::UnknownInteraction);
-    assert_eq!(persisted.command_exit, Some(0));
-    assert_eq!(persisted.operator_action, OperatorAction::CancelAttempted);
-    assert!(persisted.verification.is_none());
-    let bytes = std::fs::read(&signature).unwrap();
-    workflow::resume(&mut fixture.session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(fixture.session.record().stage, Stage::Verified);
-    assert_eq!(fixture.session.record().command_exit, Some(0));
     assert_eq!(
-        fixture.session.record().operator_action,
+        persisted.stage(),
+        Stage::Sign(SignStage::UnknownInteraction)
+    );
+    assert_eq!(persisted.attempt().unwrap().command_exit, Some(0));
+    assert_eq!(persisted.operator_action(), OperatorAction::CancelAttempted);
+    assert!(persisted.attempt().unwrap().verification.is_none());
+    let bytes = std::fs::read(&signature).unwrap();
+    workflow::reconcile(&mut fixture.session, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(
+        fixture.session.record().stage(),
+        Stage::Sign(SignStage::Verified)
+    );
+    assert_eq!(verified(&fixture.session).command_exit, Some(0));
+    assert_eq!(
+        fixture.session.record().operator_action(),
         OperatorAction::CancelAttempted
     );
     assert_eq!(std::fs::read(signature).unwrap(), bytes);

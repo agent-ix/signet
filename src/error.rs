@@ -195,6 +195,10 @@ impl std::fmt::Display for ErrorLayer {
 /// A state machine of this crate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Machine {
+    /// The signing lifecycle.
+    Signing,
+    /// The enrollment lifecycle.
+    Enrollment,
     /// The key capability machine.
     KeyCapability,
     /// The acceptance machine.
@@ -219,6 +223,7 @@ impl From<UndeclaredTransition> for Error {
             Machine::KeyCapability => ErrorLayer::Tool,
             Machine::Acceptance => ErrorLayer::Request,
             Machine::Nonce => ErrorLayer::Replay,
+            Machine::Signing | Machine::Enrollment => ErrorLayer::Session,
         };
         Self::new(
             ErrorCode::Interrupted,

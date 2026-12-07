@@ -129,6 +129,17 @@ pub enum Tier {
     #[serde(rename = "post_quantum_dual")]
     PostQuantumDual,
 }
+impl Tier {
+    /// The name the tier has on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rejected => "rejected",
+            Self::Classical256 => "classical_256",
+            Self::Classical384 => "classical_384",
+            Self::PostQuantumDual => "post_quantum_dual",
+        }
+    }
+}
 
 /// The part one key plays in an enrollment and a signature set.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

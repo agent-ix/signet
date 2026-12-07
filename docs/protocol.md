@@ -44,6 +44,16 @@ The receiver supplies the audience, clock, enrollment, verifier policy, OpenSSH 
 
 The verdict is `{grade, tier, policy, grade_after_cut_over, signatures, display_digest_bound, window_open, helper_enrollment_trusted, trusted_display, accepted}`. `policy` records the source, digest, rule, evaluation time and whether a post-quantum requirement is deferred. `helper_enrollment_trusted` and `trusted_display` are false. Re-evaluation grades a Response again under the current enrollment and rule without a window requirement and without the replay store; the evidence export carries that verdict.
 
+## Sessions
+
+`signet request --statement <file> --output <file>` writes a Request and saves nothing else. `signet sign --request <file>` imports it once and signs one step per enrolled key, companion first, each at the local terminal. A request whose window has closed is neither imported nor signed.
+
+`signet enroll --principal <name>` takes `--mode`, `--class` and `--companion`, and states each key's tier before any key exists. `signet enroll --session <id>` continues a saved enrollment without generating a recorded key again.
+
+`signet status` lists every session with its state. `signet resume --session <id>` inspects what an interrupted operation left and never signs or generates. `signet retry --session <id>` admits one more attempt of a failed or unknown signing step that left no signature. `signet archive --session <id>` moves a session out of the listing and changes nothing inside it.
+
+Saved session records and the evidence export carry version 2; no other version is read. The export lists one entry per signature with its role, digest and operator report.
+
 ## Verifier policy
 
 `{version: 1, default_rule, purpose_rules, cut_over}`, where a rule is `{accepted_key_types, minimum_tier, require_post_quantum}`. The file is at most 64 KiB. The command line takes the file named by `--verifier-policy`, then `SIGNET_VERIFIER_POLICY`, then `verifier_policy` in the named config file, else a built-in rule that accepts every non-rejected type at `classical_256`. A named file that is missing or invalid refuses.

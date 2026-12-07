@@ -65,7 +65,14 @@ struct Receiving {
 impl Receiving {
     fn new() -> Self {
         let fixture = Fixture::new();
-        let response = workflow::response(&fixture.signed()).unwrap();
+        let request = Request::new(fixture.statement(), Profile::FullV2).unwrap();
+        let signature = sign(
+            &fixture,
+            &fixture.enrollment.primary().handle,
+            &request,
+            request.statement().fields().purpose.namespace(),
+        );
+        let response = Response::new(request, vec![primary_entry(signature)]).unwrap();
         let receiver = fixture.policy.receiver().unwrap();
         let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
         Self {
@@ -870,9 +877,12 @@ fn a_corrupt_unknown_or_unwritable_store_accepts_nothing() {
 #[trace("FR-016-AC-10", "FR-017-AC-6")]
 fn the_evidence_export_carries_the_verdict_and_its_applied_policy() {
     let fixture = Fixture::new();
-    let mut session = fixture.signed();
+    let signed = fixture.signed();
+    let id = signed.record().session_id;
+    drop(signed);
+    let session = session::SessionView::read(&fixture.root, id).unwrap();
     let policy = rule_policy(POST_QUANTUM, "");
-    let export = workflow::export(&mut session, &fixture.tool, &fixture.policy, &policy).unwrap();
+    let export = workflow::export(&session, &fixture.tool, &fixture.policy, &policy).unwrap();
     assert_eq!(export.verification.grade(), Grade::PostQuantumMissing);
     assert!(!export.verification.accepted());
     let json = serde_json::to_value(&export).unwrap();
