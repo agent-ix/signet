@@ -51,7 +51,11 @@ fn every_purpose_matches_literal_canonical_rendering_and_digest_vectors() {
             let request = Request::new(vector.statement.clone(), profile).unwrap();
             assert_eq!(request.binding.text_digest, expected);
             assert_eq!(
-                statement::decode::<Request>(&request.signing_bytes().unwrap()).unwrap(),
+                statement::decode::<Request>(
+                    &request.signing_bytes().unwrap(),
+                    ix_signet::ErrorLayer::Request
+                )
+                .unwrap(),
                 request
             );
         }
@@ -103,9 +107,14 @@ fn mutation_duplicate_unknown_fields_and_unsafe_display_data_refuse() {
     assert_eq!(mutated.validate().unwrap_err().code, ErrorCode::Invalid);
     let json = String::from_utf8(statement::canonical(&original).unwrap()).unwrap();
     let unknown = json.replacen('{', "{\"misspelled\":1,", 1);
-    assert!(statement::decode::<Statement>(unknown.as_bytes()).is_err());
+    assert!(
+        statement::decode::<Statement>(unknown.as_bytes(), ix_signet::ErrorLayer::Request).is_err()
+    );
     let duplicate = json.replacen('{', "{\"version\":1,", 1);
-    assert!(statement::decode::<Statement>(duplicate.as_bytes()).is_err());
+    assert!(
+        statement::decode::<Statement>(duplicate.as_bytes(), ix_signet::ErrorLayer::Request)
+            .is_err()
+    );
     for value in [
         "user\u{1b}[31m",
         "line\nforged",

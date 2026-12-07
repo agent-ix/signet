@@ -61,6 +61,7 @@ pub fn prepare_sign(
     if record.kind != OperationKind::Sign || record.stage != Stage::NotStarted {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "sign was already attempted; explicitly reconcile without replay",
         ));
     }
@@ -71,34 +72,39 @@ pub fn prepare_sign(
         Ok(_) => {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Session,
                 "existing signature requires explicit reconciliation before any signing work",
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(Error::io_at(ErrorLayer::Session)(error)),
     }
-    let enrollment = record
-        .enrollment
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "signing enrollment missing"))?;
+    let enrollment = record.enrollment.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Session,
+            "signing enrollment missing",
+        )
+    })?;
     enrollment.validate(tool)?;
     if policy.snapshot()?.enrollment != *enrollment {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Policy,
             "current policy differs from the selected signing identity",
         ));
     }
     let request = record
         .request
         .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "request missing"))?;
+        .ok_or_else(|| Error::new(ErrorCode::Invalid, ErrorLayer::Session, "request missing"))?;
     let bytes = request.signing_bytes()?;
     Ok(SignSelection {
         session_id: record.session_id,
         operation_id: record.operation_id,
         request_digest: digest(&bytes),
         bytes,
-        public_key: session::read_bounded(&enrollment.public_key)?,
+        public_key: session::read_bounded(&enrollment.public_key, ErrorLayer::Identity)?,
         namespace: request.statement.purpose.namespace().to_owned(),
         enrollment: enrollment.clone(),
         provenance: record.provenance.clone(),
@@ -150,6 +156,7 @@ pub fn begin_sign_work_guarded<'s>(
     if actual != *selection {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Session,
             "prepared selection differs from this operation",
         ));
     }
@@ -282,6 +289,7 @@ impl WorkTicket<'_> {
         {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "work ticket is no longer current",
             ));
         }

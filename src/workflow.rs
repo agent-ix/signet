@@ -17,7 +17,7 @@ use crate::session::{
     Session, SessionRecord, Stage, Transition,
 };
 use crate::statement::{digest, render, validate_atom, Profile, Request, Response, Statement};
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod sign_work;
 pub use sign_work::{
@@ -134,6 +134,7 @@ pub fn begin_enrollment(
     if mode == SignerMode::MacosNative && !cfg!(target_os = "macos") {
         return Err(Error::new(
             ErrorCode::Unqualified,
+            ErrorLayer::Provider,
             "native provider requires the measured macOS route",
         ));
     }
@@ -174,27 +175,33 @@ pub fn run_enrollment(
     {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "enrollment has already been attempted; resume only inspects artifacts",
         ));
     }
     ensure_tool(session, tool)?;
     if session.record().mode == SignerMode::MacosNative {
-        let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
-        validate_atom(native.identity_reference)?;
+        let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, ErrorLayer::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
+        validate_atom(native.identity_reference).map_err(|error| error.at(ErrorLayer::Identity))?;
         for path in [native.handle, native.public_key] {
-            let metadata = std::fs::symlink_metadata(path)?;
+            let metadata =
+                std::fs::symlink_metadata(path).map_err(Error::io_at(ErrorLayer::Identity))?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Identity,
                     "native identity reference must be a regular nonsymlink file",
                 ));
             }
         }
-        let handle = std::fs::canonicalize(native.handle)?;
-        let public_key = std::fs::canonicalize(native.public_key)?;
+        let handle =
+            std::fs::canonicalize(native.handle).map_err(Error::io_at(ErrorLayer::Identity))?;
+        let public_key =
+            std::fs::canonicalize(native.public_key).map_err(Error::io_at(ErrorLayer::Identity))?;
         if tool.fingerprint(&public_key)? != native.expected_fingerprint {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "native public identity does not match the selected fingerprint",
             ));
         }
@@ -256,8 +263,10 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
             version: 1,
             fingerprint,
             principal: session.record().principal.clone(),
-            handle: std::fs::canonicalize(session.key_path())?,
-            public_key: std::fs::canonicalize(session.public_path())?,
+            handle: std::fs::canonicalize(session.key_path())
+                .map_err(Error::io_at(ErrorLayer::Session))?,
+            public_key: std::fs::canonicalize(session.public_path())
+                .map_err(Error::io_at(ErrorLayer::Session))?,
             native_identity: None,
             mode: session.record().mode,
             declared_class: session.record().mode.declared_class(),
@@ -267,7 +276,10 @@ fn reconcile_enrollment(session: &mut Session, tool: &OpenSsh) -> Result<()> {
     }
     if let Some(enrollment) = &session.record().enrollment {
         enrollment.validate(tool)?;
-        let public_digest = digest(&session::read_bounded(&enrollment.public_key)?);
+        let public_digest = digest(&session::read_bounded(
+            &enrollment.public_key,
+            ErrorLayer::Identity,
+        )?);
         session.record_mut().public_key_digest = Some(public_digest);
         session.transition(Transition::IdentityObserved)?;
         session.record_mut().pending_action = "Public identity found. Publish into an explicitly selected fresh local policy; key possession is checked at first signature.".into();
@@ -286,25 +298,34 @@ pub fn publish_enrollment(
 ) -> Result<Enrollment> {
     ensure_tool(session, tool)?;
     if session.record().kind != OperationKind::Enroll {
-        return Err(Error::new(ErrorCode::Invalid, "session is not enrollment"));
+        return Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "session is not enrollment",
+        ));
     }
     reconcile_enrollment(session, tool)?;
     let enrollment = session.record().enrollment.clone().ok_or_else(|| {
         Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "no exact public identity is available",
         )
     })?;
     if session.record().stage == Stage::Published {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "enrollment already published",
         ));
     }
     if let Some(intent) = &session.record().publication {
-        if std::fs::canonicalize(policy.directory())? != intent.directory {
+        if std::fs::canonicalize(policy.directory()).map_err(Error::io_at(ErrorLayer::Policy))?
+            != intent.directory
+        {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Policy,
                 "publication target cannot change",
             ));
         }
@@ -315,26 +336,32 @@ pub fn publish_enrollment(
         session.save()?;
     }
     reconcile_publication(session, tool, true)?;
-    session
-        .record()
-        .enrollment
-        .clone()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))
+    session.record().enrollment.clone().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Session,
+            "publication identity missing",
+        )
+    })
 }
 
 #[implements("FR-004-AC-10", "FR-005-AC-5")]
 fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: bool) -> Result<()> {
     session.check_artifacts()?;
-    let enrollment = session
-        .record()
-        .enrollment
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Identity, "publication identity missing"))?;
-    let intent = session
-        .record()
-        .publication
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "publication intent missing"))?;
+    let enrollment = session.record().enrollment.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Identity,
+            ErrorLayer::Session,
+            "publication identity missing",
+        )
+    })?;
+    let intent = session.record().publication.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "publication intent missing",
+        )
+    })?;
     let result =
         LocalPolicy::new(&intent.directory).publication(tool, enrollment, intent, write_missing)?;
     if let Some(enrollment) = result {
@@ -350,6 +377,7 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
         if session.record().stage == Stage::Published {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Policy,
                 "published policy artifact disappeared",
             ));
         }
@@ -374,6 +402,7 @@ pub fn begin_request(
     {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Identity,
             "request does not select the enrolled principal and fingerprint",
         ));
     }
@@ -385,12 +414,12 @@ pub fn begin_request(
         &snapshot.enrollment.principal,
     );
     let bytes = request.signing_bytes()?;
-    session::private_dir(root)?;
-    let _request_lock = session::lock_file(&root.join("requests.lock"))?;
+    session::private_dir(root, ErrorLayer::Session)?;
+    let _request_lock = session::lock_file(&root.join("requests.lock"), ErrorLayer::Session)?;
     let request_digest = digest(&bytes);
     let claim = session::request_claim_path(root, &request_digest);
     if std::fs::symlink_metadata(&claim).is_ok() {
-        return Err(Error::new(ErrorCode::Interrupted, "this exact request already has a session; use status/resume instead of signing it again"));
+        return Err(Error::new(ErrorCode::Interrupted, ErrorLayer::Session, "this exact request already has a session; use status/resume instead of signing it again"));
     }
     record.request_digest = Some(request_digest);
     record.request = Some(request);
@@ -399,15 +428,24 @@ pub fn begin_request(
         &record
             .enrollment
             .as_ref()
-            .ok_or_else(|| Error::new(ErrorCode::Identity, "identity missing"))?
+            .ok_or_else(|| {
+                Error::new(ErrorCode::Identity, ErrorLayer::Session, "identity missing")
+            })?
             .public_key,
+        ErrorLayer::Identity,
     )?));
     record.session_id = Uuid::new_v4();
-    session::write_new(&claim, record.session_id.to_string().as_bytes())?;
+    session::write_new(
+        &claim,
+        record.session_id.to_string().as_bytes(),
+        ErrorLayer::Session,
+    )?;
     #[cfg(unix)]
-    std::fs::File::open(root)?.sync_all()?;
+    std::fs::File::open(root)
+        .and_then(|directory| directory.sync_all())
+        .map_err(Error::io_at(ErrorLayer::Session))?;
     let session = Session::create(root, record)?;
-    session::write_new(&session.payload_path(), &bytes)?;
+    session::write_new(&session.payload_path(), &bytes, ErrorLayer::Session)?;
     Ok(session)
 }
 #[implements("FR-004-AC-8")]
@@ -420,6 +458,7 @@ fn ensure_tool(session: &Session, tool: &OpenSsh) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Tool,
             "selected tool differs from session provenance",
         ));
     }
@@ -508,6 +547,7 @@ fn expected_key_type(tool: &OpenSsh, enrollment: &Enrollment) -> Result<Option<K
     }
     Err(Error::new(
         ErrorCode::Unavailable,
+        ErrorLayer::Tool,
         format!(
             "selected ssh-keygen {} cannot read the enrolled public key {}: \
              it does not support the key type or the file is damaged",
@@ -613,6 +653,7 @@ fn inspect_sign_session(
     if session.record().enrollment.as_ref() != Some(&policy.snapshot()?.enrollment) {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Policy,
             "current policy differs from immutable session identity",
         ));
     }
@@ -663,13 +704,24 @@ fn apply_sign_observation(
 #[implements("FR-006-AC-5")]
 pub fn response(session: &Session) -> Result<Response> {
     session.check_artifacts()?;
-    let request = session
-        .record()
-        .request
-        .clone()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "session has no signing request"))?;
-    let signature = String::from_utf8(session::read_private(&session.signature_path())?)
-        .map_err(|_| Error::new(ErrorCode::Invalid, "signature must be ASCII OpenSSH text"))?;
+    let request = session.record().request.clone().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "session has no signing request",
+        )
+    })?;
+    let signature = String::from_utf8(session::read_private(
+        &session.signature_path(),
+        ErrorLayer::Session,
+    )?)
+    .map_err(|_| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "signature must be ASCII OpenSSH text",
+        )
+    })?;
     let response = Response {
         version: 1,
         request,
@@ -688,13 +740,15 @@ fn seal_owned(session: &Session) -> Result<()> {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
+                    ErrorLayer::Session,
                     "owned artifact has unexpected type",
                 ));
             }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(Error::io_at(ErrorLayer::Session))?;
             }
         }
     }
@@ -732,6 +786,7 @@ pub fn export(
     if session.record().stage != Stage::Verified {
         return Err(Error::new(
             ErrorCode::Interrupted,
+            ErrorLayer::Session,
             "only verified signatures can export public evidence",
         ));
     }
@@ -750,11 +805,13 @@ pub fn export(
 }
 /// Full safe renderer used before handing a local terminal to OpenSSH.
 pub fn signing_text(session: &Session) -> Result<String> {
-    let request = session
-        .record()
-        .request
-        .as_ref()
-        .ok_or_else(|| Error::new(ErrorCode::Invalid, "no request to display"))?;
+    let request = session.record().request.as_ref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Session,
+            "no request to display",
+        )
+    })?;
     render(&request.statement, Profile::FullV1)
 }
 

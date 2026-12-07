@@ -19,7 +19,7 @@ use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
 #[cfg(feature = "runtime")]
 use crate::statement::validate_atom;
 #[cfg(feature = "runtime")]
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Available OpenSSH signing routes; these are declarations, not attestations.
 #[cfg(feature = "runtime")]
@@ -381,11 +381,16 @@ impl OpenSsh {
     #[implements("FR-005-AC-1")]
     pub fn new(path: &Path) -> Result<Self> {
         let path = std::fs::canonicalize(path).map_err(|_| {
-            Error::new(ErrorCode::Unavailable, "selected ssh-keygen is unavailable")
+            Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "selected ssh-keygen is unavailable",
+            )
         })?;
         if !path.is_file() {
             return Err(Error::new(
                 ErrorCode::Unavailable,
+                ErrorLayer::Tool,
                 "selected ssh-keygen is not a file",
             ));
         }
@@ -447,8 +452,13 @@ impl OpenSsh {
     /// Ask OpenSSH to fingerprint a public file, without reading private bytes.
     #[implements("FR-005-AC-3")]
     pub fn fingerprint(&self, public: &Path) -> Result<String> {
-        self.try_fingerprint(public)?
-            .ok_or_else(|| Error::new(ErrorCode::Identity, "OpenSSH rejected the public identity"))
+        self.try_fingerprint(public)?.ok_or_else(|| {
+            Error::new(
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "OpenSSH rejected the public identity",
+            )
+        })
     }
     /// `None` when the tool does not read the file as a public key. Output that
     /// names more or less than one fingerprint is an identity failure.
@@ -469,6 +479,7 @@ impl OpenSsh {
             }
             _ => Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "OpenSSH public fingerprint is ambiguous",
             )),
         }
@@ -478,7 +489,7 @@ impl OpenSsh {
     /// provider and never prompts.
     #[implements("FR-005-AC-6")]
     pub fn key_type_support(&self, key_type: KeyType) -> Result<KeySupport> {
-        let directory = tempfile::tempdir()?;
+        let directory = tempfile::tempdir().map_err(Error::io_at(ErrorLayer::Tool))?;
         let command = self.probe_command(key_type, directory.path());
         let (exit, _, stderr) = self.capture(command)?;
         Ok(classify_probe(key_type, exit, &stderr))
@@ -516,7 +527,7 @@ impl OpenSsh {
                 )
             }
         };
-        let mut error = Error::new(ErrorCode::Unavailable, message);
+        let mut error = Error::new(ErrorCode::Unavailable, ErrorLayer::Tool, message);
         error.context.insert("capability".into(), name.into());
         error
             .context
@@ -534,6 +545,7 @@ impl OpenSsh {
         let Some(key_type) = mode.key_type() else {
             return Err(Error::new(
                 ErrorCode::Unqualified,
+                ErrorLayer::Provider,
                 "native identity creation is unavailable; import an exact existing identity",
             ));
         };
@@ -542,6 +554,7 @@ impl OpenSsh {
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Session,
                 "key artifacts already exist; generation will not overwrite",
             ));
         }
@@ -588,6 +601,7 @@ impl OpenSsh {
         if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Session,
                 "signature already exists; signing will not replay",
             ));
         }
@@ -600,6 +614,7 @@ impl OpenSsh {
             if !cfg!(target_os = "macos") {
                 return Err(Error::new(
                     ErrorCode::Unqualified,
+                    ErrorLayer::Provider,
                     "native provider requires measured macOS route",
                 ));
             }
@@ -621,6 +636,7 @@ impl OpenSsh {
         if self.expired(Instant::now()) {
             return Err(Error::new(
                 ErrorCode::Timeout,
+                ErrorLayer::Tool,
                 "OpenSSH operation deadline expired before start",
             ));
         }
@@ -632,6 +648,7 @@ impl OpenSsh {
                 {
                     return Err(Error::new(
                         ErrorCode::Terminal,
+                        ErrorLayer::Terminal,
                         "secret prompts require a local terminal",
                     ));
                 }
@@ -644,6 +661,7 @@ impl OpenSsh {
                 if mode != SignerMode::Software {
                     return Err(Error::new(
                         ErrorCode::Unqualified,
+                        ErrorLayer::Terminal,
                         "batch mode is limited to unencrypted software fixtures",
                     ));
                 }
@@ -656,6 +674,7 @@ impl OpenSsh {
         let mut child = ReapedChild(command.spawn().map_err(|_| {
             Error::new(
                 ErrorCode::Unavailable,
+                ErrorLayer::Tool,
                 "OpenSSH signing command could not start",
             )
         })?);
@@ -665,16 +684,17 @@ impl OpenSsh {
                 if self.expired(started) {
                     return Err(Error::new(
                         ErrorCode::Timeout,
+                        ErrorLayer::Tool,
                         "OpenSSH batch operation exceeded its deadline",
                     ));
                 }
-                if let Some(status) = child.0.try_wait()? {
+                if let Some(status) = child.0.try_wait().map_err(Error::io_at(ErrorLayer::Tool))? {
                     break status;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
         } else {
-            child.0.wait()?
+            child.0.wait().map_err(Error::io_at(ErrorLayer::Tool))?
         };
         Ok(status.code())
     }
@@ -704,6 +724,7 @@ impl OpenSsh {
         if !is_fingerprint(expected_fingerprint) {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Identity,
                 "invalid expected fingerprint",
             ));
         }
@@ -736,6 +757,7 @@ impl OpenSsh {
             {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Request,
                     "raw verification arguments must be nonempty, NUL-free and bounded",
                 ));
             }
@@ -746,21 +768,22 @@ impl OpenSsh {
         {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Request,
                 "verification input exceeds protocol bounds",
             ));
         }
-        let directory = tempfile::tempdir()?;
+        let directory = tempfile::tempdir().map_err(Error::io_at(ErrorLayer::Tool))?;
         let message = directory.path().join("payload");
         let sig = directory.path().join("signature");
         let policy = directory.path().join("allowed-signers");
-        crate::session::write_new(&message, payload)?;
-        crate::session::write_new(&sig, signature)?;
-        crate::session::write_new(&policy, allowed_signers)?;
+        crate::session::write_new(&message, payload, ErrorLayer::Tool)?;
+        crate::session::write_new(&sig, signature, ErrorLayer::Tool)?;
+        crate::session::write_new(&policy, allowed_signers, ErrorLayer::Tool)?;
         let mut check = self.command();
         check
             .args(["-Y", "check-novalidate", "-vv", "-n", namespace, "-s"])
             .arg(&sig)
-            .stdin(File::open(&message)?);
+            .stdin(File::open(&message).map_err(Error::io_at(ErrorLayer::Tool))?);
         let (check_exit, check_stdout, check_stderr) = self.capture(check)?;
         let mut verify = self.command();
         verify
@@ -768,7 +791,7 @@ impl OpenSsh {
             .arg(policy)
             .args(["-I", principal, "-n", namespace, "-s"])
             .arg(sig)
-            .stdin(File::open(message)?);
+            .stdin(File::open(message).map_err(Error::io_at(ErrorLayer::Tool))?);
         let (verify_exit, stdout, stderr) = self.capture(verify)?;
         let fingerprint = if verify_exit == Some(0) {
             successful_fingerprint(&stdout, principal, namespace)
@@ -803,22 +826,27 @@ impl OpenSsh {
         if self.expired(Instant::now()) {
             return Err(Error::new(
                 ErrorCode::Timeout,
+                ErrorLayer::Tool,
                 "OpenSSH operation deadline expired before start",
             ));
         }
-        let mut stdout = tempfile::tempfile()?;
-        let mut stderr = tempfile::tempfile()?;
+        let storage = Error::io_at(ErrorLayer::Tool);
+        let mut stdout = tempfile::tempfile().map_err(&storage)?;
+        let mut stderr = tempfile::tempfile().map_err(&storage)?;
         command
-            .stdout(stdout.try_clone()?)
-            .stderr(stderr.try_clone()?);
-        let mut child =
-            ReapedChild(command.spawn().map_err(|_| {
-                Error::new(ErrorCode::Unavailable, "OpenSSH command could not start")
-            })?);
+            .stdout(stdout.try_clone().map_err(&storage)?)
+            .stderr(stderr.try_clone().map_err(&storage)?);
+        let mut child = ReapedChild(command.spawn().map_err(|_| {
+            Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "OpenSSH command could not start",
+            )
+        })?);
         let started = Instant::now();
         let status = loop {
-            let oversized = stdout.metadata()?.len() > self.output_limit
-                || stderr.metadata()?.len() > self.output_limit;
+            let oversized = stdout.metadata().map_err(&storage)?.len() > self.output_limit
+                || stderr.metadata().map_err(&storage)?.len() > self.output_limit;
             if oversized || self.expired(started) {
                 return Err(Error::new(
                     if oversized {
@@ -826,28 +854,30 @@ impl OpenSsh {
                     } else {
                         ErrorCode::Timeout
                     },
+                    ErrorLayer::Tool,
                     "OpenSSH verification exceeded its bound",
                 ));
             }
-            if let Some(status) = child.0.try_wait()? {
+            if let Some(status) = child.0.try_wait().map_err(&storage)? {
                 break status;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        if stdout.metadata()?.len() > self.output_limit
-            || stderr.metadata()?.len() > self.output_limit
+        if stdout.metadata().map_err(&storage)?.len() > self.output_limit
+            || stderr.metadata().map_err(&storage)?.len() > self.output_limit
         {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Tool,
                 "OpenSSH output exceeds its bound",
             ));
         }
-        stdout.rewind()?;
-        stderr.rewind()?;
+        stdout.rewind().map_err(&storage)?;
+        stderr.rewind().map_err(&storage)?;
         let mut out = Vec::new();
         let mut err = Vec::new();
-        stdout.read_to_end(&mut out)?;
-        stderr.read_to_end(&mut err)?;
+        stdout.read_to_end(&mut out).map_err(&storage)?;
+        stderr.read_to_end(&mut err).map_err(&storage)?;
         Ok((status.code(), out, err))
     }
 }

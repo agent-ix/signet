@@ -55,7 +55,11 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
             &fixture.policy,
             CompletionEvidence::unknown(
                 Some(0),
-                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+                Error::new(
+                    ErrorCode::Cancelled,
+                    ix_signet::ErrorLayer::Request,
+                    "operator cancelled",
+                ),
             )
             .with_operator_action(OperatorAction::CancelAttempted),
         )
@@ -94,7 +98,12 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
     )
     .is_err());
     assert_eq!(other.record().stage, Stage::NotStarted);
-    session::write_new(&first.signature_path(), b"unobserved signature").unwrap();
+    session::write_new(
+        &first.signature_path(),
+        b"unobserved signature",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let before = std::fs::read(first.directory().join("session.json")).unwrap();
     assert_eq!(
         workflow::sign(
@@ -116,7 +125,12 @@ fn common_admission_refuses_existing_signature_drift_and_other_session_selection
         std::fs::read(first.directory().join("session.json")).unwrap(),
         before
     );
-    session::atomic_write(&other.payload_path(), b"mutated").unwrap();
+    session::atomic_write(
+        &other.payload_path(),
+        b"mutated",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         workflow::prepare_sign(&other, &fixture.tool, &fixture.policy)
             .unwrap_err()
@@ -187,7 +201,11 @@ fn completion_save_failure_reports_storage_and_preserves_original_failure_code()
             &fixture.policy,
             CompletionEvidence::unknown(
                 Some(0),
-                Error::new(ErrorCode::Cancelled, "operator cancelled"),
+                Error::new(
+                    ErrorCode::Cancelled,
+                    ix_signet::ErrorLayer::Request,
+                    "operator cancelled",
+                ),
             ),
         )
         .unwrap_err();
@@ -221,7 +239,11 @@ fn guarded_deadline_keeps_explicit_operator_report_and_known_exit() {
         CompletionEvidence::observed(Some(0)).with_operator_action(OperatorAction::Confirmed);
     let error = ticket
         .complete_guarded(&fixture.tool, &fixture.policy, evidence, &|| {
-            Err(Error::new(ErrorCode::Timeout, "phase deadline expired"))
+            Err(Error::new(
+                ErrorCode::Timeout,
+                ix_signet::ErrorLayer::Tool,
+                "phase deadline expired",
+            ))
         })
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Timeout);

@@ -33,9 +33,19 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let key = SoftwareKey::generate().unwrap();
         let public = directory.path().join("policy.pub");
-        session::write_new(&public, key.public_key().unwrap().as_bytes()).unwrap();
+        session::write_new(
+            &public,
+            key.public_key().unwrap().as_bytes(),
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         let handle = directory.path().join("reference-only");
-        session::write_new(&handle, b"software key lives only in memory").unwrap();
+        session::write_new(
+            &handle,
+            b"software key lives only in memory",
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
         let fingerprint = tool.fingerprint(&public).unwrap();
         let allowed = format!("operator {}\n", key.public_key().unwrap()).into_bytes();

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::openssh::{AuthenticatorClass, OpenSsh, SignerMode};
 use crate::session::{private_dir, read_bounded, read_private, PublicationIntent};
 use crate::statement::{decode, digest, is_fingerprint, validate_atom, validate_text};
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Private enrollment reference keyed by exact public fingerprint.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -39,7 +39,7 @@ impl Enrollment {
     /// Check one actual key against its enrollment reference.
     #[implements("FR-005-AC-3", "FR-004-AC-3")]
     pub fn validate(&self, tool: &OpenSsh) -> Result<()> {
-        validate_atom(&self.principal)?;
+        validate_atom(&self.principal).map_err(|error| error.at(ErrorLayer::Identity))?;
         if self.version != 1
             || !is_fingerprint(&self.fingerprint)
             || self.declared_class != self.mode.declared_class()
@@ -48,6 +48,7 @@ impl Enrollment {
         {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "enrollment version, class or exact paths invalid",
             ));
         }
@@ -55,14 +56,16 @@ impl Enrollment {
             let reference = self.native_identity.as_deref().ok_or_else(|| {
                 Error::new(
                     ErrorCode::Identity,
+                    ErrorLayer::Identity,
                     "native enrollment needs an exact identity reference",
                 )
             })?;
-            validate_atom(reference)?;
+            validate_atom(reference).map_err(|error| error.at(ErrorLayer::Identity))?;
         }
         let missing = || {
             Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "enrolled identity reference is absent or inaccessible",
             )
         };
@@ -75,12 +78,14 @@ impl Enrollment {
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Identity,
                 "identity reference must not be a symlink",
             ));
         }
         if tool.fingerprint(&self.public_key)? != self.fingerprint {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Identity,
                 "public identity differs from enrollment",
             ));
         }
@@ -121,19 +126,21 @@ impl LocalPolicy {
         tool: &OpenSsh,
         enrollment: &Enrollment,
     ) -> Result<PublicationIntent> {
-        private_dir(&self.directory)?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+        private_dir(&self.directory, ErrorLayer::Policy)?;
+        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
         if std::fs::symlink_metadata(self.directory.join("enrollment.json")).is_ok()
             || std::fs::symlink_metadata(self.directory.join("allowed-signers")).is_ok()
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
+                ErrorLayer::Policy,
                 "policy exists; select a new policy directory to enroll another identity",
             ));
         }
         let (allowed, _) = policy_bytes(tool, enrollment)?;
         Ok(PublicationIntent {
-            directory: std::fs::canonicalize(&self.directory)?,
+            directory: std::fs::canonicalize(&self.directory)
+                .map_err(Error::io_at(ErrorLayer::Policy))?,
             allowed_signers_digest: digest(&allowed),
         })
     }
@@ -145,22 +152,27 @@ impl LocalPolicy {
         intent: &PublicationIntent,
         write_missing: bool,
     ) -> Result<Option<Enrollment>> {
-        crate::session::check_private(&self.directory, true)?;
-        if std::fs::canonicalize(&self.directory)? != intent.directory {
+        crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        if std::fs::canonicalize(&self.directory).map_err(Error::io_at(ErrorLayer::Policy))?
+            != intent.directory
+        {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Policy,
                 "publication destination differs from durable intent",
             ));
         }
-        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
         let (allowed, published) = policy_bytes(tool, enrollment)?;
         if digest(&allowed) != intent.allowed_signers_digest {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Policy,
                 "publication identity differs from durable intent",
             ));
         }
-        let metadata = serde_json::to_vec_pretty(&published)?;
+        let metadata =
+            serde_json::to_vec_pretty(&published).map_err(Error::json_at(ErrorLayer::Policy))?;
         let mut missing = Vec::new();
         for (name, expected) in [
             ("allowed-signers", allowed.as_slice()),
@@ -169,9 +181,10 @@ impl LocalPolicy {
             let path = self.directory.join(name);
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {
-                    if read_private(&path)? != expected {
+                    if read_private(&path, ErrorLayer::Policy)? != expected {
                         return Err(Error::new(
                             ErrorCode::Artifact,
+                            ErrorLayer::Policy,
                             "publication artifact differs; refusing overwrite",
                         ));
                     }
@@ -179,27 +192,36 @@ impl LocalPolicy {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     missing.push((path, expected));
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(Error::io_at(ErrorLayer::Policy)(error)),
             }
         }
         if write_missing {
             for (path, expected) in &missing {
-                crate::session::write_new(path, expected)?;
+                crate::session::write_new(path, expected, ErrorLayer::Policy)?;
             }
             #[cfg(unix)]
-            std::fs::File::open(&self.directory)?.sync_all()?;
+            std::fs::File::open(&self.directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(Error::io_at(ErrorLayer::Policy))?;
         }
         Ok((write_missing || missing.is_empty()).then_some(published))
     }
 }
 fn policy_bytes(tool: &OpenSsh, enrollment: &Enrollment) -> Result<(Vec<u8>, Enrollment)> {
     enrollment.validate(tool)?;
-    let public = String::from_utf8(read_bounded(&enrollment.public_key)?)
-        .map_err(|_| Error::new(ErrorCode::Identity, "public identity is not text"))?;
+    let public = String::from_utf8(read_bounded(&enrollment.public_key, ErrorLayer::Identity)?)
+        .map_err(|_| {
+            Error::new(
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "public identity is not text",
+            )
+        })?;
     let public = public.trim_end_matches(['\r', '\n']);
     if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
         return Err(Error::new(
             ErrorCode::Identity,
+            ErrorLayer::Identity,
             "public identity must contain one ASCII OpenSSH record",
         ));
     }
@@ -216,6 +238,7 @@ fn policy_bytes(tool: &OpenSsh, enrollment: &Enrollment) -> Result<(Vec<u8>, Enr
 fn policy_refusal() -> Error {
     Error::new(
         ErrorCode::Identity,
+        ErrorLayer::Policy,
         "local trust policy is absent, malformed or inaccessible",
     )
 }
@@ -228,7 +251,7 @@ impl LocalPolicy {
         match std::fs::symlink_metadata(&self.directory) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(policy_refusal()),
-            Ok(_) => crate::session::check_private(&self.directory, true)
+            Ok(_) => crate::session::check_private(&self.directory, true, ErrorLayer::Policy)
                 .map_err(|_| policy_refusal())?,
         }
         let mut absent = 0;
@@ -248,10 +271,14 @@ impl LocalPolicy {
     fn read_snapshot(&self) -> Result<IdentitySnapshot> {
         let refusal = policy_refusal;
         let allowed_signers =
-            read_private(&self.directory.join("allowed-signers")).map_err(|_| refusal())?;
-        let enrollment: Enrollment =
-            decode(&read_private(&self.directory.join("enrollment.json")).map_err(|_| refusal())?)
+            read_private(&self.directory.join("allowed-signers"), ErrorLayer::Policy)
                 .map_err(|_| refusal())?;
+        let enrollment: Enrollment = decode(
+            &read_private(&self.directory.join("enrollment.json"), ErrorLayer::Policy)
+                .map_err(|_| refusal())?,
+            ErrorLayer::Policy,
+        )
+        .map_err(|_| refusal())?;
         validate_atom(&enrollment.principal).map_err(|_| refusal())?;
         validate_text(&enrollment.allowed_signers_digest).map_err(|_| refusal())?;
         if enrollment.version != 1
@@ -261,6 +288,7 @@ impl LocalPolicy {
         {
             return Err(Error::new(
                 ErrorCode::Identity,
+                ErrorLayer::Policy,
                 "local trust metadata is not bound to allowed-signers",
             ));
         }
@@ -273,8 +301,9 @@ impl LocalPolicy {
 impl IdentityPolicy for LocalPolicy {
     #[implements("FR-005-AC-3", "FR-007-AC-9")]
     fn snapshot(&self) -> Result<IdentitySnapshot> {
-        crate::session::check_private(&self.directory, true).map_err(|_| policy_refusal())?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"))?;
+        crate::session::check_private(&self.directory, true, ErrorLayer::Policy)
+            .map_err(|_| policy_refusal())?;
+        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
         self.read_snapshot()
     }
 }

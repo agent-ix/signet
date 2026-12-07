@@ -28,7 +28,12 @@ fn store_checkpoint(
     let mut record = session.record().clone();
     change(&mut record);
     drop(session);
-    session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&record).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     (root, id)
 }
 #[test]
@@ -167,7 +172,12 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
 fn artifact_identity_and_version_mismatches_refuse() {
     let fixture = Fixture::new();
     let mut signed = fixture.signed();
-    session::atomic_write(&signed.payload_path(), b"{}").unwrap();
+    session::atomic_write(
+        &signed.payload_path(),
+        b"{}",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         workflow::resume(&mut signed, &fixture.tool, &fixture.policy)
             .unwrap_err()
@@ -175,7 +185,12 @@ fn artifact_identity_and_version_mismatches_refuse() {
         ErrorCode::Artifact
     );
     let mut signed = fixture.signed();
-    session::atomic_write(&signed.signature_path(), b"changed").unwrap();
+    session::atomic_write(
+        &signed.signature_path(),
+        b"changed",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         workflow::resume(&mut signed, &fixture.tool, &fixture.policy)
             .unwrap_err()
@@ -207,7 +222,12 @@ fn artifact_identity_and_version_mismatches_refuse() {
     let mut record = session.record().clone();
     record.version = 2;
     drop(session);
-    session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&record).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert!(Session::open(&fixture.root, id).is_err());
     let empty = LocalPolicy::new(&fixture.directory.path().join("missing-policy"));
     assert!(matches!(workflow::begin_request(
@@ -233,7 +253,7 @@ fn locks_exclude_parallel_resume_and_nonce_acceptance() {
     let request = Arc::new(fixture.request().record().request.clone().unwrap());
     let barrier = Arc::new(Barrier::new(2));
     let directory = fixture.directory.path().join("replay");
-    session::private_dir(&directory).unwrap();
+    session::private_dir(&directory, ix_signet::ErrorLayer::Session).unwrap();
     let outcomes = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..2 {
@@ -273,6 +293,7 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
     session::write_new(
         &signed.directory().join("unreviewed-attestation.bin"),
         poison.as_bytes(),
+        ix_signet::ErrorLayer::Session,
     )
     .unwrap();
     let evidence = workflow::export(&mut signed, &fixture.tool, &fixture.policy).unwrap();
@@ -308,7 +329,7 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
         let insecure = fixture.directory.path().join("insecure");
         std::fs::create_dir(&insecure).unwrap();
         std::fs::set_permissions(&insecure, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(session::private_dir(&insecure).is_err());
+        assert!(session::private_dir(&insecure, ix_signet::ErrorLayer::Session).is_err());
         let mut pending = fixture.request();
         symlink(signed.signature_path(), pending.signature_path()).unwrap();
         assert_eq!(
@@ -348,7 +369,7 @@ fn duplicate_file_requests_cannot_create_a_second_signing_operation() {
     {
         use std::os::unix::fs::symlink;
         let payload = first.directory().join("other.json");
-        session::write_new(&payload, b"message").unwrap();
+        session::write_new(&payload, b"message", ix_signet::ErrorLayer::Session).unwrap();
         symlink(
             "/nonexistent/outside-signet",
             ix_signet::openssh::signature_path(&payload),
@@ -501,7 +522,12 @@ fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
             _ => unreachable!(),
         }
         drop(pending);
-        session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        session::atomic_write(
+            &path,
+            &serde_json::to_vec(&record).unwrap(),
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         assert!(
             Session::open(&fixture.root, id).is_err(),
             "malformed checkpoint {change} accepted"
@@ -527,14 +553,14 @@ fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
     let original = std::fs::read(&public).unwrap();
     let mut changed = original.clone();
     changed.extend_from_slice(b" ");
-    session::atomic_write(&public, &changed).unwrap();
+    session::atomic_write(&public, &changed, ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         workflow::resume(&mut pending, &fixture.tool, &fixture.policy)
             .unwrap_err()
             .code,
         ErrorCode::Artifact
     );
-    session::atomic_write(&public, &original).unwrap();
+    session::atomic_write(&public, &original, ix_signet::ErrorLayer::Session).unwrap();
     workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(pending.record().stage, Stage::NotStarted);
     #[cfg(unix)]
@@ -555,15 +581,21 @@ fn manifest_kind_identity_tool_and_observed_artifacts_are_protected() {
         let lock = fixture.directory.path().join("dangling-lock");
         symlink(&outside, &lock).unwrap();
         assert_eq!(
-            session::lock_file(&lock).unwrap_err().code,
+            session::lock_file(&lock, ix_signet::ErrorLayer::Session)
+                .unwrap_err()
+                .code,
             ErrorCode::Artifact
         );
         let checkpoint = fixture.directory.path().join("dangling-checkpoint");
         symlink(&outside, &checkpoint).unwrap();
         assert_eq!(
-            session::atomic_write(&checkpoint, b"must not write")
-                .unwrap_err()
-                .code,
+            session::atomic_write(
+                &checkpoint,
+                b"must not write",
+                ix_signet::ErrorLayer::Session
+            )
+            .unwrap_err()
+            .code,
             ErrorCode::Artifact
         );
         assert!(!outside.exists());
@@ -603,7 +635,7 @@ fn interrupted_publication_reconciles_exact_intent_without_implicit_writes() {
     assert_eq!(interrupted.record().stage, Stage::Publishing);
     assert!(!selected_dir.join("enrollment.json").exists());
     let wrong_dir = fixture.directory.path().join("different-policy");
-    session::private_dir(&wrong_dir).unwrap();
+    session::private_dir(&wrong_dir, ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         workflow::publish_enrollment(
             &mut interrupted,
@@ -635,7 +667,12 @@ fn interrupted_publication_reconciles_exact_intent_without_implicit_writes() {
     });
     workflow::resume(&mut complete, &fixture.tool, &selected).unwrap();
     assert_eq!(complete.record().stage, Stage::Published);
-    session::atomic_write(&selected_dir.join("allowed-signers"), b"wrong bytes").unwrap();
+    session::atomic_write(
+        &selected_dir.join("allowed-signers"),
+        b"wrong bytes",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         workflow::resume(&mut complete, &fixture.tool, &selected)
             .unwrap_err()
@@ -672,14 +709,24 @@ fn replay_pruning_never_allows_clock_rollback_or_live_nonce_eviction() {
     assert_eq!(persisted["entries"].as_array().unwrap().len(), 1);
     let mut malformed = persisted.clone();
     malformed["version"] = 2.into();
-    session::atomic_write(&path, &serde_json::to_vec(&malformed).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&malformed).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     assert_eq!(
         store.consume(&later, "local", 250).unwrap_err().code,
         ErrorCode::Invalid
     );
     let entries = (0..8192).map(|i| serde_json::json!({"key":ix_signet::statement::digest(i.to_string().as_bytes()),"expires_at":400})).collect::<Vec<_>>();
     let full = serde_json::json!({"version":1,"high_water":250,"entries":entries});
-    session::atomic_write(&path, &serde_json::to_vec(&full).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&full).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let mut next = fixture.statement();
     next.issued_at = 200;
     next.expires_at = Some(400);
@@ -710,13 +757,18 @@ fn malformed_policy_and_changed_tool_version_refuse_before_an_attempt() {
             "extra" => true.into(),
             _ => unreachable!(),
         };
-        session::atomic_write(&path, &serde_json::to_vec(&malformed).unwrap()).unwrap();
+        session::atomic_write(
+            &path,
+            &serde_json::to_vec(&malformed).unwrap(),
+            ix_signet::ErrorLayer::Session,
+        )
+        .unwrap();
         assert!(
             matches!(fixture.policy.snapshot(),Err(error) if error.code==ErrorCode::Identity),
             "malformed trust field {field} was not an identity refusal"
         );
     }
-    session::atomic_write(&path, &original).unwrap();
+    session::atomic_write(&path, &original, ix_signet::ErrorLayer::Session).unwrap();
     let pending = fixture.request();
     let mut altered = rewrite_checkpoint(pending, |r| {
         r.provenance.version = "different tool version".into()
@@ -809,6 +861,7 @@ fn a_preclaim_orphan_cannot_sign_after_another_session_claims_the_request() {
             .root
             .join(format!("request-{}", digest.trim_start_matches("sha256:"))),
         reserved_id.to_string().as_bytes(),
+        ix_signet::ErrorLayer::Session,
     )
     .unwrap();
     assert!(

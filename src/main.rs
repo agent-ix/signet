@@ -19,7 +19,7 @@ use ix_signet::{
     session::{self, OperatorAction, ReplayStore, Session, SessionRecord},
     statement::{self, Profile, Request, Response},
     workflow::{self, EvidenceExport, PublicVerification, SetupReport},
-    Error, ErrorCode, Result,
+    Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -210,21 +210,36 @@ enum Output {
 fn settings(cli: &Cli) -> Result<Settings> {
     let file: FileConfig = if let Some(path) = &cli.config {
         if std::fs::metadata(path)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "named config is missing"))?
+            .map_err(|_| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "named config is missing",
+                )
+            })?
             .len()
             > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX)
         {
             return Err(Error::new(
                 ErrorCode::Oversized,
+                ErrorLayer::Request,
                 "config exceeds input bound",
             ));
         }
-        match config::load_json(path)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "named JSON config is malformed"))?
-        {
+        match config::load_json(path).map_err(|_| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "named JSON config is malformed",
+            )
+        })? {
             config::Loaded::Present(value) => value,
             config::Loaded::Absent => {
-                return Err(Error::new(ErrorCode::Invalid, "named config is missing"))
+                return Err(Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Request,
+                    "named config is missing",
+                ))
             }
         }
     } else {
@@ -267,13 +282,17 @@ fn prompt(cli: &Cli, batch: bool) -> Result<PromptMode> {
         || !streams::stdout_is_terminal()
         || !streams::stderr_is_terminal()
     {
-        return Err(Error::new(ErrorCode::Unqualified, "human signing requires a local terminal; --batch-fixture is only for unencrypted software fixtures"));
+        return Err(Error::new(ErrorCode::Unqualified, ErrorLayer::Terminal, "human signing requires a local terminal; --batch-fixture is only for unencrypted software fixtures"));
     }
     Ok(PromptMode::LocalTerminal)
 }
 fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
     if let Some(path) = path {
-        session::write_new(path, &serde_json::to_vec_pretty(value)?)?;
+        session::write_new(
+            path,
+            &serde_json::to_vec_pretty(value).map_err(Error::json_at(ErrorLayer::Output))?,
+            ErrorLayer::Output,
+        )?;
     }
     Ok(())
 }
@@ -284,6 +303,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
     let Some(command) = &cli.command else {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Request,
             "choose a command or use a local interactive terminal",
         ));
     };
@@ -305,7 +325,11 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 Session::open(&root, *id)?
             } else {
                 let principal = principal.as_deref().ok_or_else(|| {
-                    Error::new(ErrorCode::Invalid, "enrollment principal missing")
+                    Error::new(
+                        ErrorCode::Invalid,
+                        ErrorLayer::Request,
+                        "enrollment principal missing",
+                    )
                 })?;
                 workflow::begin_enrollment(&root, &tool, *mode, principal)?
             };
@@ -322,6 +346,7 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 _ => {
                     return Err(Error::new(
                         ErrorCode::Invalid,
+                        ErrorLayer::Request,
                         "native import requires all exact identity fields",
                     ))
                 }
@@ -353,7 +378,10 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             policy: selected,
             output,
         } => {
-            let statement = statement::decode(&session::read_bounded(path)?)?;
+            let statement = statement::decode(
+                &session::read_bounded(path, ErrorLayer::Request)?,
+                ErrorLayer::Request,
+            )?;
             let session = workflow::begin_request(
                 &root,
                 &tool,
@@ -361,11 +389,13 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 statement,
                 *profile,
             )?;
-            let request = session
-                .record()
-                .request
-                .clone()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "request checkpoint missing"))?;
+            let request = session.record().request.clone().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invalid,
+                    ErrorLayer::Session,
+                    "request checkpoint missing",
+                )
+            })?;
             write_output(output, &request)?;
             Ok((
                 Output::Request(RequestResult {
@@ -388,10 +418,17 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             let mut session = if let Some(id) = id {
                 Session::open(&root, *id)?
             } else {
-                let path = path
-                    .as_ref()
-                    .ok_or_else(|| Error::new(ErrorCode::Invalid, "provide session or request"))?;
-                let request: Request = statement::decode(&session::read_bounded(path)?)?;
+                let path = path.as_ref().ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Invalid,
+                        ErrorLayer::Request,
+                        "provide session or request",
+                    )
+                })?;
+                let request: Request = statement::decode(
+                    &session::read_bounded(path, ErrorLayer::Request)?,
+                    ErrorLayer::Request,
+                )?;
                 request.validate()?;
                 workflow::begin_request(
                     &root,
@@ -402,7 +439,8 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 )?
             };
             if prompt == PromptMode::LocalTerminal {
-                streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())?;
+                streams::write_primary_stdout(workflow::signing_text(&session)?.as_bytes())
+                    .map_err(Error::io_at(ErrorLayer::Output))?;
             }
             workflow::sign(&mut session, &tool, &policy, prompt, *reported_action)?;
             let response = workflow::response(&session)?;
@@ -419,10 +457,19 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             audience,
             policy: selected,
         } => {
-            let response: Response = statement::decode(&session::read_bounded(path)?)?;
+            let response: Response = statement::decode(
+                &session::read_bounded(path, ErrorLayer::Request)?,
+                ErrorLayer::Request,
+            )?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "system clock precedes epoch"))?
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::Policy,
+                        ErrorLayer::Replay,
+                        "system clock precedes epoch",
+                    )
+                })?
                 .as_secs();
             let replay = ReplayStore::new(&settings.home.join("replay"))?;
             let report = workflow::verify(
@@ -450,8 +497,9 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             } else {
                 let mut records = Vec::new();
                 if root.exists() {
-                    for entry in std::fs::read_dir(&root)? {
-                        let entry = entry?;
+                    let storage = Error::io_at(ErrorLayer::Session);
+                    for entry in std::fs::read_dir(&root).map_err(&storage)? {
+                        let entry = entry.map_err(&storage)?;
                         if let Some(id) = entry
                             .file_name()
                             .to_str()
@@ -541,6 +589,7 @@ fn main() -> std::process::ExitCode {
             if cli.json {
                 return Err(Error::new(
                     ErrorCode::Invalid,
+                    ErrorLayer::Request,
                     "JSON mode requires a command",
                 ));
             }
@@ -555,14 +604,21 @@ fn main() -> std::process::ExitCode {
                 return Ok(Outcome::Ok);
             }
             let mut help = Vec::new();
-            Cli::command().write_help(&mut help)?;
-            streams::write_primary_stdout(&help)?;
+            let storage = Error::io_at(ErrorLayer::Output);
+            Cli::command().write_help(&mut help).map_err(&storage)?;
+            streams::write_primary_stdout(&help).map_err(&storage)?;
             return Ok(Outcome::Ok);
         }
         let (output, outcome) = execute_command(&cli, &settings)?;
-        let text = ix_cli_kit::json::encode(&output, !cli.json)
-            .map_err(|_| Error::new(ErrorCode::Invalid, "result encoding failed"))?;
-        streams::write_primary_stdout(format!("{text}\n").as_bytes())?;
+        let text = ix_cli_kit::json::encode(&output, !cli.json).map_err(|_| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Output,
+                "result encoding failed",
+            )
+        })?;
+        streams::write_primary_stdout(format!("{text}\n").as_bytes())
+            .map_err(Error::io_at(ErrorLayer::Output))?;
         Ok(outcome)
     });
     match result {

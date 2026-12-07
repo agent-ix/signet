@@ -224,7 +224,7 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
             OperatorAction::Unknown,
         )
         .unwrap();
-        session::write_new(&path, signature).unwrap();
+        session::write_new(&path, signature, ix_signet::ErrorLayer::Session).unwrap();
         ticket
             .complete(
                 &fixture.tool,
@@ -288,14 +288,24 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     // sibling ssh, and so the recorded version, is the same.
     let mut repointed = original.clone();
     repointed.provenance.keygen = incapable.path().to_owned();
-    session::atomic_write(&path, &serde_json::to_vec(&repointed).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&repointed).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
     let refused = workflow::resume(&mut pending, &incapable, &fixture.policy).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
     assert_eq!(pending.record().stage, Stage::AwaitingHuman);
     assert!(pending.record().verification.is_none());
     drop(pending);
-    session::atomic_write(&path, &serde_json::to_vec(&original).unwrap()).unwrap();
+    session::atomic_write(
+        &path,
+        &serde_json::to_vec(&original).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
     workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(pending.record().stage, Stage::Verified);
@@ -341,7 +351,7 @@ fn a_real_mldsa_signature_verifies_and_an_older_tool_reports_unavailable() {
     assert!(generates_mldsa(&capable, &key));
     let tool = OpenSsh::new(&capable).unwrap();
     let payload = directory.path().join("payload");
-    session::write_new(&payload, b"exact payload").unwrap();
+    session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         tool.sign(
             SignerMode::Software,
@@ -463,7 +473,12 @@ fn an_imported_identity_the_tool_cannot_read_is_unavailable() {
     )
     .unwrap();
     let payload = directory.path().join("payload");
-    session::write_new(&payload, &request.signing_bytes().unwrap()).unwrap();
+    session::write_new(
+        &payload,
+        &request.signing_bytes().unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     tool.sign(
         SignerMode::Software,
         &key,

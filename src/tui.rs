@@ -21,7 +21,7 @@ use crate::identity::{IdentityPolicy, LocalPolicy};
 use crate::openssh::{KeySupport, OpenSsh, PromptMode, SignerMode};
 use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
-use crate::{workflow, Error, ErrorCode, Result};
+use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
 
 mod signet_art;
 mod signet_asset;
@@ -54,16 +54,6 @@ impl From<Error> for FlowError {
         Self::Failed(error)
     }
 }
-impl From<std::io::Error> for FlowError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Failed(error.into())
-    }
-}
-impl From<serde_json::Error> for FlowError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Failed(error.into())
-    }
-}
 type FlowResult<T> = std::result::Result<T, FlowError>;
 
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
@@ -84,6 +74,7 @@ impl TerminalOwner {
         .map_err(|_| {
             Error::new(
                 ErrorCode::Terminal,
+                ErrorLayer::Terminal,
                 "cannot install terminal cancellation guard",
             )
         })?;
@@ -199,6 +190,7 @@ impl TerminalOwner {
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         break Err(Error::new(
                             ErrorCode::Storage,
+                            ErrorLayer::Terminal,
                             "worker ended without a result",
                         ))
                     }
@@ -269,8 +261,9 @@ impl TerminalOwner {
     fn select_session(&mut self, app: &mut Dashboard, root: &Path) -> FlowResult<Uuid> {
         let mut ids = Vec::new();
         if root.exists() {
-            for entry in std::fs::read_dir(root)? {
-                let entry = entry?;
+            let storage = Error::io_at(ErrorLayer::Session);
+            for entry in std::fs::read_dir(root).map_err(&storage)? {
+                let entry = entry.map_err(&storage)?;
                 if let Some(id) = entry
                     .file_name()
                     .to_str()
@@ -284,6 +277,7 @@ impl TerminalOwner {
         if ids.is_empty() {
             return Err(Error::new(
                 ErrorCode::Interrupted,
+                ErrorLayer::Session,
                 "No sessions yet. Enroll a signer, then create a request.",
             )
             .into());
@@ -295,9 +289,14 @@ impl TerminalOwner {
             "Choose a session (resume never repeats signing)",
             &refs,
         )?;
-        ids.get(selected)
-            .copied()
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "session selection unavailable").into())
+        ids.get(selected).copied().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Session,
+                "session selection unavailable",
+            )
+            .into()
+        })
     }
 }
 impl Drop for TerminalOwner {
@@ -314,7 +313,11 @@ impl Drop for TerminalOwner {
     }
 }
 fn terminal_error(_: io::Error) -> Error {
-    Error::new(ErrorCode::Terminal, "terminal operation failed")
+    Error::new(
+        ErrorCode::Terminal,
+        ErrorLayer::Terminal,
+        "terminal operation failed",
+    )
 }
 #[implements("FR-007-AC-9")]
 fn overview(home: &Path) -> (Screen, usize) {
@@ -704,7 +707,13 @@ fn action_flow(
             )?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "system clock precedes epoch"))?
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::Policy,
+                        ErrorLayer::Replay,
+                        "system clock precedes epoch",
+                    )
+                })?
                 .as_secs();
             let statement = Statement {
                 version: 1,
@@ -794,7 +803,12 @@ fn action_flow(
                         "Reverifying and selecting public evidence fields…",
                         || workflow::export(&mut session, tool, &policy),
                     )?;
-                    session::write_new(Path::new(&path), &serde_json::to_vec_pretty(&evidence)?)?;
+                    session::write_new(
+                        Path::new(&path),
+                        &serde_json::to_vec_pretty(&evidence)
+                            .map_err(Error::json_at(ErrorLayer::Output))?,
+                        ErrorLayer::Output,
+                    )?;
                     return Ok(Screen::new(ScreenKind::Evidence, "Public evidence exported", vec![
                         field("Output", path), Section::Text("Only allowlisted request, signature and observations were included.".into()),
                         Section::Note("Keep local trust anchors independently.".into()),
@@ -807,11 +821,20 @@ fn action_flow(
         4 => {
             let path = owner.ask(app, "Public response JSON file path", "")?;
             let audience = owner.ask(app, "Independently expected audience", "local")?;
-            let response = crate::statement::decode(&session::read_bounded(Path::new(&path))?)?;
+            let response = crate::statement::decode(
+                &session::read_bounded(Path::new(&path), ErrorLayer::Request)?,
+                ErrorLayer::Request,
+            )?;
             let replay = ReplayStore::new(&home.join("replay"))?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::new(ErrorCode::Policy, "clock precedes epoch"))?
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::Policy,
+                        ErrorLayer::Replay,
+                        "clock precedes epoch",
+                    )
+                })?
                 .as_secs();
             let report = owner.progress(
                 app,
@@ -820,7 +843,12 @@ fn action_flow(
             )?;
             Ok(verification_screen(&report))
         }
-        _ => Err(Error::new(ErrorCode::Invalid, "unknown workflow action").into()),
+        _ => Err(Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Request,
+            "unknown workflow action",
+        )
+        .into()),
     }
 }
 
@@ -832,7 +860,7 @@ mod tests {
 
     fn configured(home: &Path) -> LocalPolicy {
         let directory = home.join("policy");
-        session::private_dir(&directory).unwrap();
+        session::private_dir(&directory, ErrorLayer::Policy).unwrap();
         let allowed = b"public-policy-fixture";
         let enrollment = crate::identity::Enrollment {
             version: 1,
@@ -848,9 +876,15 @@ mod tests {
         session::write_new(
             &directory.join("enrollment.json"),
             &serde_json::to_vec(&enrollment).unwrap(),
+            ErrorLayer::Policy,
         )
         .unwrap();
-        session::write_new(&directory.join("allowed-signers"), allowed).unwrap();
+        session::write_new(
+            &directory.join("allowed-signers"),
+            allowed,
+            ErrorLayer::Policy,
+        )
+        .unwrap();
         LocalPolicy::new(&directory)
     }
 
@@ -933,7 +967,7 @@ mod tests {
             );
         }
         let home = tempfile::tempdir().unwrap();
-        session::private_dir(&home.path().join("policy")).unwrap();
+        session::private_dir(&home.path().join("policy"), ErrorLayer::Policy).unwrap();
         assert!(LocalPolicy::new(&home.path().join("policy"))
             .inspect()
             .unwrap()
@@ -1089,7 +1123,7 @@ mod tests {
         ] {
             // A workflow/device error, even one named Cancelled, is never UI Back.
             let result = finish_action(
-                Err(Error::new(code, "retained device outcome").into()),
+                Err(Error::new(code, ErrorLayer::Device, "retained device outcome").into()),
                 home.path(),
                 &mut selected,
             );

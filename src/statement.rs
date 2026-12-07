@@ -6,7 +6,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Largest exact integer accepted by the JCS statement protocol.
 pub const MAX_TIME: u64 = 9_007_199_254_740_991;
@@ -162,6 +162,7 @@ impl Statement {
         {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Request,
                 "invalid statement version, digest, fingerprint or time",
             ));
         }
@@ -177,6 +178,7 @@ impl Statement {
         if self.purpose.single_use() && (self.nonce.is_none() || self.expires_at.is_none()) {
             return Err(Error::new(
                 ErrorCode::Policy,
+                ErrorLayer::Request,
                 "single-use requests require nonce and expiry",
             ));
         }
@@ -192,6 +194,7 @@ impl Statement {
         {
             return Err(Error::new(
                 ErrorCode::Policy,
+                ErrorLayer::Request,
                 "audience or acceptance window does not match",
             ));
         }
@@ -256,6 +259,7 @@ impl Request {
         if self.version != 1 || self.binding.renderer_version != 1 {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Request,
                 "unsupported request or renderer version",
             ));
         }
@@ -263,6 +267,7 @@ impl Request {
         if digest(text.as_bytes()) != self.binding.text_digest {
             return Err(Error::new(
                 ErrorCode::Signature,
+                ErrorLayer::Request,
                 "rendered text binding differs",
             ));
         }
@@ -296,6 +301,7 @@ impl Response {
         {
             return Err(Error::new(
                 ErrorCode::Invalid,
+                ErrorLayer::Request,
                 "invalid response version or signature bounds",
             ));
         }
@@ -316,26 +322,26 @@ pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
             statement.expires_at.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
         )),
         Profile::Summary64V1 => {
-            let quoted_first = serde_json::to_string(first)?;
-            let quoted_second = serde_json::to_string(second)?;
+            let quoted_first = serde_json::to_string(first).map_err(Error::json_at(ErrorLayer::Request))?;
+            let quoted_second = serde_json::to_string(second).map_err(Error::json_at(ErrorLayer::Request))?;
             let target = match statement.purpose {
                 Purpose::EaApproval { .. } | Purpose::ManualAttestation { .. } => format!("{quoted_first} record {quoted_second}"),
                 Purpose::RelayInstruction { .. } => format!("{quoted_second} on {quoted_first}"),
                 Purpose::CliApproval { .. } => format!("{quoted_first} in {quoted_second}"),
             };
             let hash = digest(&canonical(statement)?);
-            let code = hash.get(7..15).ok_or_else(|| Error::new(ErrorCode::Invalid, "digest code unavailable"))?;
+            let code = hash.get(7..15).ok_or_else(|| Error::new(ErrorCode::Invalid, ErrorLayer::Request, "digest code unavailable"))?;
             let text = format!("{action} {target} [{code}]");
-            if text.len() > 64 { return Err(Error::new(ErrorCode::Invalid, "essential meaning exceeds summary64 budget; select full-v1")); }
+            if text.len() > 64 { return Err(Error::new(ErrorCode::Invalid, ErrorLayer::Request, "essential meaning exceeds summary64 budget; select full-v1")); }
             Ok(text)
         }
-        Profile::MacosPrompt | Profile::WindowsPrompt => Err(Error::new(ErrorCode::Unqualified, "OS prompt profile has no qualified measurement")),
+        Profile::MacosPrompt | Profile::WindowsPrompt => Err(Error::new(ErrorCode::Unqualified, ErrorLayer::Request, "OS prompt profile has no qualified measurement")),
     }
 }
 /// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON.
 #[implements("FR-001-AC-2")]
 pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    Ok(serde_jcs::to_vec(value)?)
+    serde_jcs::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
 }
 /// Lowercase SHA-256 digest with algorithm prefix.
 pub fn digest(bytes: &[u8]) -> String {
@@ -361,6 +367,7 @@ pub fn validate_text(text: &str) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Request,
             "display fields must be 1..256 printable ASCII bytes without outer whitespace",
         ));
     }
@@ -375,6 +382,7 @@ pub fn validate_atom(text: &str) -> Result<()> {
     {
         return Err(Error::new(
             ErrorCode::Invalid,
+            ErrorLayer::Request,
             "identity fields require literal ASCII atoms",
         ));
     }
@@ -382,9 +390,13 @@ pub fn validate_atom(text: &str) -> Result<()> {
 }
 /// Decode bounded typed JSON; derived structs reject duplicate/unknown fields.
 #[implements("FR-001-AC-1", "FR-006-AC-5")]
-pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8], layer: ErrorLayer) -> Result<T> {
     if bytes.len() > MAX_INPUT {
-        return Err(Error::new(ErrorCode::Oversized, "input exceeds 1 MiB"));
+        return Err(Error::new(
+            ErrorCode::Oversized,
+            layer,
+            "input exceeds 1 MiB",
+        ));
     }
-    Ok(serde_json::from_slice(bytes)?)
+    serde_json::from_slice(bytes).map_err(Error::json_at(layer))
 }

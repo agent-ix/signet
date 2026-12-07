@@ -111,7 +111,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
         .signature_valid
     );
     let git_payload = signed.directory().join("tag");
-    session::write_new(&git_payload,b"object 0000\ntype commit\ntag v1\n\nApproved-Record-Id: r1\nApproved-Record-Digest: sha256:abcd\n").unwrap();
+    session::write_new(&git_payload,b"object 0000\ntype commit\ntag v1\n\nApproved-Record-Id: r1\nApproved-Record-Digest: sha256:abcd\n", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         fixture
             .tool
@@ -240,7 +240,7 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
         ErrorCode::Timeout
     );
     let payload = fixture.directory.path().join("bounded-message");
-    session::write_new(&payload, b"exact payload").unwrap();
+    session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         bounded
             .sign(
@@ -272,7 +272,12 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
         .unwrap();
     assert!(status.success());
     let encrypted_payload = fixture.directory.path().join("encrypted-message");
-    session::write_new(&encrypted_payload, b"exact payload").unwrap();
+    session::write_new(
+        &encrypted_payload,
+        b"exact payload",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let result = fixture
         .tool
         .sign(
@@ -363,7 +368,12 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
     assert_eq!(Flags::from_verify_stderr(&records).raw, None);
     let fixture = Fixture::new();
     let payload = fixture.directory.path().join("raw-ea-payload");
-    session::write_new(&payload, b"unchanged Git tag payload\n").unwrap();
+    session::write_new(
+        &payload,
+        b"unchanged Git tag payload\n",
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     fixture
         .tool
         .sign(

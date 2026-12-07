@@ -231,7 +231,12 @@ fn status_refuses_a_verified_label_without_terminal_evidence() {
     let mut record = session.record().clone();
     record.stage = ix_signet::session::Stage::Verified;
     drop(session);
-    ix_signet::session::atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    ix_signet::session::atomic_write(
+        &path,
+        &serde_json::to_vec(&record).unwrap(),
+        ix_signet::ErrorLayer::Session,
+    )
+    .unwrap();
     let output = command(fixture.directory.path())
         .args(["--json", "status", "--session", &id])
         .output()

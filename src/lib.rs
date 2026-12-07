@@ -25,4 +25,4 @@ pub mod tui;
 pub mod workflow;
 
 #[cfg(feature = "runtime")]
-pub use error::{Error, ErrorCode, Result};
+pub use error::{Error, ErrorCode, ErrorLayer, Result};
