@@ -202,7 +202,7 @@ fn only_the_selected_tool_path_brings_in_the_fake() {
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-1", "NFR-002-AC-7")]
+#[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-005-AC-2", "FR-003-AC-14")]
 fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
     for (mode, flags) in MODES {
         let installation = Installation::new();
@@ -227,6 +227,7 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
         assert_eq!(calls.len(), 1, "{mode}: {calls:?}");
         assert_eq!(calls[0].reported_flags, Some(flags), "{mode}");
         assert_eq!(calls[0].pin_given, mode == "yubikey-uv", "{mode}");
+        assert_eq!(stage(&installation, &session), "verified", "{mode}");
         let report = verify(&installation, &session);
         assert_eq!(report["accepted"], true, "{mode}: {report}");
         let signature = &report["signatures"][0];
@@ -238,7 +239,7 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-7")]
+#[trace("NFR-002-AC-7", "FR-003-AC-14")]
 fn a_scripted_flag_byte_reaches_signets_verification() {
     let installation = Installation::new();
     let enrollment = enrolled(&installation, "yubikey-touch");
@@ -249,7 +250,17 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         });
         let session = request(&installation, &enrollment);
         let finished = sign(&installation, &session, PIN);
-        // What Signet accepts is its own requirement; here only the observation.
+        // A touch enrollment needs user presence, whatever else is reported.
+        let present = byte & 0x01 != 0;
+        assert_eq!(
+            stage(&installation, &session),
+            if present {
+                "verified"
+            } else {
+                "observed_failure"
+            },
+            "{byte:#04x}"
+        );
         let response = installation.path(&format!("{session}.response.json"));
         assert!(response.is_file(), "{byte:#04x}: {}", finished.transcript);
         let report = verify(&installation, &session);
@@ -258,7 +269,39 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         assert_eq!(observed_flags(signature), Some(byte));
         assert_eq!(signature["user_present"], byte & 0x01 != 0);
         assert_eq!(signature["user_verified"], byte & 0x04 != 0);
+        assert_eq!(
+            report["grade"],
+            if present {
+                "approved"
+            } else {
+                "presence_missing"
+            }
+        );
+        assert_eq!(report["accepted"], present);
     }
+}
+
+/// Ambient helper and provider variables never reach a security-key child: the
+/// checked helper of the selected installation runs it.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-005-AC-11")]
+fn hostile_ambient_variables_do_not_replace_the_checked_helper() {
+    let installation = Installation::new();
+    let enrollment = enrolled(&installation, "yubikey-touch");
+    let session = request(&installation, &enrollment);
+    let mut command: Vec<String> = [
+        "/usr/bin/env",
+        "SSH_SK_HELPER=/bin/false",
+        "SSH_SK_PROVIDER=/nonexistent/provider",
+    ]
+    .map(String::from)
+    .to_vec();
+    command.extend(sign_command(&installation, &session));
+    let before = installation.journal().len();
+    let finished = Terminal::spawn(&command).answer(PIN);
+    assert_eq!(finished.exit, 0, "{}", finished.transcript);
+    assert_eq!(installation.calls_since(before).len(), 1);
 }
 
 /// Signet offers three of the four option combinations and one algorithm, so
