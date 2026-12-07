@@ -447,20 +447,26 @@ impl OpenSsh {
     /// Ask OpenSSH to fingerprint a public file, without reading private bytes.
     #[implements("FR-005-AC-3")]
     pub fn fingerprint(&self, public: &Path) -> Result<String> {
+        self.try_fingerprint(public)?
+            .ok_or_else(|| Error::new(ErrorCode::Identity, "OpenSSH rejected the public identity"))
+    }
+    /// `None` when the tool does not read the file as a public key. Output that
+    /// names more or less than one fingerprint is an identity failure.
+    #[implements("FR-005-AC-3", "FR-003-AC-12")]
+    pub(crate) fn try_fingerprint(&self, public: &Path) -> Result<Option<String>> {
         let mut command = self.command();
         command.args(["-l", "-E", "sha256", "-f"]).arg(public);
         let (exit, stdout, _) = self.capture(command)?;
         if exit != Some(0) {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                "OpenSSH rejected the public identity",
-            ));
+            return Ok(None);
         }
         let text = String::from_utf8_lossy(&stdout);
         let mut lines = text.lines();
         let fingerprint = lines.next().and_then(|line| line.split_whitespace().nth(1));
         match fingerprint {
-            Some(value) if is_fingerprint(value) && lines.next().is_none() => Ok(value.to_owned()),
+            Some(value) if is_fingerprint(value) && lines.next().is_none() => {
+                Ok(Some(value.to_owned()))
+            }
             _ => Err(Error::new(
                 ErrorCode::Identity,
                 "OpenSSH public fingerprint is ambiguous",
@@ -874,7 +880,8 @@ mod tests {
     #[test]
     #[trace("FR-005-AC-8", "FR-005-AC-2")]
     fn every_generation_command_names_its_key_type_with_dash_t() {
-        let tool = OpenSsh::new(std::path::Path::new("/usr/bin/ssh-keygen")).unwrap();
+        // Only the built arguments are inspected, so any existing file serves.
+        let tool = OpenSsh::new(&std::env::current_exe().unwrap()).unwrap();
         for (mode, name) in [
             (SignerMode::Software, "ed25519"),
             (SignerMode::YubikeyTouch, "ed25519-sk"),
@@ -967,7 +974,10 @@ mod tests {
     #[test]
     #[trace("FR-005-AC-6")]
     fn probes_leave_nothing_behind_and_name_no_loadable_provider() {
-        let tool = OpenSsh::new(std::path::Path::new("/usr/bin/ssh-keygen")).unwrap();
+        let Ok(tool) = OpenSsh::new(std::path::Path::new("/usr/bin/ssh-keygen")) else {
+            eprintln!("unavailable: no /usr/bin/ssh-keygen");
+            return;
+        };
         for &key_type in KeyType::ALL {
             // RSA generation is slow and no product path probes it.
             if key_type == KeyType::Rsa {

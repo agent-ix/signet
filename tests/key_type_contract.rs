@@ -9,7 +9,7 @@ use common::Fixture;
 use ix_signet::{
     identity::IdentityPolicy,
     openssh::{KeySupport, KeyType, OpenSsh, PromptMode, SignerMode},
-    session::{self, OperatorAction, ReplayStore, Stage},
+    session::{self, OperatorAction, ReplayStore, Session, Stage},
     statement::Response,
     workflow, ErrorCode,
 };
@@ -237,6 +237,68 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
         assert!(!retained.signature_valid);
         assert!(!retained.check_stderr.is_empty());
     }
+}
+
+#[test]
+#[trace("FR-003-AC-12")]
+fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
+    let fixture = Fixture::new();
+    let genuine = workflow::response(&fixture.signed()).unwrap();
+    // A tool that gives no evidence of supporting the enrolled Ed25519 type.
+    let incapable = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+    let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
+    let verify =
+        |tool: &OpenSsh| workflow::verify(&genuine, tool, &fixture.policy, "local", 150, &replay);
+    let refused = verify(&incapable).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unavailable);
+    assert_eq!(refused.context["capability"], "ed25519");
+    // The refusal consumed no nonce.
+    assert!(verify(&fixture.tool).unwrap().accepted);
+
+    // An admitted attempt with a genuine signature, not yet reconciled.
+    let mut pending = fixture.request();
+    let signature = pending.signature_path();
+    let payload = pending.payload_path();
+    let selection = workflow::prepare_sign(&pending, &fixture.tool, &fixture.policy).unwrap();
+    let ticket = workflow::begin_sign_work(
+        &mut pending,
+        &fixture.tool,
+        &fixture.policy,
+        &selection,
+        OperatorAction::Unknown,
+    )
+    .unwrap();
+    fixture
+        .tool
+        .sign(
+            SignerMode::Software,
+            &fixture.enrollment.handle,
+            &payload,
+            selection.namespace(),
+            PromptMode::BatchFixture,
+        )
+        .unwrap();
+    assert!(signature.is_file());
+    drop(ticket);
+    let id = pending.record().session_id;
+    let path = pending.directory().join("session.json");
+    let original = pending.record().clone();
+    drop(pending);
+    // Point the session at the incapable tool so resume passes provenance. Its
+    // sibling ssh, and so the recorded version, is the same.
+    let mut repointed = original.clone();
+    repointed.provenance.keygen = incapable.path().to_owned();
+    session::atomic_write(&path, &serde_json::to_vec(&repointed).unwrap()).unwrap();
+    let mut pending = Session::open(&fixture.root, id).unwrap();
+    let refused = workflow::resume(&mut pending, &incapable, &fixture.policy).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unavailable);
+    assert_eq!(pending.record().stage, Stage::AwaitingHuman);
+    assert!(pending.record().verification.is_none());
+    drop(pending);
+    session::atomic_write(&path, &serde_json::to_vec(&original).unwrap()).unwrap();
+    let mut pending = Session::open(&fixture.root, id).unwrap();
+    workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(pending.record().stage, Stage::Verified);
 }
 
 #[test]

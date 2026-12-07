@@ -503,18 +503,18 @@ fn expected_key_type(tool: &OpenSsh, enrollment: &Enrollment) -> Result<Option<K
     if !enrollment.public_key.is_file() {
         return Ok(None);
     }
-    match tool.fingerprint(&enrollment.public_key) {
-        Ok(_) => Ok(None),
-        Err(error) if error.code == ErrorCode::Identity => Err(Error::new(
-            ErrorCode::Unavailable,
-            format!(
-                "selected ssh-keygen {} cannot read the enrolled public key {}",
-                tool.path().display(),
-                enrollment.public_key.display()
-            ),
-        )),
-        Err(error) => Err(error),
+    if tool.try_fingerprint(&enrollment.public_key)?.is_some() {
+        return Ok(None);
     }
+    Err(Error::new(
+        ErrorCode::Unavailable,
+        format!(
+            "selected ssh-keygen {} cannot read the enrolled public key {}: \
+             it does not support the key type or the file is damaged",
+            tool.path().display(),
+            enrollment.public_key.display()
+        ),
+    ))
 }
 #[implements("FR-003-AC-4", "FR-001-AC-5", "FR-003-AC-12")]
 fn inspect(
@@ -756,4 +756,54 @@ pub fn signing_text(session: &Session) -> Result<String> {
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "no request to display"))?;
     render(&request.statement, Profile::FullV1)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+
+    use ix_trace_rs::trace;
+
+    use super::{expected_key_type, Enrollment, KeyType, OpenSsh, SignerMode};
+    use crate::ErrorCode;
+
+    #[test]
+    #[trace("FR-003-AC-12")]
+    fn expected_type_separates_an_unreadable_public_key_from_an_ambiguous_one() {
+        let Ok(tool) = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")) else {
+            eprintln!("unavailable: no /usr/bin/ssh-keygen");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let public_key = directory.path().join("identity.pub");
+        let mut enrollment = Enrollment {
+            version: 1,
+            fingerprint: String::new(),
+            principal: "operator".into(),
+            handle: directory.path().join("identity"),
+            public_key: public_key.clone(),
+            native_identity: Some("synthetic-reference".into()),
+            mode: SignerMode::MacosNative,
+            declared_class: SignerMode::MacosNative.declared_class(),
+            allowed_signers_digest: String::new(),
+        };
+        let expected = |enrollment: &Enrollment| expected_key_type(&tool, enrollment);
+        let record = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM+IXtdoS6DfXx/xSMf8SfOaXiTpil9jisuE9K5BGmIH test\n";
+
+        // An absent file makes no availability claim.
+        assert_eq!(expected(&enrollment).unwrap(), None);
+        std::fs::write(&public_key, record).unwrap();
+        assert_eq!(expected(&enrollment).unwrap(), None);
+
+        std::fs::write(&public_key, format!("{record}{record}")).unwrap();
+        assert_eq!(expected(&enrollment).unwrap_err().code, ErrorCode::Identity);
+
+        std::fs::write(&public_key, "not a public key\n").unwrap();
+        let unreadable = expected(&enrollment).unwrap_err();
+        assert_eq!(unreadable.code, ErrorCode::Unavailable);
+        assert!(unreadable.message.contains("or the file is damaged"));
+
+        enrollment.mode = SignerMode::Software;
+        assert_eq!(expected(&enrollment).unwrap(), Some(KeyType::Ed25519));
+    }
 }
