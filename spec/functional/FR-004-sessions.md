@@ -49,7 +49,7 @@ When an operation is started or resumed, Signet SHALL reconcile private versione
 | FR-004-AC-23 | Creating a request turns a strict statement into a Request written to a fresh file. It requires no signer capability, local identity, policy or session, binds nothing in the local home, makes no claim and refuses a closed window. | Test |
 | FR-004-AC-24 | A signing session that stops between two signatures, at any write, is left in awaiting_human, observed_success, observed_failure, unknown_interaction or partially_signed for its current step, each with the onward or archive operation the offered-operations table names; no state between two signatures writes a Response or other output carrying the earlier signature alone. | Test |
 | FR-004-AC-25 | A dual enrollment that stops between two keys, at any write, is left in partially_enrolled or a stage of its current step, offering the next key, reconcile or archive; nothing is published until every key's identity is recorded. | Test |
-| FR-004-AC-26 | A reconciliation made after the request window has closed never records a signing session verified: the signature file is kept, no Response or evidence is produced, the refusal is policy/request and the session offers archive. | Test |
+| FR-004-AC-26 | A reconciliation or work-ticket completion made after the request window has closed never records a signing session verified: the signature file is kept, no Response or evidence is produced, the refusal is policy/request and the session offers archive. | Test |
 
 ## Dependencies
 

@@ -159,7 +159,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-100 | + reconcile finds a late signature | verified | - | record | write response | VerificationGuard | FR-004-AC-3 | U |
-| PM-245 | - reconcile finds the last signature after the window closed | unknown_interaction or unchanged | policy/request | signature kept | archive; new request | VerificationGuard | FR-004-AC-26 | U |
+| PM-245 | - reconcile or a work-ticket completion finds the last signature after the window closed | observed_success, unknown_interaction or unchanged | policy/request | signature kept | archive; new request | VerificationGuard | FR-004-AC-26 | U |
 | PM-101 | + reconcile of verified or published | unchanged, observation returned | - | no change | - | read view | FR-004-AC-9, FR-013-AC-6 | U |
 | PM-102 | - reconcile after a tool or policy change | verified stays verified | identity/policy in the observation | no change | restore policy | read view | FR-004-AC-19, FR-004-AC-9 | U |
 | PM-103 | + report after an attempt | unchanged stage | - | record | - | begun attempt | FR-004-AC-5, FR-004-AC-20 | U |

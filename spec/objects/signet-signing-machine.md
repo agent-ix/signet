@@ -45,7 +45,7 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 - `earlier_steps_verified`: every earlier step's signature digest is saved and its file unchanged
 - `principal_trusted`: observed fingerprint is the current step's enrolled key
 - `required_flags_present`: the primary's mode flags; always true for the companion
-- `own_child_returned`: this invocation holds the result of the attempt's child; false for every reconciliation
+- `own_child_returned`: this invocation ran the attempt's child itself, with a wait that ends no later than the request window, and holds its result; false for every reconciliation and every work-ticket completion, whose child Signet did not run
 - `prompt_route_admissible`: for the local route, standard input, output and error are terminals, the controlling terminal `/dev/tty` opens and the wait limit is not zero
 
 ## Invariants
