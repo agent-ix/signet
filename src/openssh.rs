@@ -951,7 +951,8 @@ impl VerifyRecord {
             fingerprint: Observed::new(fingerprint.to_owned()),
         })
     }
-    /// Observed key type.
+    /// The key type the trust record names, not the observed key type of
+    /// FR-017-AC-3, which comes from the check record.
     pub const fn key_type(&self) -> Observed<KeyType> {
         self.key_type
     }
