@@ -19,7 +19,7 @@ use ix_signet::enrollment::{PublicEnrollment, PublicKey};
 use ix_signet::grading::{Grade, PolicySource, RuleName, VerifierPolicy};
 use ix_signet::identity::{LocalPolicy, ReceiverEnrollment};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode, Tier};
-use ix_signet::openssh::{OpenSsh, PromptMode};
+use ix_signet::openssh::OpenSsh;
 use ix_signet::replay::{self, NonceState, NonceStep, ReplayStore};
 use ix_signet::statement::{
     Profile, Request, Response, SignatureEntry, Statement, StatementFields, NAMESPACES,
@@ -137,16 +137,7 @@ fn sign(fixture: &Fixture, handle: &Path, request: &Request, namespace: &str) ->
         ErrorLayer::Session,
     )
     .unwrap();
-    fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            handle,
-            &payload,
-            namespace,
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    common::sign(&fixture.tool, handle, &payload, namespace).unwrap();
     std::fs::read_to_string(ix_signet::openssh::signature_path(&payload)).unwrap()
 }
 fn public_key(fixture: &Fixture) -> PublicKey {

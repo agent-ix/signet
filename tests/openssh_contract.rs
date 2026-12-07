@@ -6,7 +6,7 @@ use ix_signet::keys::KeyType;
 use ix_signet::{
     identity::IdentityPolicy,
     keys::SignerMode,
-    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode},
+    openssh::{successful_fingerprint, Flags, KeyUse, OpenSsh, PromptMode},
     session,
     statement::digest,
     workflow, ErrorCode,
@@ -114,16 +114,13 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     let git_payload = signed.directory().join("tag");
     session::write_new(&git_payload,b"object 0000\ntype commit\ntag v1\n\nApproved-Record-Id: r1\nApproved-Record-Digest: sha256:abcd\n", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
-        fixture
-            .tool
-            .sign(
-                fixture.enrollment.primary().public.mode,
-                &fixture.enrollment.primary().handle,
-                &git_payload,
-                "git",
-                PromptMode::BatchFixture
-            )
-            .unwrap(),
+        common::sign(
+            &fixture.tool,
+            &fixture.enrollment.primary().handle,
+            &git_payload,
+            "git"
+        )
+        .unwrap(),
         Some(0)
     );
     let signature = std::fs::read(ix_signet::openssh::signature_path(&git_payload)).unwrap();
@@ -233,27 +230,25 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
     let fixture = Fixture::new();
     let bounded = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
     let key = fixture.directory.path().join("bounded-key");
-    // A tool that does not answer the capability probe in time is unavailable,
-    // and no generation starts.
+    // The capability was observed in time; the spent deadline stops the child.
     assert_eq!(
         bounded
             .generate(
-                SignerMode::Software,
-                KeyType::Ed25519,
-                &key,
+                &common::software_capability(&fixture.tool),
+                common::software_key(&key),
                 PromptMode::BatchFixture
             )
             .unwrap_err()
             .code,
-        ErrorCode::Unavailable
+        ErrorCode::Timeout
     );
     let payload = fixture.directory.path().join("bounded-message");
     session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
     assert_eq!(
         bounded
             .sign(
-                SignerMode::Software,
-                &fixture.enrollment.primary().handle,
+                &common::software_capability(&fixture.tool),
+                common::software_key(&fixture.enrollment.primary().handle),
                 &payload,
                 "git",
                 PromptMode::BatchFixture
@@ -286,47 +281,29 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
         ix_signet::ErrorLayer::Session,
     )
     .unwrap();
-    let result = fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            &encrypted,
-            &encrypted_payload,
-            "git",
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    let result = common::sign(&fixture.tool, &encrypted, &encrypted_payload, "git").unwrap();
     assert_ne!(result, Some(0));
     assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
-    assert_eq!(
-        fixture
+    // A software capability never serves a hardware or native signature.
+    for mode in [SignerMode::YubikeyTouch, SignerMode::MacosNative] {
+        let refused = fixture
             .tool
             .sign(
-                SignerMode::YubikeyTouch,
-                &encrypted,
+                &common::software_capability(&fixture.tool),
+                KeyUse {
+                    mode,
+                    key_type: KeyType::Ed25519,
+                    handle: &encrypted,
+                },
                 &encrypted_payload,
                 "git",
-                PromptMode::BatchFixture
+                PromptMode::BatchFixture,
             )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unqualified
-    );
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(
-        fixture
-            .tool
-            .sign(
-                SignerMode::MacosNative,
-                &encrypted,
-                &encrypted_payload,
-                "git",
-                PromptMode::BatchFixture
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unqualified
-    );
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unavailable);
+        assert!(refused.message.contains("another tool, mode or key type"));
+        assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
+    }
 }
 
 #[test]
@@ -382,16 +359,13 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
         ix_signet::ErrorLayer::Session,
     )
     .unwrap();
-    fixture
-        .tool
-        .sign(
-            SignerMode::Software,
-            &fixture.enrollment.primary().handle,
-            &payload,
-            "git",
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    common::sign(
+        &fixture.tool,
+        &fixture.enrollment.primary().handle,
+        &payload,
+        "git",
+    )
+    .unwrap();
     let signature = std::fs::read(ix_signet::openssh::signature_path(&payload)).unwrap();
     let public = std::fs::read_to_string(&fixture.enrollment.primary().public_key).unwrap();
     let allowed = format!("opérator {public}");

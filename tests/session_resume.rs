@@ -5,7 +5,6 @@ use common::Fixture;
 use ix_signet::acceptance::{accept, ReceiverClock, SelectedPolicy};
 use ix_signet::enrollment::{Enrollment, EnrollmentPlan, KeyRequest};
 use ix_signet::grading::Grade;
-use ix_signet::keys::KeyType;
 use ix_signet::replay::ReplayStore;
 use ix_signet::{
     identity::LocalPolicy,
@@ -93,9 +92,8 @@ fn interrupted_create_never_retries_with_or_without_artifacts() {
         fixture
             .tool
             .generate(
-                SignerMode::Software,
-                KeyType::Ed25519,
-                &existing.key_path(),
+                &common::software_capability(&fixture.tool),
+                common::software_key(&existing.key_path()),
                 PromptMode::BatchFixture
             )
             .unwrap(),
@@ -144,16 +142,13 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     let signed = fixture.request();
     let mut signed = rewrite_checkpoint(signed, |r| r.stage = Stage::AwaitingHuman);
     let request = signed.record().request.as_ref().unwrap();
-    fixture
-        .tool
-        .sign(
-            fixture.enrollment.primary().public.mode,
-            &fixture.enrollment.primary().handle,
-            &signed.payload_path(),
-            request.statement().fields().purpose.namespace(),
-            PromptMode::BatchFixture,
-        )
-        .unwrap();
+    common::sign(
+        &fixture.tool,
+        &fixture.enrollment.primary().handle,
+        &signed.payload_path(),
+        request.statement().fields().purpose.namespace(),
+    )
+    .unwrap();
     workflow::resume(&mut signed, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(signed.record().stage, Stage::Verified);
     assert_eq!(signed.record().operator_action, OperatorAction::Unknown);
@@ -351,17 +346,14 @@ fn duplicate_file_requests_cannot_create_a_second_signing_operation() {
         )
         .unwrap();
         assert_eq!(
-            fixture
-                .tool
-                .sign(
-                    SignerMode::Software,
-                    &fixture.enrollment.primary().handle,
-                    &payload,
-                    "git",
-                    PromptMode::BatchFixture
-                )
-                .unwrap_err()
-                .code,
+            common::sign(
+                &fixture.tool,
+                &fixture.enrollment.primary().handle,
+                &payload,
+                "git"
+            )
+            .unwrap_err()
+            .code,
             ErrorCode::Artifact
         );
     }

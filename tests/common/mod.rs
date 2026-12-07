@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 #![allow(dead_code)]
 use ix_signet::{
+    capability::SignerCapability,
     enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
     identity::LocalPolicy,
-    keys::SignerMode,
-    openssh::{OpenSsh, PromptMode},
+    keys::{KeyType, SignerMode},
+    openssh::{KeyUse, OpenSsh, PromptMode},
     session::{OperatorAction, Session},
     statement::{digest, Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
     workflow,
@@ -85,4 +86,33 @@ impl Fixture {
         .unwrap();
         session
     }
+}
+
+/// The software Ed25519 signer capability of `tool`.
+pub fn software_capability(tool: &OpenSsh) -> SignerCapability {
+    tool.signer_capability(KeyType::Ed25519, SignerMode::Software)
+        .unwrap()
+}
+/// The software key use `software_capability` admits.
+pub fn software_key(handle: &Path) -> KeyUse<'_> {
+    KeyUse {
+        mode: SignerMode::Software,
+        key_type: KeyType::Ed25519,
+        handle,
+    }
+}
+/// One unprompted software signature with an unencrypted fixture key.
+pub fn sign(
+    tool: &OpenSsh,
+    handle: &Path,
+    payload: &Path,
+    namespace: &str,
+) -> ix_signet::Result<Option<i32>> {
+    tool.sign(
+        &software_capability(tool),
+        software_key(handle),
+        payload,
+        namespace,
+        PromptMode::BatchFixture,
+    )
 }

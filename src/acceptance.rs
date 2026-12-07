@@ -516,3 +516,66 @@ pub(crate) fn inspect(
     };
     observe_set(&mut state, response, &receiver, false, clock.now()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::{AcceptanceVerdict, SelectedPolicy};
+    use crate::grading::{AppliedPolicy, Grade};
+    use crate::{ErrorCode, ErrorLayer};
+
+    #[test]
+    #[trace("FR-017-AC-5", "FR-013-AC-7", "FR-003-AC-14")]
+    fn each_grade_names_its_own_refusal_code_and_layer() {
+        let policy = SelectedPolicy::built_in().unwrap();
+        let applied = policy.policy().rule_in_force(None, 1);
+        let mut verdict = AcceptanceVerdict {
+            grade: Grade::Approved,
+            tier: None,
+            policy: AppliedPolicy::new(policy.source(), policy.digest().to_owned(), &applied),
+            grade_after_cut_over: None,
+            signatures: Vec::new(),
+            display_digest_bound: true,
+            window_open: true,
+            helper_enrollment_trusted: false,
+            trusted_display: false,
+            accepted: false,
+        };
+        assert!(verdict.refusal().is_none());
+        for (grade, code, layer) in [
+            (
+                Grade::InvalidSignature,
+                ErrorCode::Signature,
+                ErrorLayer::Request,
+            ),
+            (
+                Grade::KeyTypeMismatch,
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+            ),
+            (Grade::Untrusted, ErrorCode::Identity, ErrorLayer::Policy),
+            (
+                Grade::PresenceMissing,
+                ErrorCode::Presence,
+                ErrorLayer::Device,
+            ),
+            (Grade::Incomplete, ErrorCode::Signature, ErrorLayer::Request),
+            (
+                Grade::WeakAlgorithm,
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+            ),
+            (Grade::BelowPolicy, ErrorCode::Algorithm, ErrorLayer::Policy),
+            (
+                Grade::PostQuantumMissing,
+                ErrorCode::Algorithm,
+                ErrorLayer::Policy,
+            ),
+        ] {
+            verdict.grade = grade;
+            let refused = verdict.refusal().unwrap();
+            assert_eq!((refused.code, refused.layer), (code, layer), "{grade:?}");
+        }
+    }
+}

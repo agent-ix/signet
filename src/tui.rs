@@ -18,11 +18,11 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
 use crate::acceptance::{self, PolicySources, SystemClock};
-use crate::capability::TypeRecognition;
+use crate::capability::KeyCapability;
 use crate::enrollment::{EnrollmentPlan, KeyRequest};
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
-use crate::keys::SignerMode;
+use crate::keys::{SignerMode, Tier};
 use crate::openssh::{OpenSsh, PromptMode};
 use crate::replay::ReplayStore;
 use crate::session::{self, OperatorAction, Session};
@@ -395,14 +395,21 @@ fn observed_flag(label: &str, value: Option<bool>) -> Section {
         None => status(label, "not observed", Tone::Neutral),
     }
 }
-#[implements("FR-005-AC-6", "FR-007-AC-5")]
-fn key_type_row(row: &workflow::KeyTypeSupport) -> Section {
-    let (value, tone) = match row.support {
-        TypeRecognition::Recognized => ("Recognized", Tone::Neutral),
-        TypeRecognition::Refused => ("Not supported", Tone::Caution),
-        TypeRecognition::Unanswered => ("Not determined", Tone::Caution),
+#[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5")]
+fn route_row(label: &str, route: &workflow::RouteReport) -> Section {
+    let (value, tone) = match route.capability {
+        KeyCapability::Available => ("Available", Tone::Neutral),
+        KeyCapability::NoFidoProvider => ("No FIDO provider", Tone::Caution),
+        KeyCapability::Unsupported => ("Not supported", Tone::Caution),
+        KeyCapability::Undetermined => ("Not determined", Tone::Caution),
     };
-    status(row.key_type.keygen_name(), value, tone)
+    let tier = match route.tier {
+        Tier::Rejected => "rejected",
+        Tier::Classical256 => "classical_256",
+        Tier::Classical384 => "classical_384",
+        Tier::PostQuantumDual => "post_quantum_dual",
+    };
+    status(label, &format!("{value} ({tier})"), tone)
 }
 #[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-9")]
 fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
@@ -410,29 +417,8 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
         ScreenKind::Setup,
         "Local capabilities",
         vec![
-            status(
-                "Software",
-                if report.software {
-                    "Ready"
-                } else {
-                    "Unavailable"
-                },
-                if report.software {
-                    Tone::Positive
-                } else {
-                    Tone::Caution
-                },
-            ),
-            status("Security key", "Requirements not checked", Tone::Neutral),
-            status(
-                "macOS identity",
-                if report.macos_native_existing_identity {
-                    "Import existing identity"
-                } else {
-                    "Unavailable"
-                },
-                Tone::Neutral,
-            ),
+            route_row("Software", &report.software),
+            route_row("macOS identity", &report.macos_native),
             status(
                 "Trusted display",
                 if report.trusted_display {
@@ -445,9 +431,32 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
             Section::Heading("SSH-KEYGEN KEY TYPES".into()),
         ],
     );
+    screen.sections.extend(
+        report
+            .key_types
+            .iter()
+            .map(|route| route_row(route.key_type.keygen_name(), route)),
+    );
+    // Each distinct thing a refused route lacks, once.
+    let mut reasons: Vec<&str> = Vec::new();
+    for route in std::iter::once(&report.software)
+        .chain(&report.key_types)
+        .chain(std::iter::once(&report.macos_native))
+    {
+        if let Some(reason) = route.reason.as_deref() {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+    }
+    screen.sections.extend(
+        reasons
+            .into_iter()
+            .map(|reason| Section::Note(reason.into())),
+    );
     screen
         .sections
-        .extend(report.key_types.iter().map(key_type_row));
+        .push(Section::Note(report.macos_native_requires.into()));
     screen.sections.extend([
         Section::Note(format!(
             "OpenSSH  {}\nTool     {}",
@@ -1043,47 +1052,70 @@ mod tests {
     #[test]
     #[trace("FR-007-AC-5", "FR-007-AC-9")]
     fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
+        let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
+            mode: SignerMode::Software,
+            key_type,
+            tier: key_type.tier(),
+            capability,
+            reason: reason.map(str::to_owned),
+        };
         let report = workflow::SetupReport {
             keygen: "/preview/keygen".into(),
             openssh_version: "preview-version".into(),
-            software: true,
-            key_types: [
-                (KeyType::Ed25519Sk, TypeRecognition::Recognized),
-                (KeyType::Ecdsa384Sk, TypeRecognition::Refused),
-                (KeyType::Mldsa44Ed25519, TypeRecognition::Unanswered),
-            ]
-            .map(|(key_type, support)| workflow::KeyTypeSupport { key_type, support })
-            .to_vec(),
-            yubikey: "long prerequisite prose",
-            macos_native_existing_identity: true,
+            software: route(KeyType::Ed25519, KeyCapability::Available, None),
+            key_types: vec![
+                route(
+                    KeyType::Ed25519Sk,
+                    KeyCapability::NoFidoProvider,
+                    Some("missing provider"),
+                ),
+                route(KeyType::Ecdsa384Sk, KeyCapability::Unsupported, None),
+                route(KeyType::Mldsa44Ed25519, KeyCapability::Undetermined, None),
+            ],
+            macos_native: route(
+                KeyType::EcdsaSk,
+                KeyCapability::NoFidoProvider,
+                Some("missing provider"),
+            ),
+            macos_native_requires: "needs a companion",
             trusted_display: false,
             next_action: "unused upstream explanation",
         };
         let screen = setup_screen(&report, 1);
-        assert!(screen
-            .sections
-            .contains(&status("Software", "Ready", Tone::Positive)));
-        assert!(screen.sections.contains(&status(
-            "Security key",
-            "Requirements not checked",
-            Tone::Neutral
-        )));
-        assert!(screen.sections.contains(&status(
-            "macOS identity",
-            "Import existing identity",
-            Tone::Neutral
-        )));
-        assert!(screen
-            .sections
-            .contains(&status("Trusted display", "Unavailable", Tone::Caution)));
         for (label, value, tone) in [
-            ("ed25519-sk", "Recognized", Tone::Neutral),
-            ("ecdsa384-sk", "Not supported", Tone::Caution),
-            ("mldsa44-ed25519", "Not determined", Tone::Caution),
+            ("Software", "Available (classical_256)", Tone::Neutral),
+            (
+                "macOS identity",
+                "No FIDO provider (classical_256)",
+                Tone::Caution,
+            ),
+            (
+                "ed25519-sk",
+                "No FIDO provider (classical_256)",
+                Tone::Caution,
+            ),
+            (
+                "ecdsa384-sk",
+                "Not supported (classical_384)",
+                Tone::Caution,
+            ),
+            (
+                "mldsa44-ed25519",
+                "Not determined (post_quantum_dual)",
+                Tone::Caution,
+            ),
         ] {
             assert!(screen.sections.contains(&status(label, value, tone)));
         }
-        assert!(!screen.sections.iter().any(|s| matches!(s, Section::Text(v) | Section::Note(v) if v.contains("long prerequisite prose"))));
+        let notes = |text: &str| {
+            screen
+                .sections
+                .iter()
+                .filter(|section| matches!(section, Section::Note(v) if v == text))
+                .count()
+        };
+        assert_eq!(notes("missing provider"), 1);
+        assert_eq!(notes("needs a companion"), 1);
     }
 
     #[test]

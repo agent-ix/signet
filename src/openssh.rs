@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
 #[cfg(feature = "runtime")]
-use crate::capability::{TypeRecognition, PROBE_OPTION};
+use crate::capability::{Recognized, SignerCapability, PROBE_OPTION};
 #[cfg(feature = "runtime")]
 use crate::keys::SignerMode;
 use crate::keys::{KeyType, Observed};
@@ -36,27 +36,16 @@ pub enum PromptMode {
     BatchFixture,
 }
 pub use crate::authenticator::AuthenticatorClass;
+/// The key one generation or signature uses.
 #[cfg(feature = "runtime")]
-impl SignerMode {
-    /// Key type this mode generates; an imported identity has none.
-    #[implements("FR-005-AC-8")]
-    pub const fn key_type(self) -> Option<KeyType> {
-        match self {
-            Self::Software => Some(KeyType::Ed25519),
-            Self::YubikeyTouch | Self::YubikeyUv | Self::YubikeyNoTouch => Some(KeyType::Ed25519Sk),
-            Self::MacosNative => None,
-        }
-    }
-    /// Enrollment declaration; never derived from flags.
-    pub const fn declared_class(self) -> AuthenticatorClass {
-        match self {
-            Self::Software => AuthenticatorClass::Software,
-            Self::YubikeyTouch | Self::YubikeyUv | Self::YubikeyNoTouch => {
-                AuthenticatorClass::YubikeyFido2
-            }
-            Self::MacosNative => AuthenticatorClass::MacosSeBiometric,
-        }
-    }
+#[derive(Clone, Copy, Debug)]
+pub struct KeyUse<'a> {
+    /// Declared signer mode.
+    pub mode: SignerMode,
+    /// Planned or enrolled key type.
+    pub key_type: KeyType,
+    /// Private key handle or generation destination.
+    pub handle: &'a Path,
 }
 /// Per-signature flags, unknown distinct from observed zero.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -420,39 +409,19 @@ impl OpenSsh {
             .stdin(Stdio::null());
         command
     }
-    /// Refuse as unavailable unless this tool is observed to support `key_type`.
-    /// The failure names the missing capability and the selected tool path.
-    #[implements("FR-005-AC-7", "FR-003-AC-12")]
-    pub fn require_key_type(&self, key_type: KeyType) -> Result<()> {
-        let name = key_type.keygen_name();
-        let path = self.path.display();
-        let message = match self.type_recognition(key_type)? {
-            TypeRecognition::Recognized => return Ok(()),
-            TypeRecognition::Refused => {
-                format!("selected ssh-keygen {path} does not support key type {name}")
-            }
-            TypeRecognition::Unanswered => {
-                format!(
-                    "selected ssh-keygen {path} gave no evidence of support for key type {name}"
-                )
-            }
-        };
-        let mut error = Error::new(ErrorCode::Unavailable, ErrorLayer::Tool, message);
-        error.context.insert("capability".into(), name.into());
-        error
-            .context
-            .insert("keygen".into(), self.path.display().to_string());
-        Err(error)
-    }
     /// Generate exactly one new key; the caller checkpoints before invoking it.
-    #[implements("FR-005-AC-2", "FR-005-AC-7", "NFR-001-AC-2")]
+    #[implements("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-12", "NFR-001-AC-2")]
     pub fn generate(
         &self,
-        mode: SignerMode,
-        key_type: KeyType,
-        key: &Path,
+        capability: &SignerCapability,
+        key: KeyUse<'_>,
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
+        let KeyUse {
+            mode,
+            key_type,
+            handle: key,
+        } = key;
         if mode == SignerMode::MacosNative {
             return Err(Error::new(
                 ErrorCode::Unqualified,
@@ -460,6 +429,7 @@ impl OpenSsh {
                 "native identity creation is unavailable; import an exact existing identity",
             ));
         };
+        capability.check(self, mode, key_type)?;
         if std::fs::symlink_metadata(key).is_ok()
             || std::fs::symlink_metadata(key.with_extension("pub")).is_ok()
         {
@@ -469,8 +439,8 @@ impl OpenSsh {
                 "key artifacts already exist; generation will not overwrite",
             ));
         }
-        self.require_key_type(key_type)?;
-        let command = self.generation_command(mode, key_type, key, prompt);
+        let mut command = self.generation_command(mode, key_type, key, prompt);
+        capability.provide(&mut command);
         self.run_signing(command, mode, prompt)
     }
     #[implements("FR-005-AC-2", "FR-005-AC-8")]
@@ -499,15 +469,21 @@ impl OpenSsh {
         command
     }
     /// Sign immutable file bytes once. OpenSSH may only create a fresh .sig.
-    #[implements("FR-003-AC-1", "FR-004-AC-2", "NFR-001-AC-2")]
+    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12", "NFR-001-AC-2")]
     pub fn sign(
         &self,
-        mode: SignerMode,
-        key: &Path,
+        capability: &SignerCapability,
+        key: KeyUse<'_>,
         payload: &Path,
         namespace: &str,
         prompt: PromptMode,
     ) -> Result<Option<i32>> {
+        let KeyUse {
+            mode,
+            key_type,
+            handle: key,
+        } = key;
+        capability.check(self, mode, key_type)?;
         validate_atom(namespace)?;
         if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
             return Err(Error::new(
@@ -521,16 +497,7 @@ impl OpenSsh {
             .args(["-Y", "sign", "-f"])
             .arg(key)
             .args(["-n", namespace]);
-        if mode == SignerMode::MacosNative {
-            if !cfg!(target_os = "macos") {
-                return Err(Error::new(
-                    ErrorCode::Unqualified,
-                    ErrorLayer::Provider,
-                    "native provider requires measured macOS route",
-                ));
-            }
-            command.env("SSH_SK_PROVIDER", "/usr/lib/ssh-keychain.dylib");
-        }
+        capability.provide(&mut command);
         if prompt == PromptMode::BatchFixture {
             command.args(["-P", ""]);
         }
@@ -629,7 +596,7 @@ impl OpenSsh {
         namespace: &str,
         principal: &str,
         expected_fingerprint: &str,
-        expected_key_type: Option<KeyType>,
+        expected: Option<&Recognized>,
         allowed_signers: &[u8],
     ) -> Result<Verification> {
         if !is_fingerprint(expected_fingerprint) {
@@ -639,8 +606,12 @@ impl OpenSsh {
                 "invalid expected fingerprint",
             ));
         }
-        if let Some(key_type) = expected_key_type {
-            self.recognize(key_type)?;
+        if expected.is_some_and(|recognized| recognized.keygen() != self.path()) {
+            return Err(Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "key type was recognized by another tool",
+            ));
         }
         let mut observation =
             self.observe_raw(payload, signature, namespace, principal, allowed_signers)?;
@@ -823,19 +794,16 @@ mod tests {
     fn every_generation_command_names_its_key_type_with_dash_t() {
         // Only the built arguments are inspected, so any existing file serves.
         let tool = OpenSsh::new(&std::env::current_exe().unwrap()).unwrap();
-        for (mode, name) in [
-            (SignerMode::Software, "ed25519"),
-            (SignerMode::YubikeyTouch, "ed25519-sk"),
-            (SignerMode::YubikeyUv, "ed25519-sk"),
-            (SignerMode::YubikeyNoTouch, "ed25519-sk"),
+        for (mode, key_type) in [
+            (SignerMode::Software, KeyType::Ed25519),
+            (SignerMode::YubikeyTouch, KeyType::Ed25519Sk),
+            (SignerMode::YubikeyUv, KeyType::Ed25519Sk),
+            (SignerMode::YubikeyNoTouch, KeyType::EcdsaSk),
         ] {
+            let name = key_type.keygen_name();
             for prompt in [PromptMode::LocalTerminal, PromptMode::BatchFixture] {
-                let command = tool.generation_command(
-                    mode,
-                    mode.key_type().unwrap(),
-                    std::path::Path::new("key"),
-                    prompt,
-                );
+                let command =
+                    tool.generation_command(mode, key_type, std::path::Path::new("key"), prompt);
                 let arguments: Vec<_> = command.get_args().collect();
                 assert!(
                     arguments.windows(2).any(|pair| pair == ["-t", name]),
@@ -843,7 +811,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(SignerMode::MacosNative.key_type(), None);
     }
 
     #[test]

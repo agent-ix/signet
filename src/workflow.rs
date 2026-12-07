@@ -9,15 +9,15 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::acceptance::{self, AcceptanceVerdict, SelectedPolicy, SystemClock};
-use crate::capability::TypeRecognition;
+use crate::capability::{KeyCapability, SignerCapability};
 use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, PublicKey};
 use crate::grading::Grade;
 use crate::identity::{
     check_identity, signer_line, IdentityPolicy, ImportedIdentity, KeyReferences, LocalPolicy,
     NativeImport, ReceiverEnrollment,
 };
-use crate::keys::{KeyChoice, KeyRole, KeyType, SignerMode};
-use crate::openssh::{AuthenticatorClass, OpenSsh, PromptMode, Verification};
+use crate::keys::{KeyChoice, KeyRole, KeyType, SignerMode, Tier};
+use crate::openssh::{AuthenticatorClass, KeyUse, OpenSsh, PromptMode, Verification};
 use crate::session::{
     self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, Session,
     SessionRecord, Stage, Transition, SESSION_VERSION,
@@ -33,20 +33,28 @@ pub use sign_work::{
     WorkTicket,
 };
 
-/// Key types the prerequisite report states support for.
-const REPORTED_KEY_TYPES: [KeyType; 4] = [
+/// Key types the prerequisite report states a security-key or post-quantum
+/// capability for.
+const REPORTED_KEY_TYPES: [KeyType; 5] = [
     KeyType::Ed25519Sk,
+    KeyType::EcdsaSk,
     KeyType::Ecdsa384Sk,
     KeyType::Mldsa44Ed25519,
     KeyType::Mldsa87P384,
 ];
-/// One observed answer from the selected `ssh-keygen`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct KeyTypeSupport {
+/// One route's observed key capability, with the strength of its key type.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RouteReport {
+    /// Signer mode the capability was asked for.
+    pub mode: SignerMode,
     /// Key type asked about.
     pub key_type: KeyType,
-    /// What the tool did with it.
-    pub support: TypeRecognition,
+    /// Strength tier of that key type.
+    pub tier: Tier,
+    /// The capability machine's answer.
+    pub capability: KeyCapability,
+    /// What a refused route lacks.
+    pub reason: Option<String>,
 }
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
@@ -55,35 +63,59 @@ pub struct SetupReport {
     pub keygen: PathBuf,
     /// Sibling ssh version.
     pub openssh_version: String,
-    /// Software fixtures are available with OpenSSH.
-    pub software: bool,
-    /// Observed key type support of the selected executable.
-    pub key_types: Vec<KeyTypeSupport>,
-    /// FIDO route is a candidate until a device operation succeeds.
-    pub yubikey: &'static str,
-    /// Existing measured macOS provider is present.
-    pub macos_native_existing_identity: bool,
+    /// The software Ed25519 route.
+    pub software: RouteReport,
+    /// Each security-key and post-quantum type.
+    pub key_types: Vec<RouteReport>,
+    /// Import of an existing macOS native identity.
+    pub macos_native: RouteReport,
+    /// What choosing the native route, or a hardware declaration of its
+    /// strength, means.
+    pub macos_native_requires: &'static str,
     /// Trusted display capabilities remain unavailable.
     pub trusted_display: bool,
     /// Clear local prerequisites and next action.
     pub next_action: &'static str,
 }
+/// Strength statement of the native route and the hardware declarations that
+/// share it.
+const NATIVE_REQUIRES: &str = "macos_native, macos_se_biometric and windows_hello_tpm keys are \
+    tier classical_256: each needs a post-quantum companion key, and a verifier policy may grade \
+    one alone as below policy";
+#[implements("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17")]
+fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteReport> {
+    let assessed = tool.assess(key_type, mode)?;
+    Ok(RouteReport {
+        mode,
+        key_type,
+        tier: key_type.tier(),
+        capability: assessed.capability(),
+        reason: assessed
+            .reason()
+            .map(|reason| reason.refusal(key_type, tool.path()).message.into()),
+    })
+}
 /// Detect tools/providers without creating identities or installing packages.
-#[implements("FR-005-AC-1", "FR-005-AC-6")]
+#[implements("FR-005-AC-1", "FR-005-AC-6", "FR-005-AC-17")]
 pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
     let key_types = REPORTED_KEY_TYPES
         .into_iter()
         .map(|key_type| {
-            Ok(KeyTypeSupport {
-                key_type,
-                support: tool.type_recognition(key_type)?,
-            })
+            let mode = if key_type.is_security_key() {
+                SignerMode::YubikeyTouch
+            } else {
+                SignerMode::Software
+            };
+            route(tool, key_type, mode)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(SetupReport {
-        keygen: tool.path().to_owned(), openssh_version: tool.version()?, software: true, key_types,
-        yubikey: "requires FIDO-capable OpenSSH, connected device and a local terminal; capability is not a hardware measurement",
-        macos_native_existing_identity: cfg!(target_os = "macos") && Path::new("/usr/lib/ssh-keychain.dylib").is_file(),
+        keygen: tool.path().to_owned(),
+        openssh_version: tool.version()?,
+        software: route(tool, KeyType::Ed25519, SignerMode::Software)?,
+        key_types,
+        macos_native: route(tool, KeyType::EcdsaSk, SignerMode::MacosNative)?,
+        macos_native_requires: NATIVE_REQUIRES,
         trusted_display: false,
         next_action: "Enroll one signer. Local file passphrase protects the handle; FIDO PIN/biometric verifies you; touch establishes presence.",
     })
@@ -151,13 +183,19 @@ fn single_key<T>(companion: Option<&T>) -> Result<()> {
     Ok(())
 }
 /// Create an enrollment checkpoint before any key generation.
-#[implements("FR-004-AC-1", "FR-005-AC-2", "FR-005-AC-7", "FR-015-AC-1")]
+#[implements(
+    "FR-004-AC-1",
+    "FR-005-AC-2",
+    "FR-005-AC-7",
+    "FR-005-AC-12",
+    "FR-015-AC-1"
+)]
 pub fn begin_enrollment(root: &Path, tool: &OpenSsh, plan: &EnrollmentPlan) -> Result<Session> {
+    for choice in plan.keys().iter() {
+        tool.signer_capability(choice.key_type(), choice.mode())?;
+    }
     single_key(plan.keys().companion())?;
     let choice: &KeyChoice = plan.keys().primary();
-    if choice.mode() != SignerMode::MacosNative {
-        tool.require_key_type(choice.key_type())?;
-    }
     let key = SessionKey {
         mode: choice.mode(),
         key_type: choice.key_type(),
@@ -191,6 +229,7 @@ pub fn run_enrollment(
         ));
     }
     ensure_tool(session, tool)?;
+    let capability = tool.signer_capability(session.record().key_type, session.record().mode)?;
     if session.record().mode == SignerMode::MacosNative {
         let native = native.ok_or_else(|| Error::new(ErrorCode::Identity, ErrorLayer::Identity, "native import requires exact handle, public file, identity reference and fingerprint"))?;
         let imported = ImportedIdentity::observe(tool, &native)?;
@@ -198,17 +237,21 @@ pub fn run_enrollment(
         session.record_mut().enrollment = Some(enrollment);
         session.save()?;
     }
-    session.transition(Transition::Begin)?;
+    session.begin(tool, &capability)?;
     session.record_mut().pending_action =
         "OpenSSH owns secret entry. Unknown interaction remains unknown after interruption.".into();
     session.save()?;
     if session.record().mode == SignerMode::MacosNative {
         session.record_mut().command_exit = Some(0);
     } else {
+        let destination = session.key_path();
         let result = tool.generate(
-            session.record().mode,
-            session.record().key_type,
-            &session.key_path(),
+            &capability,
+            KeyUse {
+                mode: session.record().mode,
+                key_type: session.record().key_type,
+                handle: &destination,
+            },
             prompt,
         );
         seal_owned(session)?;
@@ -405,7 +448,14 @@ fn reconcile_publication(session: &mut Session, tool: &OpenSsh, write_missing: b
     session.save()
 }
 /// Make a typed file request and immutable session before signing.
-#[implements("FR-001-AC-5", "FR-004-AC-1", "FR-004-AC-12", "FR-006-AC-5")]
+#[implements(
+    "FR-001-AC-5",
+    "FR-004-AC-1",
+    "FR-004-AC-12",
+    "FR-004-AC-13",
+    "FR-006-AC-5",
+    "FR-015-AC-7"
+)]
 pub fn begin_request(
     root: &Path,
     tool: &OpenSsh,
@@ -423,6 +473,9 @@ pub fn begin_request(
             ErrorLayer::Identity,
             "request does not select the enrolled principal and signers",
         ));
+    }
+    for key in enrollment.keys().iter() {
+        tool.signer_capability(key.public.key_type, key.public.mode)?;
     }
     single_key(enrollment.keys().companion())?;
     check_identity(enrollment, tool)?;
@@ -514,8 +567,12 @@ pub fn sign(
     let payload = session.payload_path();
     let ticket = begin_sign_work(session, tool, policy, &selection, action)?;
     let result = tool.sign(
-        selection.mode(),
-        &selection.enrollment.primary().handle,
+        ticket.capability(),
+        KeyUse {
+            mode: selection.mode(),
+            key_type: selection.key_type(),
+            handle: &selection.enrollment.primary().handle,
+        },
         &payload,
         selection.namespace(),
         prompt,
@@ -791,4 +848,32 @@ pub fn signing_text(session: &Session) -> Result<String> {
         )
     })?;
     render(request.statement(), Profile::FullV2)
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::{signature_verified, Grade};
+
+    /// A signer's own signature missing a required flag is a failed attempt; a
+    /// receiver's strength rule alone is not.
+    #[test]
+    #[trace("FR-003-AC-14", "FR-015-AC-9")]
+    fn only_identity_facts_decide_whether_a_signature_was_made() {
+        let made: Vec<_> = Grade::ALL
+            .iter()
+            .copied()
+            .filter(|&grade| signature_verified(grade))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                Grade::WeakAlgorithm,
+                Grade::BelowPolicy,
+                Grade::PostQuantumMissing,
+                Grade::Approved
+            ]
+        );
+    }
 }

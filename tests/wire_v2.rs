@@ -152,7 +152,7 @@ fn the_golden_ed25519_response_verifies_with_its_listed_key() {
                 &vector.namespace,
                 "operator",
                 &key.fingerprint,
-                Some(key.key_type),
+                Some(&tool.recognize(key.key_type).unwrap()),
                 format!("{}\n", key.allowed_signers_line.as_deref().unwrap()).as_bytes(),
             )
             .unwrap();
@@ -648,11 +648,13 @@ fn a_request_naming_other_signers_than_the_enrollment_makes_no_claim_or_session(
         assert_eq!(kind(&error), (ErrorCode::Identity, ErrorLayer::Identity));
         assert!(!root.exists());
     }
-    // The matching set is still not signable by a one-step session.
+    // The matching set reaches the capability check, which this tool fails. The
+    // one-step refusal of a dual set after it needs ML-DSA: see the harness.
     let statement = Statement::try_from(base).unwrap();
     let Err(error) = workflow::begin_request(&root, &tool, &policy, statement, Profile::FullV2)
     else {
         panic!("a dual set began a one-step session");
     };
-    assert_eq!(kind(&error), (ErrorCode::Unavailable, ErrorLayer::Session));
+    assert_eq!(kind(&error), (ErrorCode::Unavailable, ErrorLayer::Tool));
+    assert!(!root.exists());
 }

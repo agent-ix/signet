@@ -37,16 +37,13 @@ fn durable_ticket_unknown_keeps_exit_and_late_artifact_until_explicit_resume() {
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(disk.stage, Stage::AwaitingHuman);
     assert_eq!(
-        fixture
-            .tool
-            .sign(
-                fixture.enrollment.primary().public.mode,
-                &fixture.enrollment.primary().handle,
-                &payload,
-                selection.namespace(),
-                PromptMode::BatchFixture
-            )
-            .unwrap(),
+        common::sign(
+            &fixture.tool,
+            &fixture.enrollment.primary().handle,
+            &payload,
+            selection.namespace()
+        )
+        .unwrap(),
         Some(0)
     );
     let error = ticket

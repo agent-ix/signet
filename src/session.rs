@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::authenticator::AuthenticatorClass;
+use crate::capability::SignerCapability;
 use crate::enrollment::Enrollment;
 use crate::identity::{IdentityPolicy, LocalPolicy};
 use crate::keys::{KeyType, SignerMode};
+use crate::openssh::OpenSsh;
 use crate::openssh::Verification;
 use crate::statement::{decode, digest, Request, MAX_INPUT};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
@@ -282,7 +284,7 @@ pub struct SessionRecord {
 /// Locked private operation directory; dropping releases the kernel lock.
 pub struct Session {
     directory: PathBuf,
-    _lock: File,
+    _lock: FileLock,
     /// Current strict checkpoint, persisted explicitly by save.
     record: SessionRecord,
     persisted: SessionRecord,
@@ -295,7 +297,24 @@ impl Session {
     pub(crate) fn record_mut(&mut self) -> &mut SessionRecord {
         &mut self.record
     }
+    /// The begin transition, which only a signer capability for this
+    /// session's tool, mode and key type opens.
+    #[implements("FR-005-AC-12")]
+    pub(crate) fn begin(&mut self, tool: &OpenSsh, capability: &SignerCapability) -> Result<()> {
+        capability.check(tool, self.record.mode, self.record.key_type)?;
+        self.advance(Transition::Begin)
+    }
     pub(crate) fn transition(&mut self, event: Transition) -> Result<()> {
+        if event == Transition::Begin {
+            return Err(Error::new(
+                ErrorCode::Interrupted,
+                ErrorLayer::Session,
+                "begin needs a signer capability",
+            ));
+        }
+        self.advance(event)
+    }
+    fn advance(&mut self, event: Transition) -> Result<()> {
         self.record.stage = next_stage(self.record.kind, self.record.stage, event)?;
         Ok(())
     }
@@ -876,9 +895,20 @@ pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> 
         .map_err(Error::io_at(layer))?;
     Ok(())
 }
+/// A held kernel lock. Dropping it unlocks explicitly: closing alone leaves the
+/// lock held while another thread's newly spawned child still shares the
+/// descriptor, until that child executes.
+#[derive(Debug)]
+pub struct FileLock(File);
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Closing the descriptor releases the lock if unlocking fails.
+        let _ = self.0.unlock();
+    }
+}
 /// Kernel lock with no stale PID guessing; released automatically on process exit.
 #[implements("FR-004-AC-4", "FR-002-AC-2")]
-pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<File> {
+pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
     }
@@ -894,5 +924,5 @@ pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<File> {
             "another process holds this session or policy lock",
         )
     })?;
-    Ok(file)
+    Ok(FileLock(file))
 }
