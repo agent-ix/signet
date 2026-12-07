@@ -7,6 +7,7 @@ relationships:
     type: satisfies
   - {target: 'ix://agent-ix/signet/signet_type_authenticatorclass', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_flags', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_keytype', type: references}
   - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
 ---
 # FR-003: OpenSSH evidence boundary
@@ -29,6 +30,8 @@ When verifying a signature, Signet SHALL delegate SSH formats and cryptography t
 | FR-003-AC-8 | The EA-compatible successful-output observer derives gesture independently of fingerprint. It uses the first valid flags diagnostic, skipping malformed records; later duplicates do not replace that first value. Its auxiliary-run adapter yields none gesture/no fingerprint on failed trust verification, regardless of raw check flags. The strict product Flags observer continues to treat multiple matching records as unknown. | Test |
 | FR-003-AC-9 | Signet owns the shared EA-compatible AuthenticatorClass including windows_hello_tpm, AuthenticatorEnrollmentEntry, AuthenticatorEnrollment protocol engineering-assurance.authenticator-enrollment/v1 and AuthenticatorDeclaration. Exact legacy field names/optional omission remain; digest-bound metadata allows at most 4096 unique canonical fingerprint entries. Private single-key Enrollment remains a different session type. | Test |
 | FR-003-AC-10 | Shared error catalog includes biometric_lockout as a stable refusal. A native operation started without a confirmed result maps to OutcomeUnknown/unknown_interaction and has no automatic retry transition. This seam does not enable an unqualified helper or claim trusted display or exact-build attestation. | Test |
+| FR-003-AC-11 | A successful-verification record yields a fingerprint only for an exact, case-sensitive OpenSSH short key type name of the shared KeyType definition: RSA, DSA, ECDSA, ED25519, ED25519-SK, ECDSA-SK, ECDSA384-SK, MLDSA44-ED25519 and each name's -CERT form. Any other name, including MLDSA87-P384, yields none. Flags extraction does not depend on key type. | Test |
+| FR-003-AC-12 | Verification is refused as unavailable only from trusted input, before any verification command: the caller's expected key type is not observed as supported by the selected ssh-keygen, or, for an imported identity, the tool cannot read the enrolled public key file that is present. Product callers derive the expected type from the enrolled mode. The refusal names the tool path and missing capability. With a supported expected type, every failure, including a signature that names a key type the tool cannot handle or that imitates tool diagnostics, is a verification failure whose observation is retained. Signature-controlled output never selects an error code, and raw observation without an expected identity makes no availability claim. | Test |
 
 ## Dependencies
 
