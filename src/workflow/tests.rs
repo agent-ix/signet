@@ -13,7 +13,8 @@ use ix_trace_rs::trace;
 use uuid::Uuid;
 
 use super::enroll::{
-    begin_generation, create_enrollment, finish_generation, record_identity, Generation,
+    begin_generation, create_enrollment, finish_generation, observe_key, record_identity,
+    save_identity, Generation,
 };
 use super::recover::reconcile_at;
 use super::request::{create_request_at, import_request_at};
@@ -21,10 +22,14 @@ use super::sign::{admit, finish_step, retry_at, WorkTicket};
 use super::*;
 use crate::acceptance::ReceiverClock;
 use crate::attempt::{Classifier, FailureClass};
-use crate::enrollment::{Enrollment, EnrollmentPlan, KeyRequest};
-use crate::identity::{IdentityPolicy, LocalPolicy, PolicyState};
-use crate::openssh::KeyUse;
-use crate::session::{fault, EnrollStage, Session};
+use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicKey};
+use crate::identity::{IdentityPolicy, ImportedIdentity, LocalPolicy, NativeImport, PolicyState};
+use crate::keys::default_class;
+use crate::openssh::{Flags, KeyUse, Verification};
+use crate::session::{
+    fault, EnrollStage, EnrollStep, EnrollWork, NativeReference, Session, SessionRecord, SignStep,
+    SignWork, StepKey, Work, SESSION_VERSION,
+};
 use crate::statement::{Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION};
 
 struct At(u64);
@@ -1022,4 +1027,200 @@ fn an_interrupted_archive_leaves_the_session_live() {
         assert_eq!(contents(&directory), before);
     }
     assert!(!directory.exists());
+}
+
+/// A public identity that no key stands behind, for record-level cases that
+/// need two keys on a build without ML-DSA or the native provider.
+fn synthetic(role: KeyRole, mode: SignerMode, key_type: KeyType, mark: char) -> EnrolledKey {
+    EnrolledKey {
+        public: PublicKey {
+            role,
+            mode,
+            key_type,
+            declared_class: default_class(mode),
+            fingerprint: format!("SHA256:{}A", mark.to_string().repeat(42)),
+            allowed_signers_line: format!("operator synthetic-{mark}"),
+        },
+        handle: PathBuf::from(format!("/synthetic/{mark}")),
+        public_key: PathBuf::from(format!("/synthetic/{mark}.pub")),
+        native_identity: None,
+        passphrase_protected: role == KeyRole::Companion,
+    }
+}
+fn synthetic_record(bench: &Bench, work: Work) -> SessionRecord {
+    SessionRecord {
+        version: SESSION_VERSION,
+        session_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        provenance: provenance(&bench.tool, false),
+        artifacts: Vec::new(),
+        work,
+    }
+}
+
+/// PM-209: a primary step whose child never started returns to
+/// partially_signed under a new operation id, keeping the companion step.
+#[test]
+#[trace("FR-004-AC-16", "FR-004-AC-24")]
+fn a_later_step_that_never_started_keeps_the_earlier_one() {
+    let bench = Bench::new();
+    let companion = synthetic(
+        KeyRole::Companion,
+        SignerMode::Software,
+        KeyType::Mldsa44Ed25519,
+        'B',
+    );
+    let primary = synthetic(
+        KeyRole::Primary,
+        SignerMode::YubikeyTouch,
+        KeyType::Ed25519Sk,
+        'C',
+    );
+    let enrollment = Enrollment::new("operator", vec![companion, primary]).unwrap();
+    let statement = Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
+        purpose: Purpose::CliApproval {
+            command: "cargo check".into(),
+            working_directory: "/src".into(),
+        },
+        audience: "local".into(),
+        subject_digest: digest(b"subject"),
+        principal: "operator".into(),
+        signers: enrollment.signers(),
+        request_id: Uuid::new_v4().to_string(),
+        nonce: Some(Uuid::new_v4().to_string()),
+        issued_at: 100,
+        expires_at: Some(200),
+    })
+    .unwrap();
+    let request = Request::new(statement, Profile::FullV2).unwrap();
+    let steps = enrollment
+        .signers()
+        .into_iter()
+        .map(|signer| SignStep {
+            role: signer.role,
+            key_type: signer.key_type,
+            fingerprint: signer.fingerprint,
+            operator_action: OperatorAction::Unknown,
+            verified: None,
+        })
+        .collect();
+    let mut record = synthetic_record(
+        &bench,
+        Work::Sign(Box::new(SignWork {
+            stage: SignStage::NotStarted,
+            request_digest: digest(&request.signing_bytes().unwrap()),
+            request,
+            enrollment,
+            steps,
+            attempt: None,
+        })),
+    );
+    record.begin(OperatorAction::Unknown).unwrap();
+    record.child_ended(Some(0), None, true).unwrap();
+    let verification = Verification {
+        signature_valid: true,
+        principal_trusted: true,
+        fingerprint: Some(record.signing().unwrap().steps[0].fingerprint.clone()),
+        flags: Flags::from_verify_stderr(b""),
+        trust_flags: Flags::from_verify_stderr(b""),
+        check_exit: Some(0),
+        check_stdout: String::new(),
+        check_stderr: String::new(),
+        verify_exit: Some(0),
+        verify_stdout: String::new(),
+        verify_stderr: String::new(),
+    };
+    record
+        .step_verified(digest(b"signature"), verification)
+        .unwrap();
+    assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
+    let operation = record.operation_id;
+    record.begin(OperatorAction::Unknown).unwrap();
+    record.not_spawned().unwrap();
+    assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
+    assert_ne!(record.operation_id, operation);
+    assert!(record.signing().unwrap().steps[0].verified.is_some());
+}
+
+/// PM-036 and PM-197: the planned native identity, observed from its public
+/// file, is saved by import after the companion step. The end-to-end success
+/// needs the macOS provider and is a qualification row.
+#[test]
+#[trace("FR-005-AC-14", "FR-015-AC-3")]
+fn an_imported_native_identity_completes_a_dual_enrollment() {
+    const FINGERPRINT: &str = "SHA256:/7pqKZiMC9mkXN3abor+4e2zWbpSkGi1xUmosuyIrm8";
+    let bench = Bench::new();
+    let handle = bench.base.join("handle");
+    let public = bench.base.join("handle.pub");
+    std::fs::write(&handle, b"not a key").unwrap();
+    std::fs::write(
+        &public,
+        include_bytes!("../../tests/fixtures/native-p256-sk.pub"),
+    )
+    .unwrap();
+    let companion = synthetic(
+        KeyRole::Companion,
+        SignerMode::Software,
+        KeyType::Mldsa44Ed25519,
+        'B',
+    );
+    let step = |key: &EnrolledKey| EnrollStep {
+        role: key.public.role,
+        mode: key.public.mode,
+        key_type: key.public.key_type,
+        declared_class: key.public.declared_class,
+        import: None,
+        operator_action: OperatorAction::Unknown,
+        identity: None,
+    };
+    let mut native = step(&synthetic(
+        KeyRole::Primary,
+        SignerMode::MacosNative,
+        KeyType::EcdsaSk,
+        'C',
+    ));
+    native.import = Some(NativeReference {
+        handle: handle.clone(),
+        public_key: public.clone(),
+        identity_reference: "native-reference".into(),
+        fingerprint: FINGERPRINT.into(),
+    });
+    let record = synthetic_record(
+        &bench,
+        Work::Enroll(Box::new(EnrollWork {
+            stage: EnrollStage::NotStarted,
+            principal: "operator".into(),
+            steps: vec![step(&companion), native.clone()],
+            attempt: None,
+            publication: None,
+        })),
+    );
+    let mut session = Session::create(&bench.root, record).unwrap();
+    session
+        .commit(|record| record.begin(OperatorAction::Unknown))
+        .unwrap();
+    session
+        .commit(|record| record.child_ended(Some(0), None, true))
+        .unwrap();
+    let found = StepKey {
+        public_key_digest: digest(b"companion"),
+        key: companion,
+    };
+    save_identity(&mut session, found, false).unwrap();
+    assert_eq!(session.stage(), enrolling(EnrollStage::PartiallyEnrolled));
+
+    let observed = ImportedIdentity::observe(
+        &bench.tool,
+        &NativeImport {
+            handle: &handle,
+            public_key: &public,
+            identity_reference: "native-reference",
+            expected_fingerprint: FINGERPRINT,
+        },
+    )
+    .unwrap();
+    let found = observe_key(&bench.tool, "operator", &native, observed.into_parts()).unwrap();
+    save_identity(&mut session, found, true).unwrap();
+    assert_eq!(session.stage(), enrolling(EnrollStage::ReadyToPublish));
 }

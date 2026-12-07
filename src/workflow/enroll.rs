@@ -254,7 +254,7 @@ pub(super) fn finish_generation(
     "FR-005-AC-3",
     "FR-012-AC-6"
 )]
-fn observe_key(
+pub(super) fn observe_key(
     tool: &OpenSsh,
     principal: &str,
     step: &EnrollStep,
@@ -298,7 +298,7 @@ fn observe_key(
 }
 
 /// Save a step's identity; the whole list must form an enrollment once complete.
-fn save_identity(session: &mut Session, found: StepKey, imported: bool) -> Result<()> {
+pub(super) fn save_identity(session: &mut Session, found: StepKey, imported: bool) -> Result<()> {
     let work = session.record().enrolling()?;
     let mut keys: Vec<_> = work
         .steps
