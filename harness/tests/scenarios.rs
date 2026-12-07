@@ -5,27 +5,25 @@
 //! the harness image (`make fido-harness`), where these are not ignored.
 mod support;
 
-use std::{
-    path::Path,
-    process::Command,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{path::Path, process::Command, time::Duration};
 
 use ix_signet::{
+    attempt::FailureClass,
     enrollment::Enrollment,
+    identity::LocalPolicy,
     keys::KeyRole,
     openssh::Flags,
-    session::Session,
-    statement::{
-        digest, Purpose, Response, SignatureEntry, Statement, StatementFields, PROTOCOL_VERSION,
-    },
+    openssh::OpenSsh,
+    session::{OperatorAction, Session, SignStage, Stage},
+    statement::{Request, Response, SignatureEntry},
+    workflow, ErrorCode, ErrorLayer,
 };
 use ix_trace_rs::trace;
 use signet_fido_harness::{
     image,
     scenario::{Device, Failure, Operation, Pin, Protocol, Scenario, Touch},
 };
-use support::{assert_contained, eventually, Finished, Installation, Terminal, PIN};
+use support::{assert_contained, eventually, statement, Finished, Installation, Terminal, PIN};
 
 const MODES: [(&str, u8); 3] = [
     ("yubikey-touch", 0x01),
@@ -56,34 +54,25 @@ fn enrolled(installation: &Installation, mode: &str) -> Enrollment {
     serde_json::from_slice(&record).unwrap()
 }
 
-/// A fresh signing session for the enrolled key.
+/// A fresh signing session for the enrolled key: the command writes the request
+/// file and the library imports it with the same tool.
 fn request(installation: &Installation, enrollment: &Enrollment) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let statement = Statement::try_from(StatementFields {
-        version: PROTOCOL_VERSION,
-        purpose: Purpose::CliApproval {
-            command: "cargo check".into(),
-            working_directory: "/src".into(),
-        },
-        audience: "local".into(),
-        subject_digest: digest(b"subject"),
-        principal: "operator".into(),
-        signers: enrollment.signers(),
-        request_id: uuid::Uuid::new_v4().to_string(),
-        nonce: Some(uuid::Uuid::new_v4().to_string()),
-        issued_at: now,
-        expires_at: Some(now + 300),
-    })
-    .unwrap();
     let input = installation.path("statement.json");
-    std::fs::write(&input, serde_json::to_vec(&statement).unwrap()).unwrap();
-    let (exit, result) =
-        installation.signet_json(&["request", "--statement", input.to_str().unwrap()]);
+    std::fs::write(
+        &input,
+        serde_json::to_vec(statement(enrollment, 300).fields()).unwrap(),
+    )
+    .unwrap();
+    let output = installation.path(&format!("{}.request.json", uuid::Uuid::new_v4()));
+    let (exit, result) = installation.signet_json(&[
+        "request",
+        "--statement",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+    ]);
     assert_eq!(exit, Some(0), "{result}");
-    result["session_id"].as_str().unwrap().to_owned()
+    installation.import(&Request::decode(&std::fs::read(output).unwrap()).unwrap())
 }
 
 fn sign_command(installation: &Installation, session: &str) -> Vec<String> {
@@ -117,13 +106,9 @@ fn verify(installation: &Installation, session: &str) -> serde_json::Value {
 
 /// A Response assembled by the test from a session's request and signature file.
 fn response_of_kept_signature(installation: &Installation, session: &str) -> Vec<u8> {
-    let kept = Session::open(
-        &installation.path("home/sessions"),
-        session.parse().unwrap(),
-    )
-    .unwrap();
+    let kept = installation.open(session);
     let response = Response::new(
-        kept.record().request.clone().unwrap(),
+        kept.record().signing().unwrap().request.clone(),
         vec![SignatureEntry {
             role: KeyRole::Primary,
             signature: std::fs::read_to_string(kept.signature_path()).unwrap(),
@@ -139,18 +124,23 @@ fn observed_flags(signature: &serde_json::Value) -> Option<u8> {
 }
 
 fn signature_exists(installation: &Installation, session: &str) -> bool {
-    installation
-        .path("home/sessions")
-        .join(session)
-        .read_dir()
-        .unwrap()
-        .any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".sig")
-        })
+    let mut pending = vec![installation.sessions().join(session)];
+    while let Some(directory) = pending.pop() {
+        for entry in directory.read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "sig") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The saved failure class of the current attempt.
+fn failure_class(installation: &Installation, session: &str) -> Option<FailureClass> {
+    installation.open(session).record().attempt()?.failure_class
 }
 
 fn stage(installation: &Installation, session: &str) -> String {
@@ -222,6 +212,7 @@ fn only_the_selected_tool_path_brings_in_the_fake() {
         .any(|call| call.operation == Operation::Enroll && call.failure.is_none()));
 }
 
+/// PM-032, PM-083 and PM-084.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-005-AC-2", "FR-003-AC-14")]
@@ -259,6 +250,7 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
     }
 }
 
+/// PM-082.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-7", "FR-003-AC-14")]
@@ -294,10 +286,6 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
             "{}",
             finished.transcript
         );
-        let (_, summary) = installation.signet_json(&["status", "--session", &session]);
-        let next = summary["next_action"].as_str().unwrap();
-        assert_eq!(next.starts_with("presence: "), !present, "{next}");
-        assert_eq!(next.contains(&named), !present, "{next}");
         // A refused step writes no output file.
         let response = installation.path(&format!("{session}.response.json"));
         assert_eq!(
@@ -346,7 +334,9 @@ fn a_rejected_signature_yields_no_response() {
     let finished = sign(&installation, &session, PIN);
     assert_eq!(finished.exit, 2, "{}", finished.transcript);
     assert!(
-        finished.transcript.contains("a signature does not verify"),
+        finished
+            .transcript
+            .contains("the signature does not verify"),
         "{}",
         finished.transcript
     );
@@ -440,7 +430,7 @@ fn every_touch_and_verification_option_generates_and_signs_for_both_algorithms()
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-1", "NFR-002-AC-7")]
+#[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-012-AC-6")]
 fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
     let base = Scenario::default;
     let absent = Scenario {
@@ -536,13 +526,31 @@ fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
         assert_eq!(calls.len(), 1, "{context}");
         assert_eq!(calls[0].failure, Some(failure), "{context}");
         assert!(!signature_exists(&installation, &session), "{context}");
-        assert_ne!(stage(&installation, &session), "verified", "{context}");
+        assert_eq!(
+            stage(&installation, &session),
+            "observed_failure",
+            "{context}"
+        );
+        // PM-071, PM-072, PM-073, PM-092, PM-093 and PM-239: the saved class of
+        // each failure, which selects no state.
+        let class = match failure {
+            Failure::Unsupported => FailureClass::UnsupportedFeature,
+            Failure::TouchDeclined | Failure::PinWrong => FailureClass::PinOrActionRefused,
+            Failure::NoDevice => FailureClass::DeviceNotFound,
+            Failure::ForeignCredential if mode == "yubikey-touch" => FailureClass::DeviceNotFound,
+            _ => FailureClass::UnknownFailure,
+        };
+        assert_eq!(
+            failure_class(&installation, &session),
+            Some(class),
+            "{context}"
+        );
     }
 }
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("NFR-002-AC-1", "NFR-002-AC-7")]
+#[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-012-AC-6", "FR-005-AC-16")]
 fn each_scripted_enrollment_failure_publishes_no_identity() {
     let base = Scenario::default;
     for (scenario, pin, failure, message, attempts) in [
@@ -618,6 +626,25 @@ fn each_scripted_enrollment_failure_publishes_no_identity() {
             !installation.path("home/policy/enrollment.json").exists(),
             "{context}"
         );
+        // PM-030 and PM-031: the attempt is saved as an observed failure whose
+        // class names the layer.
+        let listed = ix_signet::workflow::list(&installation.sessions()).unwrap();
+        let session = listed[0].session_id.to_string();
+        assert_eq!(
+            stage(&installation, &session),
+            "observed_failure",
+            "{context}"
+        );
+        let class = if failure == Failure::NoDevice {
+            FailureClass::DeviceNotFound
+        } else {
+            FailureClass::UnknownFailure
+        };
+        assert_eq!(
+            failure_class(&installation, &session),
+            Some(class),
+            "{context}"
+        );
     }
 }
 
@@ -651,6 +678,61 @@ fn an_authenticator_that_never_answers_holds_signet_until_interrupted() {
         std::fs::read_to_string(&status).map_or(true, |text| text.contains("State:\tZ"))
     });
     assert!(!signature_exists(&installation, &session));
+    assert_eq!(stage(&installation, &session), "unknown_interaction");
+}
+
+/// PM-095: the library wait limit ends a child the authenticator never answers,
+/// with its helper. The test runs itself on a terminal for the prompt route.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("NFR-001-AC-3", "FR-004-AC-1")]
+fn the_wait_limit_reaps_a_child_whose_authenticator_never_answers() {
+    const INSTALLATION: &str = "SIGNET_HARNESS_INSTALLATION";
+    const SESSION: &str = "SIGNET_HARNESS_SESSION";
+    if let (Ok(installation), Ok(session)) = (std::env::var(INSTALLATION), std::env::var(SESSION)) {
+        let installation = Path::new(&installation);
+        let tool = OpenSsh::new(&installation.join("bin/ssh-keygen"))
+            .unwrap()
+            .with_wait_limit(Duration::from_secs(3));
+        let policy = LocalPolicy::new(&installation.join("home/policy"));
+        let mut session = Session::open(
+            &installation.join("home/sessions"),
+            session.parse().unwrap(),
+        )
+        .unwrap();
+        let attempt =
+            workflow::sign_step(&mut session, &tool, &policy, OperatorAction::Unknown).unwrap();
+        let refusal = attempt.refusal.expect("the attempt timed out");
+        assert_eq!(refusal.code, ErrorCode::Timeout);
+        assert_eq!(refusal.layer, ErrorLayer::Tool);
+        assert_eq!(session.stage(), Stage::Sign(SignStage::UnknownInteraction));
+        return;
+    }
+    let installation = Installation::new();
+    let enrollment = enrolled(&installation, "yubikey-touch");
+    let session = request(&installation, &enrollment);
+    let before = installation.journal().len();
+    installation.script(&Scenario {
+        device: Device::Unresponsive,
+        ..Scenario::default()
+    });
+    let finished = Terminal::spawn(&[
+        "/usr/bin/env".into(),
+        format!("{INSTALLATION}={}", installation.path("").display()),
+        format!("{SESSION}={session}"),
+        std::env::current_exe().unwrap().display().to_string(),
+        "--exact".into(),
+        "the_wait_limit_reaps_a_child_whose_authenticator_never_answers".into(),
+        "--include-ignored".into(),
+        "--nocapture".into(),
+    ])
+    .finish();
+    assert_eq!(finished.exit, 0, "{}", finished.transcript);
+    let call = installation.calls_since(before).remove(0);
+    let status = format!("/proc/{}/status", call.pid);
+    eventually("the helper to end", || {
+        std::fs::read_to_string(&status).map_or(true, |text| text.contains("State:\tZ"))
+    });
 }
 
 #[test]
