@@ -187,7 +187,7 @@ Two core tables answer this for every driver: one for saved sessions and one, be
 | enroll, published | - | - | offered | - | - | - | - | - | offered |
 | unreadable or inconsistent session | - | - | - | - | - | - | - | - | offered |
 
-`status`, `list`, `response`, `evidence`, `reevaluate` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.
+`status`, `list`, `response`, `evidence`, `reevaluate` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is refused policy/policy for an enrollment whose configured signer policy signs with keys held inside the session. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.
 
 Operations that need no session are keyed by the state of the selected policy directory:
 

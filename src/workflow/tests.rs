@@ -805,7 +805,7 @@ fn observations_reports_and_outputs_follow_the_saved_state() {
     assert_eq!(refused(response(&enrollment)), INTERRUPTED);
 }
 
-/// PM-116: an enrollment stuck in publication is archived and its policy left
+/// PM-116 and PM-247: an enrollment stuck in publication is archived and its policy left
 /// as it is; one whose policy signs with its keys is not.
 #[test]
 #[trace("FR-004-AC-22", "FR-004-AC-17")]

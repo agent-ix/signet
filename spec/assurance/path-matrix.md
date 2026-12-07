@@ -170,6 +170,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-108 | - disk full or unwritable output during response or export | unchanged | storage/output | no partial output | another path | output check | FR-006-AC-9 | F |
 | PM-109 | + archive a finished or stuck session | archived | - | moved intact, claim kept | - | offered | FR-004-AC-22 | U |
 | PM-116 | + archive an enrollment stuck in publishing | archived; policy incomplete | - | moved intact, policy untouched | manual reset of the directory | offered | FR-004-AC-22 | U |
+| PM-247 | - archive of a published enrollment whose policy signs with keys inside the session | published | policy/policy | unchanged | reset the policy directory first | offered | FR-004-AC-22 | U |
 | PM-110 | - archive during an attempt or while locked | unchanged | locked/session or interrupted/session | unchanged | reconcile first | offered | FR-004-AC-22 | U |
 | PM-111 | - crash during archive | live or archived, never both | storage/session | whole | repeat | atomic move | FR-004-AC-17, FR-004-AC-22 | F |
 | PM-246 | - a process that opened the session before its archive locks it afterwards | archived, unchanged | interrupted/session | unchanged | list again | session lock | FR-004-AC-22 | F |
