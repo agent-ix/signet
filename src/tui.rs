@@ -1016,6 +1016,40 @@ mod tests {
     use crate::openssh::Flags;
     use ix_trace_rs::trace;
 
+    /// The first route is the one a confirmation without a move selects.
+    #[test]
+    #[trace("FR-015-AC-2", "FR-005-AC-17")]
+    fn no_default_route_or_recommendation_takes_the_native_strength_class() {
+        use crate::authenticator::AuthenticatorClass as Class;
+        let first = route_plan("operator", 0).unwrap();
+        assert!(first.keys().iter().all(
+            |key| key.mode() == SignerMode::Software && key.declared_class() == Class::Software
+        ));
+        for mode in [
+            SignerMode::Software,
+            SignerMode::YubikeyTouch,
+            SignerMode::YubikeyUv,
+            SignerMode::YubikeyNoTouch,
+        ] {
+            let declared = crate::keys::default_class(mode);
+            assert!(!matches!(
+                declared,
+                Class::MacosSeBiometric | Class::WindowsHelloTpm
+            ));
+        }
+        // Each route of that class says so and brings a companion.
+        for route in 0..ROUTES.len() {
+            let plan = route_plan("operator", route).unwrap();
+            let limited = plan.keys().iter().any(|key| {
+                key.mode() == SignerMode::MacosNative
+                    || key.declared_class() == Class::WindowsHelloTpm
+            });
+            let statement = plan.statement().join("\n");
+            assert_eq!(statement.contains("needs a companion key"), limited);
+            assert_eq!(plan.keys().companion().is_some(), limited);
+        }
+    }
+
     fn configured(home: &Path) -> LocalPolicy {
         let directory = home.join("policy");
         session::private_dir(&directory, ErrorLayer::Policy).unwrap();

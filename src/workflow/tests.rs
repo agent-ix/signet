@@ -26,6 +26,7 @@ use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, Pub
 use crate::identity::{IdentityPolicy, ImportedIdentity, LocalPolicy, NativeImport, PolicyState};
 use crate::keys::default_class;
 use crate::openssh::{Flags, KeyUse, Verification};
+use crate::session::Checkpoint;
 use crate::session::{
     fault, EnrollStage, EnrollStep, EnrollWork, NativeReference, Session, SessionRecord, SignStep,
     SignWork, StepKey, Work, SESSION_VERSION,
@@ -1061,7 +1062,7 @@ fn synthetic_record(bench: &Bench, work: Work) -> SessionRecord {
 /// PM-209: a primary step whose child never started returns to
 /// partially_signed under a new operation id, keeping the companion step.
 #[test]
-#[trace("FR-004-AC-16", "FR-004-AC-24")]
+#[trace("FR-004-AC-16", "FR-004-AC-24", "FR-004-AC-20")]
 fn a_later_step_that_never_started_keeps_the_earlier_one() {
     let bench = Bench::new();
     let companion = synthetic(
@@ -1135,8 +1136,21 @@ fn a_later_step_that_never_started_keeps_the_earlier_one() {
         .step_verified(digest(b"signature"), verification)
         .unwrap();
     assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
+    // Each step keeps its own report.
+    record.report(OperatorAction::Confirmed).unwrap();
     let operation = record.operation_id;
-    record.begin(OperatorAction::Unknown).unwrap();
+    record.begin(OperatorAction::CancelAttempted).unwrap();
+    let reports: Vec<_> = record
+        .signing()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|step| step.operator_action)
+        .collect();
+    assert_eq!(
+        reports,
+        [OperatorAction::Confirmed, OperatorAction::CancelAttempted]
+    );
     record.not_spawned().unwrap();
     assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
     assert_ne!(record.operation_id, operation);
@@ -1223,4 +1237,65 @@ fn an_imported_native_identity_completes_a_dual_enrollment() {
     let found = observe_key(&bench.tool, "operator", &native, observed.into_parts()).unwrap();
     save_identity(&mut session, found, true).unwrap();
     assert_eq!(session.stage(), enrolling(EnrollStage::ReadyToPublish));
+}
+
+/// What a child left that cannot be read is the artifact's or identity's
+/// fault, never a storage fault.
+#[test]
+#[trace("FR-004-AC-6", "FR-012-AC-6")]
+fn an_unreadable_child_artifact_is_not_a_storage_fault() {
+    let signer = Signer::new();
+    for blocked in ["directory", "symlink"] {
+        let mut session = signer.session();
+        let signature = session.signature_path();
+        let ticket = signer.begin(&mut session).unwrap();
+        if blocked == "directory" {
+            std::fs::create_dir(&signature).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&signer.bench.base, &signature).unwrap();
+        }
+        let refusal = match signer.finish(ticket, exited(0, None)) {
+            Ok(attempt) => attempt.refusal.expect(blocked),
+            Err(error) => error,
+        };
+        assert_eq!(
+            kind(&refusal),
+            (ErrorCode::Artifact, ErrorLayer::Session),
+            "{blocked}"
+        );
+    }
+    for path in [Checkpoint::key_path, Checkpoint::public_path] {
+        let bench = Bench::new();
+        let mut session = bench.enrollment().unwrap();
+        let attempt = bench.begin(&mut session).unwrap();
+        bench.generate(&session, &attempt);
+        let artifact = path(&session, KeyRole::Primary);
+        std::fs::remove_file(&artifact).unwrap();
+        std::fs::create_dir(&artifact).unwrap();
+        let attempt = finish_generation(&mut session, &bench.tool, exited(0, None)).unwrap();
+        assert_ne!(attempt.refusal.unwrap().code, ErrorCode::Storage);
+    }
+}
+
+/// A window that closes between the saved begin and the start of the child is
+/// the request's refusal.
+#[test]
+#[trace("FR-004-AC-15", "FR-004-AC-16")]
+fn a_window_that_closes_before_the_child_starts_is_a_request_refusal() {
+    let signer = Signer::new();
+    let mut session = signer.session();
+    let ticket = signer.begin(&mut session).unwrap();
+    let attempt = finish_step(
+        ticket,
+        &signer.bench.tool,
+        &signer.bench.policy,
+        ChildOutcome::NotSpawned,
+        &signer.closed(),
+    )
+    .unwrap();
+    assert_eq!(
+        kind(&attempt.refusal.unwrap()),
+        (ErrorCode::Policy, ErrorLayer::Request)
+    );
+    assert_eq!(session.stage(), signing(SignStage::NotStarted));
 }

@@ -692,3 +692,22 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    #[test]
+    #[trace("FR-015-AC-2")]
+    fn enrollment_without_a_choice_selects_the_software_key() {
+        let cli = Cli::try_parse_from(["signet", "enroll", "--principal", "operator"]).unwrap();
+        let Some(Commands::Enroll(arguments)) = cli.command else {
+            panic!("not the enroll command");
+        };
+        assert_eq!(arguments.mode, SignerMode::Software);
+        assert_eq!(arguments.class, None);
+        assert!(!arguments.companion);
+    }
+}
