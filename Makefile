@@ -84,7 +84,7 @@ fido-harness:
 fido-harness-check:
 	$(CARGO) fmt --manifest-path $(HARNESS_MANIFEST) -- --check
 	$(CARGO) clippy --manifest-path $(HARNESS_MANIFEST) --locked --all-targets -- -D warnings
-	$(CARGO) test --manifest-path $(HARNESS_MANIFEST) --locked
+	$(CARGO) test --manifest-path $(HARNESS_MANIFEST) --locked -- --test-threads=4
 
 .PHONY: release-check
 release-check:
