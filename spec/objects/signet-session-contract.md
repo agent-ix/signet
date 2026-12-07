@@ -40,7 +40,7 @@ operations:
     semantics: explicit human request; return a failed attempt without a signature to not_started with a new operation_id
   - name: archive
     inputs: [session_id]
-    output: Session
+    output: ArchivedSession
     semantics: move the session out of the listing; keep its request claim; remove nothing
   - name: offered
     inputs: [session_id]
@@ -101,7 +101,7 @@ invariants:
 
 Returns: Session[1..1]
 
-An `OfferedOperations` answer lists each operation of the tables below with either admission or the typed refusal. A `SessionEntry` is a session id with either its summary (kind, stage, next action) or the typed refusal that made it unreadable or busy. `archive` returns the archived session id and location. `PolicyState` is the state of the local policy machine.
+An `OfferedOperations` answer lists each operation of the tables below with either admission or the typed refusal. A `SessionEntry` is a session id with either its summary (kind, stage, next action) or the typed refusal that made it unreadable or busy. `archive` returns an `ArchivedSession`: the archived session id and location. `PolicyState` is the state of the local policy machine.
 
 `SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare the request and signature of one attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
@@ -161,7 +161,7 @@ Two core tables answer this for every driver: one for saved sessions and one, be
 | enroll, awaiting_human | - | - | offered | - | offered | - | - | - | - |
 | enroll, observed or unknown | - | - | offered | - | offered | - | - | - | offered |
 | enroll, ready_to_publish | - | - | offered | offered | - | - | - | - | offered |
-| enroll, publishing | - | - | offered | offered | - | - | - | - | - |
+| enroll, publishing | - | - | offered | offered | - | - | - | - | offered |
 | enroll, published | - | - | offered | - | - | - | - | - | offered |
 | unreadable or inconsistent session | - | - | - | - | - | - | - | - | offered |
 
