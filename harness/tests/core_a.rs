@@ -215,7 +215,7 @@ fn a_build_with_a_builtin_provider_makes_security_keys_and_ml_dsa_available() {
     );
 }
 
-/// Native import is refused before any session where the native provider is
+/// PM-048: native import is refused before any session where the provider is
 /// absent, as it is on every host but macOS.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]

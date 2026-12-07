@@ -111,9 +111,7 @@ impl ImportedIdentity {
             let metadata =
                 std::fs::symlink_metadata(path).map_err(Error::io_at(ErrorLayer::Identity))?;
             if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(Error::new(
-                    ErrorCode::Artifact,
-                    ErrorLayer::Identity,
+                return Err(refused(
                     "native identity reference must be a regular nonsymlink file",
                 ));
             }

@@ -285,7 +285,7 @@ fn refused<T>(result: Result<T>) -> (ErrorCode, ErrorLayer) {
     }
 }
 
-/// PM-021, PM-048, PM-022 and PM-024: every refusal before the terminal check
+/// PM-021, PM-022 and PM-024: every refusal before the terminal check
 /// leaves no session.
 #[test]
 #[trace("FR-005-AC-7", "FR-005-AC-13", "FR-005-AC-2")]
@@ -302,7 +302,7 @@ fn enrollment_refuses_before_anything_is_created() {
         refused(create(&incapable, &Bench::plan(), &bench.policy)).0,
         ErrorCode::Unavailable
     );
-    // Neither of these tools has a built-in provider for a security key.
+    // A tool that reports nothing cannot hold a security key either.
     let touch =
         EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::YubikeyTouch)]).unwrap();
     assert_eq!(
@@ -516,7 +516,7 @@ fn publication_writes_only_its_own_two_files() {
     assert_eq!(std::fs::read(&allowed).unwrap(), b"changed");
 }
 
-/// PM-061, PM-065 and PM-064's commit-time repeat of the preflight.
+/// PM-061: the clock is read inside the commit that begins or creates.
 #[test]
 #[trace("FR-004-AC-15", "FR-013-AC-2", "FR-011-AC-1")]
 fn a_window_that_closes_after_preparation_admits_nothing() {
@@ -536,7 +536,7 @@ fn a_window_that_closes_after_preparation_admits_nothing() {
     assert_eq!(refused(late), (ErrorCode::Policy, ErrorLayer::Request));
 }
 
-/// PM-069, PM-070, PM-086, PM-087, PM-088, PM-089, PM-090 and PM-091.
+/// PM-069, PM-070, PM-086, PM-087, PM-080, PM-088, PM-089 and PM-091.
 #[test]
 #[trace(
     "FR-004-AC-16",
@@ -616,14 +616,32 @@ fn only_an_explicit_retry_admits_another_attempt() {
     std::fs::remove_file(claim).unwrap();
     assert_eq!(refused(retry_at(&mut session, &signer.open())), INTERRUPTED);
 
-    // A ticket whose attempt was reconciled and retried completes nothing.
-    // The borrow of the session already forbids holding it across a retry.
+    // A lost child's attempt reconciles to unknown, and only a retry leaves it.
     let mut session = signer.session();
     drop(signer.begin(&mut session).unwrap());
-    signer.reconcile(&mut session).unwrap();
+    let reconciled = signer.reconcile(&mut session).unwrap();
+    assert_eq!(reconciled.refusal.as_ref().map(kind), Some(INTERRUPTED));
     assert_eq!(session.stage(), signing(SignStage::UnknownInteraction));
     retry_at(&mut session, &signer.open()).unwrap();
     assert_eq!(session.stage(), signing(SignStage::NotStarted));
+}
+
+/// PM-090: a ticket of an earlier attempt completes nothing. The borrow already
+/// forbids a retry while a ticket lives, so the test moves the record under it.
+#[test]
+#[trace("FR-011-AC-2")]
+fn a_ticket_of_a_retried_attempt_completes_nothing() {
+    let signer = Signer::new();
+    let mut session = signer.session();
+    let mut ticket = signer.begin(&mut session).unwrap();
+    let under = ticket.session_under_test();
+    under
+        .commit(|record| record.child_ended(None, None, false))
+        .unwrap();
+    retry_at(under, &signer.open()).unwrap();
+    let before = record(under);
+    assert_eq!(refused(signer.finish(ticket, exited(0, None))), INTERRUPTED);
+    assert_eq!(record(&session), before);
 }
 
 /// PM-070, PM-074 and PM-094: one whole class line selects a class; it names
@@ -678,7 +696,7 @@ fn a_class_needs_one_distinct_whole_line() {
     }
 }
 
-/// PM-081 and PM-082: a signature that does not hold is kept and refused.
+/// PM-081: a signature that does not hold is kept and refused.
 #[test]
 #[trace("FR-003-AC-1", "FR-003-AC-2", "FR-004-AC-9")]
 fn a_rejected_signature_is_kept_and_refused() {

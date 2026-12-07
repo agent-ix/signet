@@ -124,6 +124,7 @@ impl Fixture {
     }
 }
 
+/// PM-173.
 #[test]
 #[trace("FR-011-AC-1", "FR-011-AC-3", "FR-011-AC-5", "FR-011-AC-6")]
 fn stock_openssh_uses_one_agent_grant_and_software_callback() {
@@ -175,6 +176,7 @@ fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     assert_eq!(verdict["trusted_display"], false);
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4")]
 fn exact_typed_admission_refuses_mutations_and_hostile_inner_lengths() {
@@ -236,6 +238,7 @@ fn exact_typed_admission_refuses_mutations_and_hostile_inner_lengths() {
     );
 }
 
+/// PM-174.
 #[test]
 #[trace("FR-011-AC-5", "FR-011-AC-6")]
 fn cancelled_before_work_has_no_signature_or_local_key_fallback() {
@@ -262,6 +265,7 @@ fn cancelled_before_work_has_no_signature_or_local_key_fallback() {
     assert!(!fixture.session.signature_path().exists());
 }
 
+/// PM-176.
 #[test]
 #[trace("FR-011-AC-1", "FR-011-AC-2", "FR-011-AC-5")]
 fn cancellation_at_port_barrier_observes_durable_begin_and_reaps_child() {
@@ -426,6 +430,7 @@ impl Agent {
     }
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4")]
 fn real_socket_refuses_outer_inner_truncated_and_trailing_frames_before_grant() {
@@ -494,6 +499,7 @@ fn real_socket_refuses_outer_inner_truncated_and_trailing_frames_before_grant() 
     });
 }
 
+/// PM-175.
 #[test]
 #[trace("FR-011-AC-3", "FR-011-AC-4", "FR-011-AC-5")]
 fn socket_budgets_and_second_sign_never_issue_another_grant() {
@@ -587,6 +593,7 @@ fn socket_budgets_and_second_sign_never_issue_another_grant() {
     });
 }
 
+/// PM-176.
 #[test]
 #[trace("FR-011-AC-5")]
 fn admission_read_and_reply_deadlines_cancel_without_sleep_or_late_success() {

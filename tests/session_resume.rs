@@ -136,7 +136,7 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     accepts_once(&fixture, &workflow::response(&signed).unwrap());
 }
 
-/// PM-104, PM-114 and PM-241.
+/// PM-114 and PM-241.
 #[test]
 #[trace(
     "FR-004-AC-3",

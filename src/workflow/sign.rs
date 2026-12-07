@@ -403,6 +403,11 @@ impl WorkTicket<'_> {
         settle(self.session, tool, policy, true, &SystemClock)?.refusal()
     }
 
+    #[cfg(test)]
+    pub(super) fn session_under_test(&mut self) -> &mut Session {
+        self.session
+    }
+
     /// Save how the child ended; an uncertain end then returns its failure.
     #[implements(
         "FR-011-AC-2",

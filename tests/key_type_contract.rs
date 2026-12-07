@@ -571,7 +571,7 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     assert_eq!(pending.stage(), Stage::Sign(SignStage::Verified));
 }
 
-/// A P-256 security-key public line is plain data the tool reads with no device.
+/// PM-037. A P-256 security-key public line is plain data the tool reads with no device.
 /// The checked-in point is of a discarded software key, so nothing can sign for
 /// it, and any regular file stands as the handle.
 #[test]
@@ -596,10 +596,25 @@ fn native_import_records_a_p256_security_key_with_the_selected_fingerprint() {
         )
         .map(|_| ())
     };
+    let identity = |result: ix_signet::Result<()>| {
+        let refused = result.unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Identity, ErrorLayer::Identity)
+        );
+    };
     observe(FINGERPRINT).unwrap();
-    let refused = observe("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap_err();
-    assert_eq!(
-        (refused.code, refused.layer),
-        (ErrorCode::Identity, ErrorLayer::Identity)
-    );
+    identity(observe(
+        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ));
+    // A software public key under the native handle is another key type.
+    std::fs::write(
+        &public,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBd4cZWKfQ3q1j1lZfqkDhPUVQpU0V0S7cHjzYk3a7pQ\n",
+    )
+    .unwrap();
+    identity(observe(FINGERPRINT));
+    std::fs::remove_file(&handle).unwrap();
+    std::os::unix::fs::symlink(&public, &handle).unwrap();
+    identity(observe(FINGERPRINT));
 }
