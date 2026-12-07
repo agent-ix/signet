@@ -295,24 +295,66 @@ impl LocalPolicy {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
-    /// Whether every intended policy file exists with exactly its bytes. With
+    /// Whether every file of a publication exists with exactly its bytes. With
     /// `write_missing`, absent ones are created, allowed signers first; nothing
     /// is ever overwritten. The caller holds the directory's lock to write.
-    #[implements("FR-004-AC-10", "FR-004-AC-17", "FR-005-AC-3", "FR-005-AC-5")]
+    #[implements(
+        "FR-004-AC-10",
+        "FR-004-AC-17",
+        "FR-005-AC-3",
+        "FR-005-AC-5",
+        "FR-014-AC-3"
+    )]
     pub(crate) fn intended_files(
         &self,
         enrollment: &Enrollment,
         write_missing: bool,
     ) -> Result<bool> {
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        // A trust import may have finished the same directory as a verifier.
+        if std::fs::symlink_metadata(self.directory.join(VERIFIER_RECORD)).is_ok() {
+            return Err(policy_refusal());
+        }
         let metadata =
             serde_json::to_vec_pretty(enrollment).map_err(Error::json_at(ErrorLayer::Policy))?;
-        let allowed = enrollment.allowed_signers();
+        self.pair(
+            &enrollment.allowed_signers(),
+            (SIGNER_RECORD, &metadata),
+            write_missing,
+        )
+    }
+    /// The same for a trust import's verifier pair. Without `write_missing` a
+    /// directory that does not exist holds nothing that could differ.
+    #[implements("FR-014-AC-4", "FR-004-AC-17")]
+    pub(crate) fn trusted_files(
+        &self,
+        public: &PublicEnrollment,
+        write_missing: bool,
+    ) -> Result<bool> {
+        if !write_missing
+            && matches!(
+                std::fs::symlink_metadata(&self.directory),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            return Ok(false);
+        }
+        crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        let record =
+            serde_json::to_vec_pretty(public).map_err(Error::json_at(ErrorLayer::Policy))?;
+        self.pair(
+            &public.allowed_signers(),
+            (VERIFIER_RECORD, &record),
+            write_missing,
+        )
+    }
+    /// The lock under which the directory's files are written.
+    pub(crate) fn exclusive(&self) -> Result<crate::session::FileLock> {
+        crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)
+    }
+    fn pair(&self, allowed: &[u8], record: (&str, &[u8]), write_missing: bool) -> Result<bool> {
         let mut missing = Vec::new();
-        for (name, expected) in [
-            (ALLOWED_SIGNERS, allowed.as_slice()),
-            (SIGNER_RECORD, metadata.as_slice()),
-        ] {
+        for (name, expected) in [(ALLOWED_SIGNERS, allowed), record] {
             let path = self.directory.join(name);
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {
@@ -320,7 +362,7 @@ impl LocalPolicy {
                         return Err(Error::new(
                             ErrorCode::Artifact,
                             ErrorLayer::Policy,
-                            "publication artifact differs; reset the policy directory by hand",
+                            "a policy file differs; use a fresh directory or reset it by hand",
                         ));
                     }
                 }

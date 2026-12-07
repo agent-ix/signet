@@ -70,6 +70,10 @@ required-features = ["runtime"]
 name = "acceptance_contract"
 required-features = ["runtime"]
 
+[[test]]
+name = "trust_contract"
+required-features = ["runtime"]
+
 [dependencies]
 ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "122327973e992944aa484f878dbbf13b82d1f587", optional = true }
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }

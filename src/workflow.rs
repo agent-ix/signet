@@ -32,6 +32,7 @@ mod receive;
 mod recover;
 mod request;
 mod sign;
+mod trust;
 
 pub use crate::session::{archive, ArchivedSession};
 pub use enroll::{begin_enrollment, enroll_step};
@@ -49,6 +50,10 @@ pub use request::{
 pub use sign::{
     begin_sign_work, begin_sign_work_guarded, prepare_sign, retry, sign_step, CompletionEvidence,
     SignSelection, WorkTicket,
+};
+pub use trust::{
+    export_trust, import_trust, preview_trust, signer_enrollment, Expectation, TrustPreview,
+    TrustedKey,
 };
 
 /// Key types the prerequisite report states a security-key or post-quantum
