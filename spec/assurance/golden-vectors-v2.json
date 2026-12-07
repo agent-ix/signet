@@ -1,0 +1,338 @@
+{
+  "description": "Signet v2 golden vectors. Statements, renderings, digests and requests are exact bytes. Signatures were made once with OpenSSH 10.6p2 from throwaway software keys whose private halves were destroyed; the fingerprint of the ed25519_sk signer of sv2-003 is synthetic and has no key.",
+  "keys": [
+    {
+      "id": "k-primary-ed25519",
+      "role": "primary",
+      "mode": "software",
+      "key_type": "ed25519",
+      "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU",
+      "allowed_signers_line": "operator ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKozviF83BEn7pnXlbAeqKz4owpcGxCMopmRFXfcio9z"
+    },
+    {
+      "id": "k-primary-mldsa44",
+      "role": "primary",
+      "mode": "software",
+      "key_type": "mldsa44_ed25519",
+      "fingerprint": "SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s",
+      "allowed_signers_line": "operator ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVAOKLqOhI4gZbg7dBx3xs4xo/CFsk9/nWTOUHlgvElgjaCa/c9YTo87jWZEhvFlIg9aJfIsqxzyAvCgeME6szRZ9/BIJpJR7oMGL+fLIliYTbGHWQLgJNxSrWdIBqBhBy5NyVM84OUhO6djdYN8hhrSYPgpmxxRh5aBQZMdBNOrGXyusK5847XkIK6mpNQzzDEMJMIjSl+jO4VBQKQu1Wh6gDPgakjCFTVsGX6WKTwknZImUSqN/TYcomN+OKEMrI5/9ZKsJJCsKtSBsiFb+xdeDx8Ncq2X65fFp/6/eYJiYixATVF2ipA1Y/SZoiqvOvB7QVXafFtz4HKD3wsNj+3brZLduSh0pMMWnNNrj7RokLmVzcYe2LRErln8LaxqFarBCzYDD/+Yf0kZ7UcmXlCFrYhODxuCM8gdPj2uFa1Mw9TPeINz3FboHCJyjtD5r0LsOuFdp4QGgdxRRHZ0dZyM0dlxyRTOIDzdNZPFpxv3TiCSHpWEljrM0oIaobsjMpX3zf0Wpg+lZjAryNz2ewnkko21SUizxJ35YwAkAGxXoRNx2t0KdsnGyFeNUTPZXM/jxVEOh1MulhZzPsXJGxY+FF6rR3E/bWF6hgqFPZeF5iVnJRtFdk8SxWteM8+VJlP0FDfXO+r3mg6ZSbiz6jhoS4dZ2iFlyuK0MzGa/ndjKiKmUAHW8YQclVREv4h3+6hM8cTzPv85CbDUsGOaStY/pgwnL7wItq5RP/qp4EFH/ykGc3nBLiun/mJInnLXzp1bp2FVJPtNoe7OjOyHWVgKIOa4VA4dqlKSnWQuCq4OMOvrNmDF19y4wQJiTZXd+UDJF+2KS86/EBRzvM/mQHM8QZh8pq+JGCtGyI5T80Lr5bwk17WM2kkvwa3pk5+LDUHTF6kCocrJA+ZraE8As6GvqLM5oPKpThj6Qe3h6I2EQi/6L5sUAHqgF5YOavR3iCwgHGNgJIzrKoXhVLyE44EqW7eKRyRRRRcJCCKJ/T/ox65xcfYFssUQJ0dT94wpkLFu+eN0scem4JUSku3JUPdGYqCO9+CiXLg6mAE3oZmVtbObjVkTFTdJk9l0gnbhCfIuEV/GzNEx5lewg4uXt3OdQZYmZMGbmNF3vzdWBHUZZUfeWo+cRc9OWR98N2Nxpr94W3cw3fTSgkdGBH828aaskS1lJQNfw42Ibg8K9O5/8a6BwfR7kb2XCfClXDDBot7ggxWIZwbzxbsugKA8ZyhCjMdJ8PCLivMviIqIPdEOifgoqAOaoV0UC3ymeV1+YYhLkrXImdTDzDPqfwdEk4lqTm36Vz3zZzFxdqHJcwzBsYRugUvfR3A9Lya1VhpBPLunjks1/pWXZ0/BCz63j8T0RsAvJb53itoubZkP+WCbdnCMZWfBT0b/Luje1hTlfF5hGqyGzsjFk3Ti/8lQ1QcJvgvrKwfUbWiy0Spm3osfAj97e+6FON7I6pupu1LShn8qGS6pj6p05mSAdmhi25uUFcZmzP7tXB3JpZXvUWKh/PF/v+Vbfr4AIL2/dSKytdTHbUm3Xu8uYL56gyuinwqrTD75lmXUiudXPpTMqX6WHyntO288lDQQIZzyj/79ZLXm19vFscSEd/2wlBPen1vu/eCVFJm4NClYsQeVnobpM9XRQon2qLaPoKx6wPbeMfgQJImML2ftFOpyFiQU9Jm6jk83W7PirGENHQlSibv/VgQg10o0TVyq85tuImRGdGTykgXijdIWtMQSs/b6IzHXqCzhYzSMuFvbzM2r3LYwyWkmevq1TKgT4eTnkq2lOhp"
+    },
+    {
+      "id": "k-companion-mldsa44",
+      "role": "companion",
+      "mode": "software",
+      "key_type": "mldsa44_ed25519",
+      "fingerprint": "SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k",
+      "allowed_signers_line": "operator ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVAZOX/An1cBvjGGVdNps94LYs0F6x1KV7VzBrtPOXsxuZp5iB0q8cia3im3CdUJumo5huRybM2yXfPnxMywnpD1JA6qlmPr85TOT9o+vXEAu2usILR+D1THG3qcjoUoBfNlM6PPGtcJjWyYLUor5lMILOZjCmOVYfbRIkYlY1HYuwvhSUNY5sEbLT5XbIV4FD/Dt5hIWbIlBUjl+kfM6tafHMIUjGn2zasv8xQ4hjYfrKdEO78jI9Lqm6N4SRxgRtwrEOp2M/U3i8Lpway/VBOg9AeC38sMl422SMtmxXSajBJ9jONU+y5J3AcEXMNnWHuCdLIxyoqYUF5fwnsCRAr/gq7a1TL9bC63AtcxfnXcUbGVI1lBprwydn5MrplKsI5A8XPNj1ihQlZWmhv05wqmaJLMB2q9ug7ewGNJgvwt76LNhm7uHOK55Jq9F5TX5z9gJtNTqeuxR5CSciizjHCZjRIV6gODz8tYD4VrrhOw/ArfxXPrx/FMrXfYBeKEX3N9tcdCwPmZ4zA8M8hBpBkWNxpEsSUgXUDl59URe8FSOysOSp72fWGQ1VvMi0ukQCBKF+wEpmKp8h2f+vcyGlkAWY4Bg8vH/3cXLv1d3JMPVZNC3aMgK+DijNjKcOwS6tAlDRAM0NIH5Gteqmahsjox9Xre8Pdq9UHfXrIYpytZ+aojrhKnyqyerWw6kpqZL7Xw8LkS/Elm1aGQIe9C3X2W2pQiCacV+WQpP229Eno7OoMFW+LdBpPSHjn3DsGQDZs6r3QClxiVDDYLLJgdHz8ohz8DzxHrylDZYqXPjwTpK38YGdNWHSlRTihpaSzPsnenZF44A4DSVnjb7bgquOYeWpSu8/pzjKNCxkn7nGMF98QdeyHEWqlti4ICCXcj5uN+LXfHkqQhY5Jur5r4r40LkNMfj0ouAsv1LLQGtlu0S0uvqaGyPcpxxfO4H3wvehAXLd+06Wg1gjXQSEHUfzjt7zvFWdm2Cn2lJK/BBX/Ini0+VY9+nEitmDIVEWme4D/1j1Xi/xe6dhxYIsquD4HCwA/SnMTivgu7cJLBSm3uF87uV4WYzOmJ94BKKSOZcpu0OPo/UGdVofbk4PFbCMD0d0xqBrmbP0/G3DskudTXOVkhPHL1PR4nJ7n7XcoFIyLM/4nUXA+/794JHfkq3YwHBEKRc3chCbAbFx4EUe9bx4WIxdTJx3v3UDYfiH/JL7t563xKnUQUrE+kkruAc7wDfgHYdzUPkJCocoYUh2xIyZt2uITLwfZ0Y3tSwVmC3r0BBpdUd3IX1AB8eL9tqo+TOtMtXgcI1DK471RRYTWPUA4Rl1dBItsWEBgXBSDjInBhmMFCGy5ruA/bu1oQDfUOJdCY+oU93ltIi1+t3EnaFvLjIcZ7YZA60yWkUvS0YyK9nDzzYYW6ketQ4Git1beNFhKeGapSXhgbZ0YJ/q6aVp8PHFgVg4PH2Q43ilRAvB6ZLI2PKECeGeoDRT29zW+eQ0hiWgpUEB5LF472vCqnpxUDx2ARgTZQtCYKF6uQr/C6M7l+O4C/lak2m1RNHZDHTQZjFSTWnFDckO6GoTkTWz9jfipI6qCPzxR1+3jZwWVmYTtgfPHDdoTz9lDOnSS7hm8cdRCEwIxRJ3WSJkpMwl7wuc1KVTSIhyFTplsiaAMqCDIKKPLlov28cVCEcUwk6noWNc27g9N4aLCk0tZ6zSBKLl1W8j8RBEfMBbEaO1Tlt6/iDfsOE86tozDo2GH1N5JKJSjqxaAX9hmYHdk+nt3vjt1EGZDVbIX3xNEcTKs"
+    },
+    {
+      "id": "k-primary-ed25519-sk-synthetic",
+      "role": "primary",
+      "mode": "yubikey_touch",
+      "key_type": "ed25519_sk",
+      "fingerprint": "SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0",
+      "allowed_signers_line": null
+    }
+  ],
+  "statements": [
+    {
+      "id": "sv2-001",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "ea_approval",
+          "repository": "ix/signet",
+          "record_id": "r1"
+        },
+        "audience": "local",
+        "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "primary",
+            "key_type": "ed25519",
+            "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU"
+          }
+        ],
+        "request_id": "req-sv2-001",
+        "nonce": "nonce-000000000001",
+        "issued_at": 100,
+        "expires_at": 200
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"kind\":\"ea_approval\",\"record_id\":\"r1\",\"repository\":\"ix/signet\"},\"request_id\":\"req-sv2-001\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: ea_approval\nAction: Approve\nRepository: ix/signet\nRecord: r1\nAudience: local\nPrincipal: operator\nSigner: primary ed25519 SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-sv2-001\nNonce: nonce-000000000001\nIssued: 100\nExpires: 200\n",
+      "summary": "Approve \"ix/signet\" record \"r1\" [92367afa]",
+      "full_digest": "sha256:d6605f8b89233e4dd106ff4d73273d376f1a4fe929d29c6e8cc387bcbb5c44e2",
+      "summary_digest": "sha256:0b563b0fb712b3cb4c579686c364e04a56034fd07c94804dc2a46e11e6c2ac9d",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:d6605f8b89233e4dd106ff4d73273d376f1a4fe929d29c6e8cc387bcbb5c44e2\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"kind\":\"ea_approval\",\"record_id\":\"r1\",\"repository\":\"ix/signet\"},\"request_id\":\"req-sv2-001\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:0fd41f6ee500d2a3d3129639fe1261a9fc2a691131198e13334815f7a3e8deb7",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:0b563b0fb712b3cb4c579686c364e04a56034fd07c94804dc2a46e11e6c2ac9d\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000001\",\"principal\":\"operator\",\"purpose\":{\"kind\":\"ea_approval\",\"record_id\":\"r1\",\"repository\":\"ix/signet\"},\"request_id\":\"req-sv2-001\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:50768149f6f406416294d52f00806c9291c1b4d664f769454e02f71b81fcc750"
+    },
+    {
+      "id": "sv2-002",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "cli_approval",
+          "command": "make release",
+          "working_directory": "/srv/signet"
+        },
+        "audience": "local",
+        "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "primary",
+            "key_type": "mldsa44_ed25519",
+            "fingerprint": "SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s"
+          }
+        ],
+        "request_id": "req-sv2-002",
+        "nonce": "nonce-000000000002",
+        "issued_at": 100,
+        "expires_at": 200
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000002\",\"principal\":\"operator\",\"purpose\":{\"command\":\"make release\",\"kind\":\"cli_approval\",\"working_directory\":\"/srv/signet\"},\"request_id\":\"req-sv2-002\",\"signers\":[{\"fingerprint\":\"SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: cli_approval\nAction: Run\nCommand: make release\nDirectory: /srv/signet\nAudience: local\nPrincipal: operator\nSigner: primary mldsa44_ed25519 SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-sv2-002\nNonce: nonce-000000000002\nIssued: 100\nExpires: 200\n",
+      "summary": "Run \"make release\" in \"/srv/signet\" [140cba07]",
+      "full_digest": "sha256:561ae08118dd1f35ae9ce24349dd93199c5f3706de4cf8abb3a1e775fabf745a",
+      "summary_digest": "sha256:0572d824a5a4c977609fba5b6c1314f7b6519d97ff0b239acc2a5d97a878a3e8",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:561ae08118dd1f35ae9ce24349dd93199c5f3706de4cf8abb3a1e775fabf745a\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000002\",\"principal\":\"operator\",\"purpose\":{\"command\":\"make release\",\"kind\":\"cli_approval\",\"working_directory\":\"/srv/signet\"},\"request_id\":\"req-sv2-002\",\"signers\":[{\"fingerprint\":\"SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:9c84b06013d37cf873f3ac3396f57ef5c82226742069f612895e70c129eb9f30",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:0572d824a5a4c977609fba5b6c1314f7b6519d97ff0b239acc2a5d97a878a3e8\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000002\",\"principal\":\"operator\",\"purpose\":{\"command\":\"make release\",\"kind\":\"cli_approval\",\"working_directory\":\"/srv/signet\"},\"request_id\":\"req-sv2-002\",\"signers\":[{\"fingerprint\":\"SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:b9f83e3b4d1f72c8beb25ebf6c785c3d1ff843bcb7b7e65bfdaa2bce89fff7f6"
+    },
+    {
+      "id": "sv2-003",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "relay_instruction",
+          "destination": "build-host",
+          "instruction": "deploy tag v2"
+        },
+        "audience": "local",
+        "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "companion",
+            "key_type": "mldsa44_ed25519",
+            "fingerprint": "SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k"
+          },
+          {
+            "role": "primary",
+            "key_type": "ed25519_sk",
+            "fingerprint": "SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0"
+          }
+        ],
+        "request_id": "req-sv2-003",
+        "nonce": "nonce-000000000003",
+        "issued_at": 100,
+        "expires_at": 200
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000003\",\"principal\":\"operator\",\"purpose\":{\"destination\":\"build-host\",\"instruction\":\"deploy tag v2\",\"kind\":\"relay_instruction\"},\"request_id\":\"req-sv2-003\",\"signers\":[{\"fingerprint\":\"SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"companion\"},{\"fingerprint\":\"SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0\",\"key_type\":\"ed25519_sk\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: relay_instruction\nAction: Run\nDestination: build-host\nInstruction: deploy tag v2\nAudience: local\nPrincipal: operator\nSigner: companion mldsa44_ed25519 SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k\nSigner: primary ed25519_sk SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-sv2-003\nNonce: nonce-000000000003\nIssued: 100\nExpires: 200\n",
+      "summary": "Run \"deploy tag v2\" on \"build-host\" [4d3e9311]",
+      "full_digest": "sha256:d377bd58674f4b3310dacb6aae8da0da453c3eeeae31fcd2b7646a054b36e626",
+      "summary_digest": "sha256:014e7c35271ed97c45f3e71071adac9ca7da8edb243cef4bd8491efc26a6348b",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:d377bd58674f4b3310dacb6aae8da0da453c3eeeae31fcd2b7646a054b36e626\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000003\",\"principal\":\"operator\",\"purpose\":{\"destination\":\"build-host\",\"instruction\":\"deploy tag v2\",\"kind\":\"relay_instruction\"},\"request_id\":\"req-sv2-003\",\"signers\":[{\"fingerprint\":\"SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"companion\"},{\"fingerprint\":\"SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0\",\"key_type\":\"ed25519_sk\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:d5dfe4eeb3e4c146f7935097c55b54121b49564d600e888b7c420b0efa41d85a",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:014e7c35271ed97c45f3e71071adac9ca7da8edb243cef4bd8491efc26a6348b\"},\"statement\":{\"audience\":\"local\",\"expires_at\":200,\"issued_at\":100,\"nonce\":\"nonce-000000000003\",\"principal\":\"operator\",\"purpose\":{\"destination\":\"build-host\",\"instruction\":\"deploy tag v2\",\"kind\":\"relay_instruction\"},\"request_id\":\"req-sv2-003\",\"signers\":[{\"fingerprint\":\"SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k\",\"key_type\":\"mldsa44_ed25519\",\"role\":\"companion\"},{\"fingerprint\":\"SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0\",\"key_type\":\"ed25519_sk\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:79d2f7896a48b8100060dd549327f001e31465883434851287fb90b12ed2ae41"
+    },
+    {
+      "id": "sv2-004",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "manual_attestation",
+          "criterion": "FR-015-AC-1",
+          "record_id": "att-7"
+        },
+        "audience": "local",
+        "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "primary",
+            "key_type": "ed25519",
+            "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU"
+          }
+        ],
+        "request_id": "req-sv2-004",
+        "nonce": null,
+        "issued_at": 100,
+        "expires_at": null
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":100,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"criterion\":\"FR-015-AC-1\",\"kind\":\"manual_attestation\",\"record_id\":\"att-7\"},\"request_id\":\"req-sv2-004\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: manual_attestation\nAction: Attest\nCriterion: FR-015-AC-1\nRecord: att-7\nAudience: local\nPrincipal: operator\nSigner: primary ed25519 SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\nSubject: sha256:0000000000000000000000000000000000000000000000000000000000000000\nRequest: req-sv2-004\nNonce: none\nIssued: 100\nExpires: none\n",
+      "summary": "Attest \"FR-015-AC-1\" record \"att-7\" [c5f9bc15]",
+      "full_digest": "sha256:e8e0bc841c6755c652c7662dc447e45f264d4a0e28e5ab552b034f6879d09c0c",
+      "summary_digest": "sha256:67f6bb4cc61e8e44957c5cf51df97ab9170eb8f3ab605f9414d2f7b8cea9946b",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:e8e0bc841c6755c652c7662dc447e45f264d4a0e28e5ab552b034f6879d09c0c\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":100,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"criterion\":\"FR-015-AC-1\",\"kind\":\"manual_attestation\",\"record_id\":\"att-7\"},\"request_id\":\"req-sv2-004\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:bcb7d53d96c93f71a3a383db56a5411cc939c590bcf7958d7a8ae0b3aea8dce0",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:67f6bb4cc61e8e44957c5cf51df97ab9170eb8f3ab605f9414d2f7b8cea9946b\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":100,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"criterion\":\"FR-015-AC-1\",\"kind\":\"manual_attestation\",\"record_id\":\"att-7\"},\"request_id\":\"req-sv2-004\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:1dafa4e217b2ee5e1f3a7979a0f38715f1361c689a856fec14dfc36a901cba39"
+    }
+  ],
+  "responses": [
+    {
+      "id": "rv2-001",
+      "statement": "sv2-001",
+      "profile": "full_v2",
+      "namespace": "signet.ea-approval.v2",
+      "observed_key_type": "ED25519",
+      "response": {
+        "version": 2,
+        "request": {
+          "binding": {
+            "profile": "full_v2",
+            "renderer_version": 2,
+            "text_digest": "sha256:d6605f8b89233e4dd106ff4d73273d376f1a4fe929d29c6e8cc387bcbb5c44e2"
+          },
+          "statement": {
+            "audience": "local",
+            "expires_at": 200,
+            "issued_at": 100,
+            "nonce": "nonce-000000000001",
+            "principal": "operator",
+            "purpose": {
+              "kind": "ea_approval",
+              "record_id": "r1",
+              "repository": "ix/signet"
+            },
+            "request_id": "req-sv2-001",
+            "signers": [
+              {
+                "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU",
+                "key_type": "ed25519",
+                "role": "primary"
+              }
+            ],
+            "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "version": 2
+          },
+          "version": 2
+        },
+        "signatures": [
+          {
+            "role": "primary",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgqjO+IXzcESfumdeVsB6orPijCl\nwbEIyimZEVd9yKj3MAAAAVc2lnbmV0LmVhLWFwcHJvdmFsLnYyAAAAAAAAAAZzaGE1MTIA\nAABTAAAAC3NzaC1lZDI1NTE5AAAAQHIwUbVOePE8b0VuHHragBCEbZbXLELB32iCdVAl4V\nq7Uf4Ygo8Hqx9WuCHbcySnS26ocpBvCSFV0IowEzcHXQQ=\n-----END SSH SIGNATURE-----"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rv2-002",
+      "statement": "sv2-002",
+      "profile": "summary64_v2",
+      "namespace": "signet.cli-approval.v2",
+      "observed_key_type": "MLDSA44-ED25519",
+      "response": {
+        "version": 2,
+        "request": {
+          "binding": {
+            "profile": "summary64_v2",
+            "renderer_version": 2,
+            "text_digest": "sha256:0572d824a5a4c977609fba5b6c1314f7b6519d97ff0b239acc2a5d97a878a3e8"
+          },
+          "statement": {
+            "audience": "local",
+            "expires_at": 200,
+            "issued_at": 100,
+            "nonce": "nonce-000000000002",
+            "principal": "operator",
+            "purpose": {
+              "command": "make release",
+              "kind": "cli_approval",
+              "working_directory": "/srv/signet"
+            },
+            "request_id": "req-sv2-002",
+            "signers": [
+              {
+                "fingerprint": "SHA256:/CqsmXpeYCd4TY/PM5Nfxtr0ORtjwzOHwlr13l3FO2s",
+                "key_type": "mldsa44_ed25519",
+                "role": "primary"
+              }
+            ],
+            "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "version": 2
+          },
+          "version": 2
+        },
+        "signatures": [
+          {
+            "role": "primary",
+            "signature": "-----BEGIN SSH SIGNATURE-----\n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\n+4DA==\n-----END SSH SIGNATURE-----"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rv2-003",
+      "statement": "sv2-003",
+      "profile": "full_v2",
+      "namespace": "signet.relay-instruction.v2",
+      "observed_key_type": "MLDSA44-ED25519",
+      "partial": "companion signature only; the primary signature comes from the harness, so this set alone grades incomplete",
+      "response": {
+        "version": 2,
+        "request": {
+          "binding": {
+            "profile": "full_v2",
+            "renderer_version": 2,
+            "text_digest": "sha256:d377bd58674f4b3310dacb6aae8da0da453c3eeeae31fcd2b7646a054b36e626"
+          },
+          "statement": {
+            "audience": "local",
+            "expires_at": 200,
+            "issued_at": 100,
+            "nonce": "nonce-000000000003",
+            "principal": "operator",
+            "purpose": {
+              "destination": "build-host",
+              "instruction": "deploy tag v2",
+              "kind": "relay_instruction"
+            },
+            "request_id": "req-sv2-003",
+            "signers": [
+              {
+                "fingerprint": "SHA256:lDVAbfd2D1qcdh+9pCx1bKxlhEIdJXxbSLenh5DoJ/k",
+                "key_type": "mldsa44_ed25519",
+                "role": "companion"
+              },
+              {
+                "fingerprint": "SHA256:qFZfX3Z1Q0gZ1m3m1k8yQe4Pz8Xb2l7v6c5d4e3f2g0",
+                "key_type": "ed25519_sk",
+                "role": "primary"
+              }
+            ],
+            "subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "version": 2
+          },
+          "version": 2
+        },
+        "signatures": [
+          {
+            "role": "companion",
+            "signature": "-----BEGIN SSH SIGNATURE-----\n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\nBwCwyljqIL\n-----END SSH SIGNATURE-----"
+          }
+        ]
+      }
+    }
+  ],
+  "built_in_policy": {
+    "canonical": "{\"cut_over\":null,\"default_rule\":{\"accepted_key_types\":[\"ecdsa\",\"ed25519\",\"ecdsa_sk\",\"ed25519_sk\",\"ecdsa384_sk\",\"mldsa44_ed25519\",\"mldsa87_p384\"],\"minimum_tier\":\"classical_256\",\"require_post_quantum\":false},\"purpose_rules\":[],\"version\":1}",
+    "policy_digest": "sha256:e5556999ad39471ec341438cfbcfa8392ba51100eb57b6c7c841f979d1706316"
+  },
+  "policy_digest_vectors": [
+    {
+      "id": "PD-01",
+      "file_text": "{\"version\":1,\"default_rule\":{\"accepted_key_types\":[\"ecdsa\",\"ed25519\",\"ecdsa_sk\",\"ed25519_sk\",\"ecdsa384_sk\",\"mldsa44_ed25519\",\"mldsa87_p384\"],\"minimum_tier\":\"classical_256\",\"require_post_quantum\":false}}",
+      "canonical": "{\"cut_over\":null,\"default_rule\":{\"accepted_key_types\":[\"ecdsa\",\"ed25519\",\"ecdsa_sk\",\"ed25519_sk\",\"ecdsa384_sk\",\"mldsa44_ed25519\",\"mldsa87_p384\"],\"minimum_tier\":\"classical_256\",\"require_post_quantum\":false},\"purpose_rules\":[],\"version\":1}",
+      "policy_digest": "sha256:e5556999ad39471ec341438cfbcfa8392ba51100eb57b6c7c841f979d1706316"
+    }
+  ]
+}

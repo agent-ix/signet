@@ -33,7 +33,7 @@ EA, future relay/CLI consumers, the terminal product and later native helpers mu
 
 `openssh` owns bounded process execution and independent check/trust observations while delegating SSH formats and cryptography to OpenSSH (FR-003). Public EA declared metadata has one shared owner in `authenticator`; private handles remain separate. The CLI uses ix-cli-kit streams, exits, configuration and provenance (FR-006). The TUI uses the same workflow and yields exclusive local terminal ownership for masked OpenSSH prompts (FR-007, NFR-001). `EvidenceExport` is a named public allowlist and rechecks without replay consumption (FR-008).
 
-The discrete process, state machines and session contract under `spec/objects` define guards and crash boundaries. AD-001 records their runtime/data views. Technical protocol bytes and vectors remain source-owned; reader guides and diagrams live in filament-docs.
+The discrete process, state machines and session contract under `spec/objects` define guards and crash boundaries. AD-001 records their runtime/data views. Protocol bytes are fixed by the golden vectors under `spec/assurance`, which tests read in place; reader guides and diagrams live in filament-docs.
 
 ## Consequences
 

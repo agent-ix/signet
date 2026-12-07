@@ -53,7 +53,7 @@ self.replay_consumed implies self.verification_accepted
 | prepare_child | command | | | Decide every refusal that needs no child: capability, helper, prompt route, terminal, platform, existing artifacts |
 | checkpoint | command | | | Read every guard fact again under the session lock, then persist the begin transition before any key generation or signature |
 | release_terminal | command | | | Stop parent event reads and raw/alternate mode, then inherit the local terminal |
-| attempt | wait | | | Exactly one child attempt under the monotonic wait limit; expiry kills and reaps it |
+| attempt | wait | | | Exactly one child attempt for the current step's key under the monotonic wait limit; expiry kills and reaps it. A dual enrollment or signing runs the steps from checkpoint to observe once per key, in key order |
 | restore_terminal | compensation | | | Reap child and restore terminal on success, failure, signal or cancellation |
 | observe | event | | | Record child exit and, for signing, its failure class, independently from operator report and artifact evidence |
 | reconcile | decision | | | Inspect exact artifacts; never invoke generate/sign; verify signature or public identity |

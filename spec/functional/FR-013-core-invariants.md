@@ -28,7 +28,7 @@ When Signet performs any operation, the core SHALL hold each invariant below thr
 | FR-013-AC-4 | Every user goal is completable from the command line and from the terminal view, and every artifact one step emits is accepted unchanged by the step that consumes it. | Test |
 | FR-013-AC-5 | Every error has one code and names one layer that failed, as the ErrorCode and ErrorLayer types list them. No input or output failure is converted to a storage error without its site choosing the layer. | Test |
 | FR-013-AC-6 | Status, listing, response, evidence export, trust export and acceptance inspection change no durable byte of existing state, and reconciliation of a verified or published session changes none. | Test |
-| FR-013-AC-7 | No signature is reported verified or accepted as an approval unless the flags the enrolled mode promises were observed, as FR-003-AC-14 states. | Test |
+| FR-013-AC-7 | No signature set is reported verified or accepted as an approval unless the flags the primary's enrolled mode promises were observed, as FR-003-AC-14 states, and every enrolled role's signature verified with its enrolled key type. | Test |
 
 ## Guards (Informative)
 
@@ -42,7 +42,7 @@ A test of each criterion fails when its guard is removed.
 | FR-013-AC-4 | typed step artifacts: `Request`, `Response`, public enrollment, policy pair, evidence | each artifact fed to its consumer through both interfaces |
 | FR-013-AC-5 | no `From<std::io::Error>` for the error type; each site constructs its layer | an input or output failure at every site |
 | FR-013-AC-6 | reads receive a session view that has no save operation | every read operation, comparing all bytes |
-| FR-013-AC-7 | one `required_flags(mode)` used by verification and acceptance | each required flag, absent or unknown |
+| FR-013-AC-7 | one `required_flags(role, mode)` used by verification and acceptance | each required flag, absent or unknown, and each role missing |
 
 ## Dependencies
 

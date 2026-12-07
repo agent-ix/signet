@@ -9,6 +9,7 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-006', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/FR-007', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/FR-012', type: satisfied_by}
+  - {target: 'ix://agent-ix/signet/FR-015', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: exercises}
   - {target: 'ix://agent-ix/signet/signet_local_policy_machine', type: exercises}
   - {target: 'ix://agent-ix/signet/signet_key_capability_machine', type: exercises}
@@ -38,7 +39,9 @@ Actions: `enroll` with a software, touch, user-verification or no-touch route, `
 - US-003-EX-8: Importing records the exact files and fingerprint of my native identity in one step and publishes them (FR-005-AC-14).
 - US-003-EX-9: A missing field, a symlink, a fingerprint mismatch or any key type other than `sk-ecdsa-sha2-nistp256@openssh.com` refuses and leaves no session (FR-005-AC-2, FR-005-AC-13, FR-005-AC-15).
 - US-003-EX-10: Off macOS, or without the native library, the import route refuses (FR-005-AC-11).
+- US-003-EX-11: I can add a passphrase-protected post-quantum companion to a hardware key; the companion is generated first and the hardware key last, and an interruption between them leaves an enrollment I can continue or archive (FR-015-AC-3, FR-015-AC-5, FR-004-AC-25).
+- US-003-EX-12: The Secure Enclave route is shown as classical-256, is never preselected and refuses without a companion (FR-015-AC-2, FR-005-AC-17).
 
 ## Traceability (Informative)
 
-Transitions: enrollment `begin`, `identity_imported`, `child_not_spawned`, `child_success`, `child_failure`, `interrupted`, `identity_observed`, `begin_publish`, `publish_complete`; policy `write_first_file`, `write_second_file`.
+Transitions: enrollment `begin`, `step_identity_observed`, `identity_imported`, `child_not_spawned`, `child_success`, `child_failure`, `interrupted`, `identity_observed`, `begin_publish`, `publish_complete`; policy `write_first_file`, `write_second_file`.
