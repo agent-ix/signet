@@ -295,6 +295,21 @@ impl From<&Error> for Refusal {
     }
 }
 
+/// The public facts of a step whose result was not accepted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct AttemptReport {
+    /// The session the step belongs to.
+    pub session_id: Uuid,
+    /// The saved state after the step.
+    pub stage: &'static str,
+    /// How the child ended; none when the step ran no child.
+    pub child_outcome: Option<&'static str>,
+    /// The class of a nonzero exit.
+    pub failure_class: Option<&'static str>,
+    /// Derived from the kind and state.
+    pub next_action: &'static str,
+}
+
 /// The typed result of one generation, import or signing step.
 #[derive(Debug)]
 pub struct Attempt {
@@ -315,6 +330,27 @@ impl Attempt {
     #[implements("FR-004-AC-20", "FR-007-AC-14", "FR-012-AC-2")]
     pub fn reportable(&self) -> bool {
         self.outcome != Some(ChildOutcome::NotSpawned)
+    }
+    /// The facts a driver states beside this step's refusal.
+    #[implements("FR-006-AC-10", "FR-012-AC-6")]
+    pub fn report(&self) -> AttemptReport {
+        let (child_outcome, failure_class) = match self.outcome {
+            None => (None, None),
+            Some(ChildOutcome::NotSpawned) => (Some("not_spawned"), None),
+            Some(ChildOutcome::Exited { class, .. }) => {
+                (Some("exited"), class.map(|class| class.as_str()))
+            }
+            Some(ChildOutcome::Signalled { .. }) => (Some("signalled"), None),
+            Some(ChildOutcome::TimedOut) => (Some("timed_out"), None),
+            Some(ChildOutcome::Lost) => (Some("lost"), None),
+        };
+        AttemptReport {
+            session_id: self.session.session_id,
+            stage: self.session.stage_name(),
+            child_outcome,
+            failure_class,
+            next_action: self.session.next_action,
+        }
     }
     #[implements("FR-012-AC-6", "FR-015-AC-10")]
     fn of(

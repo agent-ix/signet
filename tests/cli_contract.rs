@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 mod common;
 use ix_trace_rs::trace;
+use serde_json::Value;
 use std::{path::Path, process::Command};
 fn command(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
@@ -253,4 +254,266 @@ fn verify_takes_the_receivers_selected_policy_and_never_falls_back() {
         let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(diagnostic["kind"], "invalid");
     }
+}
+
+/// Run the command in JSON mode and return its exit status, stdout document and
+/// stderr diagnostic.
+fn answered(home: &Path, arguments: &[&str]) -> (i32, Option<Value>, Option<Value>) {
+    let output = command(home)
+        .env_remove("SIGNET_VERIFIER_POLICY")
+        .arg("--json")
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let document =
+        |bytes: &[u8]| (!bytes.is_empty()).then(|| serde_json::from_slice::<Value>(bytes).unwrap());
+    (
+        output.status.code().unwrap(),
+        document(&output.stdout),
+        document(&output.stderr),
+    )
+}
+fn named(diagnostic: &Option<Value>) -> (String, String) {
+    let diagnostic = diagnostic.as_ref().unwrap();
+    assert_eq!(diagnostic["kind"], diagnostic["code"]);
+    assert!(!diagnostic["message"].as_str().unwrap().is_empty());
+    (
+        diagnostic["code"].as_str().unwrap().into(),
+        diagnostic["layer"].as_str().unwrap().into(),
+    )
+}
+fn pair(code: &str, layer: &str) -> (String, String) {
+    (code.into(), layer.into())
+}
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// PM-105, PM-106 and PM-203: the Response of a verified session is written
+/// again without signing; no other session yields one.
+#[test]
+#[trace("FR-006-AC-8", "FR-006-AC-9", "FR-008-AC-2", "FR-006-AC-1")]
+fn a_verified_response_is_written_again_without_signing() {
+    let fixture = common::Fixture::new();
+    let home = fixture.directory.path();
+    let unsigned = fixture.request();
+    let pending = unsigned.record().session_id.to_string();
+    drop(unsigned);
+    let output = home.join("response.json");
+    let (code, stdout, diagnostic) = answered(
+        home,
+        &["response", "--session", &pending, "--output", text(&output)],
+    );
+    assert_eq!((code, stdout), (2, None));
+    assert_eq!(named(&diagnostic), pair("interrupted", "session"));
+    assert!(!output.exists());
+
+    let signed = fixture.signed();
+    let id = signed.record().session_id.to_string();
+    let saved = std::fs::read(signed.directory().join("session.json")).unwrap();
+    let directory = signed.directory().to_owned();
+    drop(signed);
+    let write = ["response", "--session", &id, "--output", text(&output)];
+    let (code, stdout, diagnostic) = answered(home, &write);
+    assert_eq!((code, diagnostic), (0, None));
+    let written: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    assert_eq!(Some(&written), stdout.as_ref());
+    assert_eq!(
+        std::fs::read(directory.join("session.json")).unwrap(),
+        saved
+    );
+    // A file is never replaced.
+    let (code, stdout, diagnostic) = answered(home, &write);
+    assert_eq!((code, stdout), (3, None));
+    assert_eq!(named(&diagnostic), pair("invalid", "output"));
+}
+
+/// PM-161: a malformed flag, config or environment has no effect.
+#[test]
+#[trace("FR-006-AC-3", "FR-006-AC-10", "FR-006-AC-11")]
+fn malformed_flags_config_and_environment_have_no_effect() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let config = directory.path().join("config.json");
+    std::fs::write(&config, r#"{"policy":"/elsewhere"}"#).unwrap();
+    let output = directory.path().join("public.json");
+    let enroll = ["enroll", "--principal", "operator"];
+    for arguments in [
+        vec!["--unknown", "setup"],
+        vec!["enroll", "--principal", "operator", "--mode", "hardware"],
+        vec!["enroll", "--principal", "operator", "--key-type", "ed448"],
+        // The receiver states the expected class and mode itself.
+        vec![
+            "trust",
+            "import",
+            "--file",
+            "f",
+            "--fingerprint",
+            "x",
+            "--mode",
+            "software",
+        ],
+        vec!["sign"],
+        vec!["response", "--session", "not-a-uuid", "--output", "o"],
+        // No config key selects a policy directory.
+        vec![
+            "--config",
+            text(&config),
+            "trust",
+            "export",
+            "--output",
+            "o",
+        ],
+    ] {
+        let (code, stdout, diagnostic) = answered(&home, &arguments);
+        assert_eq!((code, stdout), (3, None), "{arguments:?}");
+        assert_eq!(
+            named(&diagnostic),
+            pair("invalid", "request"),
+            "{arguments:?}"
+        );
+    }
+    // Human diagnostics lead with the code and layer too.
+    let human = command(&home).arg("--unknown").output().unwrap();
+    assert!(String::from_utf8(human.stderr)
+        .unwrap()
+        .starts_with("invalid/request: "));
+    // A key type the mode does not admit is refused before any session.
+    let refused = command(&home)
+        .args(enroll)
+        .args(["--key-type", "ed25519-sk"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(String::from_utf8(refused.stderr)
+        .unwrap()
+        .contains("invalid/request: "));
+    // The environment names no policy directory either.
+    let (code, _, diagnostic) = {
+        let output_path = text(&output).to_owned();
+        let output = command(&home)
+            .env("SIGNET_POLICY", directory.path())
+            .args(["--json", "trust", "export", "--output", &output_path])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            output.stdout,
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, Some(2));
+    assert!(diagnostic["message"].as_str().unwrap().contains("absent"));
+    assert!(!home.exists() && !output.exists());
+}
+
+/// The hand-over and both verifications through the command line: previewing
+/// writes nothing, a shortfall keeps its payload and names its refusal.
+#[test]
+#[trace(
+    "FR-006-AC-1",
+    "FR-006-AC-10",
+    "FR-006-AC-11",
+    "FR-014-AC-1",
+    "FR-014-AC-5",
+    "FR-017-AC-6"
+)]
+fn trust_commands_and_reevaluation_report_payload_and_refusal() {
+    let fixture = common::Fixture::new();
+    let directory = fixture.directory.path();
+    let home = directory.join("receiver-home");
+    let signer = fixture.policy.directory();
+    let public = directory.join("public.json");
+    let (code, stdout, _) = answered(
+        &home,
+        &[
+            "trust",
+            "export",
+            "--policy",
+            text(signer),
+            "--output",
+            text(&public),
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stdout.unwrap()["principal"], "operator");
+
+    let verifier = directory.join("verifier");
+    let import = [
+        "--policy",
+        text(&verifier),
+        "trust",
+        "import",
+        "--file",
+        text(&public),
+        "--fingerprint",
+        fixture.fingerprint(),
+        "--mode",
+        "software",
+        "--class",
+        "software",
+    ];
+    let (code, preview, _) = answered(&home, &import);
+    assert_eq!(code, 0);
+    let preview = preview.unwrap();
+    assert_eq!(preview["imported"], false);
+    assert_eq!(preview["keys"][0]["declared_class"], "software");
+    assert_eq!(preview["keys"][0]["tier"], "classical_256");
+    assert!(preview["keys"][0]["promise"].is_string());
+    assert!(!verifier.exists());
+    let confirmed: Vec<&str> = import.iter().copied().chain(["--confirm"]).collect();
+    let (code, written, _) = answered(&home, &confirmed);
+    assert_eq!(code, 0);
+    assert_eq!(written.unwrap()["imported"], true);
+
+    let signed = fixture
+        .import(
+            ix_signet::statement::Statement::try_from(ix_signet::statement::StatementFields {
+                purpose: ix_signet::statement::Purpose::ManualAttestation {
+                    criterion: "FR-006-AC-10".into(),
+                    record_id: "record".into(),
+                },
+                nonce: None,
+                issued_at: 0,
+                expires_at: None,
+                ..fixture.fields()
+            })
+            .unwrap(),
+        )
+        .and_then(|mut session| {
+            fixture.sign_session(&mut session)?;
+            ix_signet::workflow::response(&session)
+        })
+        .unwrap();
+    let response = directory.join("response.json");
+    std::fs::write(&response, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let reevaluate = |policy: &Path| {
+        answered(
+            &home,
+            &[
+                "--policy",
+                text(policy),
+                "reevaluate",
+                "--response",
+                text(&response),
+                "--audience",
+                "local",
+            ],
+        )
+    };
+    let (code, verdict, diagnostic) = reevaluate(&verifier);
+    assert_eq!((code, diagnostic), (0, None));
+    let verdict = verdict.unwrap();
+    assert_eq!(verdict["grade"], "approved");
+    assert_eq!(verdict["accepted"], false);
+    assert!(!home.join("replay").exists());
+
+    // A receiver that trusts somebody else.
+    let other = common::Fixture::new();
+    let (code, verdict, diagnostic) = reevaluate(other.policy.directory());
+    assert_eq!(code, 1);
+    assert_eq!(verdict.unwrap()["grade"], "untrusted");
+    assert_eq!(named(&diagnostic), pair("identity", "policy"));
 }

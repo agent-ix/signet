@@ -14,6 +14,7 @@ use crate::openssh::Flags;
 
 /// OpenSSH key types Signet knows, and the one definition of their names.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum KeyType {
     /// RSA.

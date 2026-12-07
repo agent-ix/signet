@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Signet command line and interactive terminal entry point.
+//! Signet command line and interactive terminal entry point. A driver of the
+//! core: it parses, calls and prints, and decides no admission.
 #![forbid(unsafe_code)]
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -14,17 +15,17 @@ use ix_cli_kit::{
 };
 use ix_signet::interrupt::SurviveInterrupt;
 use ix_signet::{
-    acceptance::{self, AcceptanceVerdict, PolicySources, SystemClock},
-    enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
+    acceptance::{AcceptanceVerdict, PolicySources},
+    enrollment::{Enrollment, EnrollmentRoute, PublicEnrollment},
     identity::{LocalPolicy, NativeImport},
-    keys::{KeyRole, SignerMode},
+    keys::{KeyType, SignerMode},
     openssh::{AuthenticatorClass, OpenSsh},
-    replay::ReplayStore,
-    session::{self, EnrollStage, OperatorAction, Session, SessionView, SignStage, Stage},
+    session::{self, OperatorAction, Session, SessionView},
     statement::{self, Profile, Request, Response, Statement},
     workflow::{
-        self, ArchivedSession, EvidenceExport, Reconciled, SessionEntry, SessionSummary,
-        SetupReport,
+        self, ArchivedSession, AttemptReport, EvidenceExport, Expectation, FreshOutput, NextStep,
+        Prompts, Receipt, Receiving, Reconciled, Refusal, SessionEntry, SessionSummary,
+        SetupReport, TrustPreview,
     },
     Error, ErrorCode, ErrorLayer, Result,
 };
@@ -60,6 +61,10 @@ struct Cli {
     /// Verifier policy file (flag > SIGNET_VERIFIER_POLICY > config > built in).
     #[arg(long, global = true)]
     verifier_policy: Option<PathBuf>,
+    /// Policy directory of the signer or verifier; the selected home/policy when
+    /// absent.
+    #[arg(long, global = true)]
+    policy: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -83,14 +88,20 @@ enum Commands {
     Sign {
         #[arg(long, conflicts_with = "request", required_unless_present = "request")]
         session: Option<Uuid>,
-        #[arg(long, conflicts_with = "session")]
-        request: Option<PathBuf>,
         #[arg(long)]
-        policy: Option<PathBuf>,
+        request: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "unknown")]
         reported_action: OperatorAction,
+        /// Also write the Response to a fresh file.
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Write the Response of a verified session again, without signing.
+    Response {
+        #[arg(long)]
+        session: Uuid,
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Return a failed or unknown signing attempt without a signature.
     Retry {
@@ -108,8 +119,13 @@ enum Commands {
         response: PathBuf,
         #[arg(long)]
         audience: String,
+    },
+    /// Grade a response again under today's rule; accepts and consumes nothing.
+    Reevaluate {
         #[arg(long)]
-        policy: Option<PathBuf>,
+        response: PathBuf,
+        #[arg(long)]
+        audience: String,
     },
     /// Inspect a durable session without executing commands or exposing paths.
     Status {
@@ -120,13 +136,16 @@ enum Commands {
     Resume {
         #[arg(long)]
         session: Uuid,
-        #[arg(long)]
-        policy: Option<PathBuf>,
     },
     /// Export the fixed public evidence schema after reverification.
     Evidence {
         #[command(subcommand)]
         command: EvidenceCommand,
+    },
+    /// Hand a public enrollment to a receiver, or confirm one as the receiver.
+    Trust {
+        #[command(subcommand)]
+        command: TrustCommand,
     },
 }
 #[derive(clap::Args)]
@@ -136,6 +155,9 @@ struct EnrollArguments {
     /// Declared authenticator class; the mode's own class when absent.
     #[arg(long, value_enum)]
     class: Option<AuthenticatorClass>,
+    /// Key type of the primary; the mode's default when absent.
+    #[arg(long, value_enum)]
+    key_type: Option<KeyType>,
     /// Add a passphrase-protected post-quantum companion key.
     #[arg(long)]
     companion: bool,
@@ -144,9 +166,6 @@ struct EnrollArguments {
     /// Continue a saved enrollment without recreating a key.
     #[arg(long, conflicts_with = "principal")]
     session: Option<Uuid>,
-    /// Fresh policy directory; defaults to the selected home/policy.
-    #[arg(long)]
-    policy: Option<PathBuf>,
     #[arg(long, requires_all = ["public_key", "identity", "fingerprint"])]
     handle: Option<PathBuf>,
     #[arg(long)]
@@ -163,9 +182,36 @@ enum EvidenceCommand {
         #[arg(long)]
         session: Uuid,
         #[arg(long)]
-        policy: Option<PathBuf>,
-        #[arg(long)]
         output: Option<PathBuf>,
+    },
+}
+#[derive(Subcommand)]
+enum TrustCommand {
+    /// Write this signer's public enrollment, with no local path, to a fresh file.
+    Export {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Show what a public enrollment would trust; with --confirm, make the
+    /// verifier policy. Obtain the expected values apart from the file.
+    Import {
+        #[arg(long)]
+        file: PathBuf,
+        /// Expected fingerprint of the primary key.
+        #[arg(long)]
+        fingerprint: String,
+        /// Expected signer mode of the primary key.
+        #[arg(long, value_enum)]
+        mode: SignerMode,
+        /// Expected declared class of the primary key.
+        #[arg(long, value_enum)]
+        class: AuthenticatorClass,
+        /// Expected fingerprint of the companion key, when there is one.
+        #[arg(long)]
+        companion_fingerprint: Option<String>,
+        /// Write the verifier policy.
+        #[arg(long)]
+        confirm: bool,
     },
 }
 #[derive(Default, Deserialize)]
@@ -177,15 +223,28 @@ struct FileConfig {
 }
 struct Settings {
     home: PathBuf,
-    tool: PathBuf,
+    keygen: PathBuf,
+    policy: PathBuf,
     verifier: PolicySources,
+}
+impl Settings {
+    fn sessions(&self) -> PathBuf {
+        self.home.join("sessions")
+    }
+    fn policy(&self) -> LocalPolicy {
+        LocalPolicy::new(&self.policy)
+    }
+    /// Built only by a command that runs it.
+    fn tool(&self) -> Result<OpenSsh> {
+        OpenSsh::new(&self.keygen)
+    }
 }
 #[derive(Serialize)]
 struct EnrollmentResult {
     session_id: Uuid,
     fingerprint: String,
     principal: String,
-    declared_class: ix_signet::openssh::AuthenticatorClass,
+    declared_class: AuthenticatorClass,
 }
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -200,42 +259,93 @@ enum Output {
     Reconciled(Box<Reconciled>),
     Archived(ArchivedSession),
     Evidence(Box<EvidenceExport>),
+    PublicEnrollment(Box<PublicEnrollment>),
+    Trust(TrustPreview),
 }
-#[implements("FR-006-AC-3")]
+/// A command's complete payload, with why it falls short when it does.
+struct Done {
+    output: Output,
+    shortfall: Option<Refusal>,
+}
+impl From<Output> for Done {
+    fn from(output: Output) -> Self {
+        Self {
+            output,
+            shortfall: None,
+        }
+    }
+}
+/// A refusal, with the attempt it followed when one ran.
+struct Failure {
+    error: Error,
+    attempt: Option<Box<AttemptReport>>,
+}
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            attempt: None,
+        }
+    }
+}
+/// One refusal on stderr, the kit's record with the code and failing layer.
+#[derive(Serialize)]
+struct Diagnostic<'a> {
+    #[serde(flatten)]
+    record: Record<'a>,
+    code: &'a str,
+    layer: &'a str,
+    #[serde(flatten)]
+    attempt: Option<AttemptReport>,
+}
+#[implements("FR-006-AC-10", "FR-006-AC-2")]
+fn diagnose(
+    format: DiagnosticsFormat,
+    code: &str,
+    layer: &str,
+    message: &str,
+    attempt: Option<AttemptReport>,
+) {
+    let mut human = format!("{code}/{layer}: {message}");
+    if let Some(attempt) = &attempt {
+        human.push_str(&format!(
+            "\nsession {}: {}",
+            attempt.session_id, attempt.next_action
+        ));
+    }
+    let diagnostic = Diagnostic {
+        record: Record::error(code, message),
+        code,
+        layer,
+        attempt,
+    };
+    match format {
+        DiagnosticsFormat::Json => match ix_cli_kit::json::encode(&diagnostic, false) {
+            Ok(text) => eprintln!("{text}"),
+            Err(_) => eprintln!("{human}"),
+        },
+        DiagnosticsFormat::Human => eprintln!("{human}"),
+    }
+}
+/// The refusal of the command line's own arguments or configuration.
+fn invalid(message: &'static str) -> Error {
+    Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)
+}
+fn oversized(message: &'static str) -> Error {
+    Error::new(ErrorCode::Oversized, ErrorLayer::Request, message)
+}
+#[implements("FR-006-AC-3", "FR-006-AC-11")]
 fn settings(cli: &Cli) -> Result<Settings> {
     let file: FileConfig = if let Some(path) = &cli.config {
-        if std::fs::metadata(path)
-            .map_err(|_| {
-                Error::new(
-                    ErrorCode::Invalid,
-                    ErrorLayer::Request,
-                    "named config is missing",
-                )
-            })?
-            .len()
+        let missing = || invalid("named config is missing");
+        if std::fs::metadata(path).map_err(|_| missing())?.len()
             > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX)
         {
-            return Err(Error::new(
-                ErrorCode::Oversized,
-                ErrorLayer::Request,
-                "config exceeds input bound",
-            ));
+            return Err(oversized("config exceeds input bound"));
         }
-        match config::load_json(path).map_err(|_| {
-            Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Request,
-                "named JSON config is malformed",
-            )
-        })? {
+        match config::load_json(path).map_err(|_| invalid("named JSON config is malformed"))? {
             config::Loaded::Present(value) => value,
-            config::Loaded::Absent => {
-                return Err(Error::new(
-                    ErrorCode::Invalid,
-                    ErrorLayer::Request,
-                    "named config is missing",
-                ))
-            }
+            config::Loaded::Absent => return Err(missing()),
         }
     } else {
         FileConfig::default()
@@ -251,7 +361,7 @@ fn settings(cli: &Cli) -> Result<Settings> {
         default_home,
     )
     .value;
-    let tool = config::resolve(
+    let keygen = config::resolve(
         cli.keygen.clone(),
         std::env::var_os("SIGNET_KEYGEN").map(|v| ("SIGNET_KEYGEN", PathBuf::from(v))),
         file.keygen,
@@ -267,40 +377,24 @@ fn settings(cli: &Cli) -> Result<Settings> {
         environment: std::env::var_os("SIGNET_VERIFIER_POLICY").map(PathBuf::from),
         config: file.verifier_policy,
     };
+    let policy = cli.policy.clone().unwrap_or_else(|| home.join("policy"));
     Ok(Settings {
         home,
-        tool,
+        keygen,
+        policy,
         verifier,
     })
 }
-fn policy(home: &Path, selected: &Option<PathBuf>) -> LocalPolicy {
-    LocalPolicy::new(selected.as_deref().unwrap_or(&home.join("policy")))
-}
-/// Refuse a secret prompt before anything is created when no person is there.
-#[implements("FR-006-AC-2", "NFR-001-AC-2")]
-fn require_terminal(cli: &Cli) -> Result<()> {
-    if cli.json
-        || !std::io::stdin().is_terminal()
-        || !streams::stdout_is_terminal()
-        || !streams::stderr_is_terminal()
-    {
-        return Err(Error::new(
-            ErrorCode::Terminal,
-            ErrorLayer::Terminal,
-            "secret prompts require a local terminal",
-        ));
+/// JSON output is read by a program, which is never prompted.
+const fn prompts(cli: &Cli) -> Prompts {
+    if cli.json {
+        Prompts::Automation
+    } else {
+        Prompts::Interactive
     }
-    Ok(())
 }
-fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
-    if let Some(path) = path {
-        session::write_new(
-            path,
-            &serde_json::to_vec_pretty(value).map_err(Error::json_at(ErrorLayer::Output))?,
-            ErrorLayer::Output,
-        )?;
-    }
-    Ok(())
+fn read_request_file(path: &Path) -> Result<Vec<u8>> {
+    session::read_bounded(path, ErrorLayer::Request)
 }
 /// Sign every remaining step; each passes the whole guard again.
 #[implements("FR-006-AC-1", "FR-006-AC-7", "FR-015-AC-8")]
@@ -309,285 +403,261 @@ fn sign_all(
     tool: &OpenSsh,
     policy: &LocalPolicy,
     action: OperatorAction,
-) -> Result<Response> {
+) -> std::result::Result<Response, Failure> {
     loop {
         streams::write_primary_stdout(workflow::signing_text(session)?.as_bytes())
             .map_err(Error::io_at(ErrorLayer::Output))?;
-        let attempt = {
+        let mut attempt = {
             let _survive = SurviveInterrupt::hold()?;
             workflow::sign_step(session, tool, policy, action)?
         };
-        if let Some(refusal) = attempt.refusal {
-            return Err(refusal);
+        let report = attempt.report();
+        if let Some(error) = attempt.refusal.take() {
+            return Err(Failure {
+                error,
+                attempt: Some(Box::new(report)),
+            });
         }
         if let Some(response) = attempt.response {
             return Ok(response);
         }
         if attempt.next.is_none() {
-            return workflow::response(session);
+            return Ok(workflow::response(session)?);
         }
     }
 }
 /// Enroll every remaining key and publish. A saved attempt is reconciled
 /// first; no key is generated twice.
-#[implements("FR-006-AC-1", "FR-006-AC-7", "FR-005-AC-16")]
-fn enroll_all(session: &mut Session, tool: &OpenSsh, policy: &LocalPolicy) -> Result<Enrollment> {
-    if matches!(
-        session.stage(),
-        Stage::Enroll(
-            EnrollStage::AwaitingHuman
-                | EnrollStage::ObservedSuccess
-                | EnrollStage::ObservedFailure
-                | EnrollStage::UnknownInteraction
-        )
-    ) {
+#[implements("FR-006-AC-1", "FR-006-AC-7", "FR-005-AC-16", "FR-012-AC-2")]
+fn enroll_all(
+    session: &mut Session,
+    tool: &OpenSsh,
+    policy: &LocalPolicy,
+) -> std::result::Result<Enrollment, Failure> {
+    if workflow::next_step(session) == NextStep::Reconcile {
         if let Some(refusal) = workflow::reconcile(session, tool, policy)?.refusal {
-            return Err(refusal);
+            return Err(refusal.into());
         }
     }
-    while matches!(
-        session.stage(),
-        Stage::Enroll(EnrollStage::NotStarted | EnrollStage::PartiallyEnrolled)
-    ) {
-        let attempt = {
+    while workflow::next_step(session) == NextStep::Enroll {
+        let mut attempt = {
             let _survive = SurviveInterrupt::hold()?;
             workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)?
         };
-        if let Some(refusal) = attempt.refusal {
-            return Err(refusal);
+        let report = attempt.report();
+        if let Some(error) = attempt.refusal.take() {
+            return Err(Failure {
+                error,
+                attempt: Some(Box::new(report)),
+            });
         }
     }
-    if session.stage() == Stage::Enroll(EnrollStage::Published) {
-        if let Some(enrollment) = session.record().enrolling()?.enrollment()? {
-            return Ok(enrollment);
-        }
+    match workflow::published_enrollment(session)? {
+        Some(enrollment) => Ok(enrollment),
+        None => Ok(workflow::publish_enrollment(session, tool, policy)?),
     }
-    workflow::publish_enrollment(session, tool, policy)
 }
-/// The keys of a new enrollment, companion first.
-#[implements("FR-015-AC-1", "FR-015-AC-2")]
-fn plan(
-    principal: &str,
-    mode: SignerMode,
-    class: Option<AuthenticatorClass>,
-    companion: bool,
-) -> Result<EnrollmentPlan> {
-    let mut primary = KeyRequest::primary(mode);
-    if let Some(class) = class {
-        primary.declared_class = class;
-    }
-    let companion = companion.then(|| KeyRequest {
-        role: KeyRole::Companion,
-        ..KeyRequest::primary(SignerMode::Software)
-    });
-    EnrollmentPlan::admit(principal, companion.into_iter().chain([primary]))
-}
-#[implements("FR-006-AC-1", "FR-006-AC-5")]
-fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> {
-    let tool = OpenSsh::new(&settings.tool)?;
-    let root = settings.home.join("sessions");
-    let Some(command) = &cli.command else {
-        return Err(Error::new(
-            ErrorCode::Invalid,
-            ErrorLayer::Request,
-            "choose a command or use a local interactive terminal",
-        ));
-    };
-    match command {
-        Commands::Setup => Ok((Output::Setup(workflow::setup(&tool)?), Outcome::Ok)),
-        Commands::Enroll(arguments) => enroll(cli, settings, &tool, arguments),
+#[implements("FR-006-AC-1", "FR-006-AC-5", "FR-006-AC-9", "FR-012-AC-2")]
+fn execute_command(
+    cli: &Cli,
+    command: &Commands,
+    settings: &Settings,
+) -> std::result::Result<Done, Failure> {
+    let root = settings.sessions();
+    let policy = settings.policy();
+    let done: Done = match command {
+        Commands::Setup => Output::Setup(workflow::setup(&settings.tool()?)?).into(),
+        Commands::Enroll(arguments) => enroll(cli, settings, arguments)?.into(),
         Commands::Request {
             statement: path,
             profile,
             output,
         } => {
-            let statement = Statement::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-            let request = workflow::create_request(statement, *profile, output)?;
-            Ok((Output::Request(request), Outcome::Ok))
+            let statement = Statement::decode(&read_request_file(path)?)?;
+            Output::Request(workflow::create_request(statement, *profile, output)?).into()
         }
         Commands::Sign {
             session: id,
             request: path,
-            policy: selected,
             reported_action,
             output,
         } => {
-            require_terminal(cli)?;
-            let policy = policy(&settings.home, selected);
+            workflow::admit_prompts(prompts(cli))?;
+            let output = output.as_deref().map(FreshOutput::reserve).transpose()?;
+            let tool = settings.tool()?;
             let mut session = match (id, path) {
                 (Some(id), _) => Session::open(&root, *id)?,
                 (None, Some(path)) => {
-                    let request =
-                        Request::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-                    workflow::import_request(&root, &tool, &policy, request)?
+                    let request = Request::decode(&read_request_file(path)?)?;
+                    workflow::import_for_signing(&root, &tool, &policy, request, prompts(cli))?
                 }
-                (None, None) => {
-                    return Err(Error::new(
-                        ErrorCode::Invalid,
-                        ErrorLayer::Request,
-                        "provide session or request",
-                    ))
-                }
+                (None, None) => return Err(invalid("provide session or request").into()),
             };
             let response = sign_all(&mut session, &tool, &policy, *reported_action)?;
-            write_output(output, &response)?;
-            Ok((Output::Response(response), Outcome::Ok))
+            if let Some(output) = output {
+                output.write(&response)?;
+            }
+            Output::Response(response).into()
+        }
+        Commands::Response {
+            session: id,
+            output,
+        } => {
+            let view = SessionView::read(&root, *id)?;
+            let response = workflow::response(&view)?;
+            FreshOutput::reserve(output)?.write(&response)?;
+            Output::Response(response).into()
         }
         Commands::Retry { session: id } => {
             let mut session = Session::open(&root, *id)?;
             workflow::retry(&mut session)?;
-            Ok((
-                Output::Session(SessionSummary::of(session.record())),
-                Outcome::Ok,
-            ))
+            Output::Session(workflow::summary(&session)).into()
         }
-        Commands::Archive { session: id } => Ok((
-            Output::Archived(workflow::archive(&root, *id)?),
-            Outcome::Ok,
-        )),
+        Commands::Archive { session: id } => {
+            Output::Archived(workflow::archive(&root, *id)?).into()
+        }
         Commands::Verify {
             response: path,
             audience,
-            policy: selected,
-        } => {
-            let response = Response::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-            let verifier = settings.verifier.select()?;
-            let receiver = policy(&settings.home, selected).receiver()?;
-            let replay = ReplayStore::new(&settings.home.join("replay"))?;
-            let verdict = acceptance::accept(
-                &response,
-                &receiver,
-                &verifier,
-                audience,
-                &SystemClock,
-                &tool,
-                &replay,
-            )?;
-            let outcome = if verdict.accepted() {
-                Outcome::Ok
-            } else {
-                Outcome::Partial
-            };
-            Ok((Output::Verification(Box::new(verdict)), outcome))
+        } => receive(settings, path, audience, Receipt::Accept)?,
+        Commands::Reevaluate {
+            response: path,
+            audience,
+        } => receive(settings, path, audience, Receipt::Reevaluate)?,
+        Commands::Status { session: id } => match id {
+            Some(id) => {
+                let view = SessionView::read(&root, *id)?;
+                Output::Session(workflow::summary(&view))
+            }
+            None => Output::Sessions(workflow::list(&root)?),
         }
-        Commands::Status { session: id } => {
-            let output = match id {
-                Some(id) => {
-                    Output::Session(SessionSummary::of(SessionView::read(&root, *id)?.record()))
-                }
-                None => Output::Sessions(workflow::list(&root)?),
-            };
-            Ok((output, Outcome::Ok))
-        }
-        Commands::Resume {
-            session: id,
-            policy: selected,
-        } => {
+        .into(),
+        Commands::Resume { session: id } => {
             let mut session = Session::open(&root, *id)?;
-            let reconciled =
-                workflow::reconcile(&mut session, &tool, &policy(&settings.home, selected))?;
-            let unfinished = matches!(
-                session.stage(),
-                Stage::Sign(SignStage::UnknownInteraction | SignStage::ObservedFailure)
-                    | Stage::Enroll(EnrollStage::UnknownInteraction | EnrollStage::ObservedFailure)
-            );
-            let outcome = if unfinished || reconciled.refusal.is_some() {
-                Outcome::Partial
-            } else {
-                Outcome::Ok
-            };
-            Ok((Output::Reconciled(Box::new(reconciled)), outcome))
+            let reconciled = workflow::reconcile(&mut session, &settings.tool()?, &policy)?;
+            Done {
+                shortfall: reconciled.shortfall(),
+                output: Output::Reconciled(Box::new(reconciled)),
+            }
         }
         Commands::Evidence {
             command:
                 EvidenceCommand::Export {
                     session: id,
-                    policy: selected,
                     output,
                 },
         } => {
             let session = SessionView::read(&root, *id)?;
+            let output = output.as_deref().map(FreshOutput::reserve).transpose()?;
             let evidence = workflow::export(
                 &session,
-                &tool,
-                &policy(&settings.home, selected),
+                &settings.tool()?,
+                &policy,
                 &settings.verifier.select()?,
             )?;
-            write_output(output, &evidence)?;
-            Ok((Output::Evidence(Box::new(evidence)), Outcome::Ok))
+            if let Some(output) = output {
+                output.write(&evidence)?;
+            }
+            Output::Evidence(Box::new(evidence)).into()
+        }
+        Commands::Trust { command } => trust(settings, command)?.into(),
+    };
+    Ok(done)
+}
+#[implements("FR-006-AC-1", "FR-006-AC-10", "FR-017-AC-6")]
+fn receive(settings: &Settings, path: &Path, audience: &str, receipt: Receipt) -> Result<Done> {
+    let response = Response::decode(&read_request_file(path)?)?;
+    let verdict = workflow::receive(
+        Receiving {
+            home: &settings.home,
+            policy: &settings.policy(),
+            verifier: &settings.verifier,
+            audience,
+        },
+        &settings.tool()?,
+        &response,
+        receipt,
+    )?;
+    Ok(Done {
+        shortfall: verdict.refusal().as_ref().map(Refusal::from),
+        output: Output::Verification(Box::new(verdict)),
+    })
+}
+#[implements("FR-006-AC-1", "FR-014-AC-1", "FR-014-AC-5")]
+fn trust(settings: &Settings, command: &TrustCommand) -> Result<Output> {
+    let policy = settings.policy();
+    match command {
+        TrustCommand::Export { output } => Ok(Output::PublicEnrollment(Box::new(
+            workflow::export_trust(&policy, output)?,
+        ))),
+        TrustCommand::Import {
+            file,
+            fingerprint,
+            mode,
+            class,
+            companion_fingerprint,
+            confirm,
+        } => {
+            let expectation = Expectation {
+                fingerprint,
+                mode: *mode,
+                declared_class: *class,
+                companion_fingerprint: companion_fingerprint.as_deref(),
+            };
+            let tool = settings.tool()?;
+            let preview = if *confirm {
+                workflow::import_trust(&policy, &tool, file, &expectation)?
+            } else {
+                workflow::preview_trust(&policy, &tool, file, &expectation)?
+            };
+            Ok(Output::Trust(preview))
         }
     }
 }
 /// Enroll a new plan, or continue a saved enrollment.
-#[implements("FR-005-AC-17", "FR-006-AC-1", "FR-005-AC-13")]
+#[implements("FR-005-AC-17", "FR-006-AC-1", "FR-005-AC-13", "FR-006-AC-11")]
 fn enroll(
     cli: &Cli,
     settings: &Settings,
-    tool: &OpenSsh,
     arguments: &EnrollArguments,
-) -> Result<(Output, Outcome)> {
-    let root = settings.home.join("sessions");
+) -> std::result::Result<Output, Failure> {
+    let root = settings.sessions();
     // JSON mode never prompts.
     if cli.json {
-        require_terminal(cli)?;
+        workflow::admit_prompts(Prompts::Automation)?;
     }
-    let policy = policy(&settings.home, &arguments.policy);
+    let policy = settings.policy();
+    let tool = settings.tool()?;
     let mut session = if let Some(id) = arguments.session {
         Session::open(&root, id)?
     } else {
-        let principal = arguments.principal.as_deref().ok_or_else(|| {
-            Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Request,
-                "enrollment principal missing",
-            )
-        })?;
-        let plan = plan(
-            principal,
-            arguments.mode,
-            arguments.class,
-            arguments.companion,
-        )?;
+        let plan = EnrollmentRoute {
+            mode: arguments.mode,
+            class: arguments.class,
+            key_type: arguments.key_type,
+            companion: arguments.companion,
+        }
+        .plan(arguments.principal.as_deref().unwrap_or_default())?;
         for line in plan.statement() {
             eprintln!("{line}");
         }
-        let native = match (
-            &arguments.handle,
-            &arguments.public_key,
-            &arguments.identity,
-            &arguments.fingerprint,
-        ) {
-            (Some(handle), Some(public_key), Some(identity), Some(fingerprint)) => {
-                Some(NativeImport {
-                    handle,
-                    public_key,
-                    identity_reference: identity,
-                    expected_fingerprint: fingerprint,
-                })
-            }
-            (None, None, None, None) => None,
-            _ => {
-                return Err(Error::new(
-                    ErrorCode::Invalid,
-                    ErrorLayer::Request,
-                    "native import requires all exact identity fields",
-                ))
-            }
-        };
-        workflow::begin_enrollment(&root, tool, &plan, &policy, native.as_ref())?
+        let native = NativeImport::from_fields(
+            arguments.handle.as_deref(),
+            arguments.public_key.as_deref(),
+            arguments.identity.as_deref(),
+            arguments.fingerprint.as_deref(),
+        )?;
+        workflow::begin_enrollment(&root, &tool, &plan, &policy, native.as_ref())?
     };
-    let enrolled = enroll_all(&mut session, tool, &policy)?;
-    Ok((
-        Output::Enrollment(EnrollmentResult {
-            session_id: session.record().session_id,
-            fingerprint: enrolled.primary().public.fingerprint.clone(),
-            principal: enrolled.principal().to_owned(),
-            declared_class: enrolled.primary().public.declared_class,
-        }),
-        Outcome::Ok,
-    ))
+    let enrolled = enroll_all(&mut session, &tool, &policy)?;
+    Ok(Output::Enrollment(EnrollmentResult {
+        session_id: workflow::summary(&session).session_id,
+        fingerprint: enrolled.primary().public.fingerprint.clone(),
+        principal: enrolled.principal().to_owned(),
+        declared_class: enrolled.primary().public.declared_class,
+    }))
 }
-#[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-4")]
+#[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-4", "FR-006-AC-10")]
 fn main() -> std::process::ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -599,76 +669,87 @@ fn main() -> std::process::ExitCode {
                 let _ = streams::write_primary_stdout(error.to_string().as_bytes());
                 Outcome::Ok
             } else {
-                Record::error("invalid", "invalid command arguments; run signet --help").emit(
-                    Diagnostics::resolved(
-                        if std::env::args_os().any(|arg| arg == "--json") {
-                            DiagnosticsFormat::Json
-                        } else {
-                            DiagnosticsFormat::Human
-                        },
-                        ColorChoice::Never,
-                    ),
+                let refused = invalid("invalid command arguments; run signet --help");
+                diagnose(
+                    format(std::env::args_os().any(|arg| arg == "--json")),
+                    refused.code.as_str(),
+                    refused.layer.as_str(),
+                    &refused.message,
+                    None,
                 );
                 Outcome::Invalid
             };
             return outcome.code().into();
         }
     };
-    let diagnostics = Diagnostics::resolved(
-        if cli.json {
-            DiagnosticsFormat::Json
-        } else {
-            DiagnosticsFormat::Human
-        },
-        ColorChoice::Never,
-    );
-    let result = settings(&cli).and_then(|settings| {
-        if cli.command.is_none() {
-            if cli.json {
-                return Err(Error::new(
-                    ErrorCode::Invalid,
-                    ErrorLayer::Request,
-                    "JSON mode requires a command",
-                ));
-            }
-            if !cli.json
-                && !cli.plain
-                && std::io::stdin().is_terminal()
-                && streams::stdout_is_terminal()
-                && streams::stderr_is_terminal()
-                && std::env::var("TERM").is_ok_and(|v| v != "dumb")
-            {
-                ix_signet::tui::run(
-                    &settings.home,
-                    &OpenSsh::new(&settings.tool)?,
-                    &settings.verifier,
-                )?;
-                return Ok(Outcome::Ok);
-            }
-            let mut help = Vec::new();
-            let storage = Error::io_at(ErrorLayer::Output);
-            Cli::command().write_help(&mut help).map_err(&storage)?;
-            streams::write_primary_stdout(&help).map_err(&storage)?;
-            return Ok(Outcome::Ok);
-        }
-        let (output, outcome) = execute_command(&cli, &settings)?;
-        let text = ix_cli_kit::json::encode(&output, !cli.json).map_err(|_| {
-            Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Output,
-                "result encoding failed",
-            )
-        })?;
-        streams::write_primary_stdout(format!("{text}\n").as_bytes())
-            .map_err(Error::io_at(ErrorLayer::Output))?;
-        Ok(outcome)
-    });
-    match result {
+    let diagnostics = format(cli.json);
+    match run(&cli, diagnostics) {
         Ok(outcome) => outcome.code().into(),
-        Err(error) => {
-            Record::error(error.code.as_str(), &error.message).emit(diagnostics);
+        Err(Failure { error, attempt }) => {
+            diagnose(
+                diagnostics,
+                error.code.as_str(),
+                error.layer.as_str(),
+                &error.message,
+                attempt.map(|attempt| *attempt),
+            );
             error.code.outcome().code().into()
         }
+    }
+}
+fn format(json: bool) -> DiagnosticsFormat {
+    // The kit resolves the colour decision; Signet's diagnostics use none.
+    let format = if json {
+        DiagnosticsFormat::Json
+    } else {
+        DiagnosticsFormat::Human
+    };
+    Diagnostics::resolved(format, ColorChoice::Never).format
+}
+#[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-10")]
+fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome, Failure> {
+    let settings = settings(cli)?;
+    let Some(command) = &cli.command else {
+        if cli.json {
+            return Err(invalid("JSON mode requires a command").into());
+        }
+        if !cli.plain
+            && std::io::stdin().is_terminal()
+            && streams::stdout_is_terminal()
+            && streams::stderr_is_terminal()
+            && std::env::var("TERM").is_ok_and(|v| v != "dumb")
+        {
+            ix_signet::tui::run(&settings.home, &settings.tool()?, &settings.verifier)?;
+            return Ok(Outcome::Ok);
+        }
+        let mut help = Vec::new();
+        let storage = Error::io_at(ErrorLayer::Output);
+        Cli::command().write_help(&mut help).map_err(&storage)?;
+        streams::write_primary_stdout(&help).map_err(&storage)?;
+        return Ok(Outcome::Ok);
+    };
+    let done = execute_command(cli, command, &settings)?;
+    let text = ix_cli_kit::json::encode(&done.output, !cli.json).map_err(|_| {
+        Error::new(
+            ErrorCode::Invalid,
+            ErrorLayer::Output,
+            "result encoding failed",
+        )
+    })?;
+    streams::write_primary_stdout(format!("{text}\n").as_bytes())
+        .map_err(Error::io_at(ErrorLayer::Output))?;
+    match done.shortfall {
+        Some(refusal) => {
+            diagnose(
+                diagnostics,
+                refusal.code,
+                refusal.layer,
+                &refusal.message,
+                None,
+            );
+            Ok(Outcome::Partial)
+        }
+        None => Ok(Outcome::Ok),
     }
 }
 
@@ -687,6 +768,7 @@ mod tests {
         };
         assert_eq!(arguments.mode, SignerMode::Software);
         assert_eq!(arguments.class, None);
+        assert_eq!(arguments.key_type, None);
         assert!(!arguments.companion);
     }
 }

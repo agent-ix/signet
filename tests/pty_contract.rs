@@ -577,3 +577,33 @@ fn terminal_streams_without_a_controlling_terminal_admit_no_prompt() {
     let shown = drain.join().unwrap();
     assert!(status.success(), "{shown}");
 }
+
+/// PM-248: an output path that cannot be created fresh refuses before the
+/// request is claimed or anything is signed, naming the code and layer.
+#[test]
+#[trace("FR-006-AC-9", "FR-006-AC-10", "FR-012-AC-4")]
+fn an_unusable_sign_output_refuses_before_any_claim() {
+    let fixture = Fixture::new();
+    let home = fixture.directory.path().join("home");
+    let request =
+        ix_signet::statement::Request::new(fixture.live(), ix_signet::statement::Profile::FullV2)
+            .unwrap();
+    let path = fixture.directory.path().join("request.json");
+    std::fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let mut command = signet(
+        &home,
+        &[
+            "sign",
+            "--request",
+            path.to_str().unwrap(),
+            "--output",
+            path.to_str().unwrap(),
+        ],
+    );
+    command.arg("--policy");
+    command.arg(fixture.policy.directory());
+    let (success, text) = on_terminal(command, &[]);
+    assert!(!success);
+    assert!(text.contains("invalid/output: "), "{text}");
+    assert!(!home.join("sessions").exists());
+}
