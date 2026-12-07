@@ -106,8 +106,18 @@ impl Bench {
         }
     }
     fn sign(&self, key: &Key, request: &Request, role: KeyRole) -> SignatureEntry {
+        SignatureEntry {
+            role,
+            signature: self.sign_bytes(
+                key,
+                &request.signing_bytes().unwrap(),
+                request.statement().fields().purpose.namespace(),
+            ),
+        }
+    }
+    fn sign_bytes(&self, key: &Key, bytes: &[u8], namespace: &str) -> String {
         let payload = self.installation.path(&uuid::Uuid::new_v4().to_string());
-        std::fs::write(&payload, request.signing_bytes().unwrap()).unwrap();
+        std::fs::write(&payload, bytes).unwrap();
         let finished = Terminal::spawn(&[
             self.installation.keygen().display().to_string(),
             "-Y".into(),
@@ -115,15 +125,12 @@ impl Bench {
             "-f".into(),
             key.handle.display().to_string(),
             "-n".into(),
-            request.statement().fields().purpose.namespace().into(),
+            namespace.into(),
             payload.display().to_string(),
         ])
         .answer(PIN);
         assert_eq!(finished.exit, 0, "{}", finished.transcript);
-        SignatureEntry {
-            role,
-            signature: std::fs::read_to_string(signature_path(&payload)).unwrap(),
-        }
+        std::fs::read_to_string(signature_path(&payload)).unwrap()
     }
     /// A receiver's imported public enrollment.
     fn receiver(&self, keys: Vec<PublicKey>) -> ReceiverEnrollment {
@@ -460,4 +467,39 @@ fn the_post_quantum_golden_signatures_verify() {
     assert!(verdict.signatures()[0].signature_valid);
     assert!(verdict.signatures()[0].principal_trusted);
     assert!(!verdict.accepted());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-015-AC-6")]
+fn a_companion_second_signature_verifies_against_its_signer_line_in_its_namespace_only() {
+    let bench = Bench::new();
+    let companion = bench.key(
+        "companion",
+        KeyRole::Companion,
+        SignerMode::Software,
+        KeyType::Mldsa44Ed25519,
+    );
+    let line = format!("{}\n", companion.public.allowed_signers_line);
+    let recognized = bench.tool.recognize(KeyType::Mldsa44Ed25519).unwrap();
+    for (namespace, permitted) in [
+        ("engineering-assurance-second-signature", true),
+        ("engineering-assurance-approval", false),
+    ] {
+        let signature = bench.sign_bytes(&companion, b"approval", namespace);
+        let observed = bench
+            .tool
+            .verify_raw(
+                b"approval",
+                signature.as_bytes(),
+                namespace,
+                "operator",
+                &companion.public.fingerprint,
+                &recognized,
+                line.as_bytes(),
+            )
+            .unwrap();
+        assert!(observed.signature_valid, "{namespace}");
+        assert_eq!(observed.principal_trusted, permitted, "{namespace}");
+    }
 }

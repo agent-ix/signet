@@ -17,13 +17,16 @@ pub const MAX_INPUT: usize = 1_048_576;
 pub const MAX_SIGNATURE: usize = 65_536;
 /// Version of the statement, request, response and renderers.
 pub const PROTOCOL_VERSION: u32 = 2;
-/// Every namespace an enrolled key signs in, for its allowed-signers line.
-pub const NAMESPACES: [&str; 5] = [
+/// Every namespace the allowed-signers line of an enrolled key permits. Signet
+/// signs Requests only in the four purpose namespaces; the last entry is for the
+/// Engineering Assurance second signature.
+pub const NAMESPACES: [&str; 6] = [
     "git",
     "signet.ea-approval.v2",
     "signet.manual-attestation.v2",
     "signet.relay-instruction.v2",
     "signet.cli-approval.v2",
+    "engineering-assurance-second-signature",
 ];
 
 /// Semantic fields for one signing purpose. Display text is derived from these.
@@ -63,7 +66,7 @@ impl Purpose {
     /// Distinct standalone SSHSIG namespace.
     #[implements("FR-001-AC-3")]
     pub const fn namespace(&self) -> &'static str {
-        let [_git, ea, manual, relay, cli] = NAMESPACES;
+        let [_git, ea, manual, relay, cli, _second_signature] = NAMESPACES;
         match self {
             Self::EaApproval { .. } => ea,
             Self::ManualAttestation { .. } => manual,

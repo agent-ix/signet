@@ -124,7 +124,18 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
         assert!(namespaces.insert(namespace));
     }
     assert_eq!(namespaces.len(), 4);
-    assert!(statement::NAMESPACES.contains(&"git"));
+    assert_eq!(
+        statement::NAMESPACES,
+        [
+            "git",
+            "signet.ea-approval.v2",
+            "signet.manual-attestation.v2",
+            "signet.relay-instruction.v2",
+            "signet.cli-approval.v2",
+            "engineering-assurance-second-signature",
+        ]
+    );
+    assert!(!namespaces.contains("engineering-assurance-second-signature"));
 }
 
 /// The ML-DSA responses need OpenSSH 10.4 and are verified in the harness.
@@ -517,6 +528,7 @@ fn enrollment_records_are_strict_version_two_and_bound_to_their_signer_lines() {
         primary.replacen(&namespaces, &format!("{namespaces},cert-authority"), 1),
         primary.replacen(&namespaces, &format!("{namespaces} no-touch-required"), 1),
         primary.replacen(&namespaces, "namespaces=\"git\"", 1),
+        primary.replacen(",engineering-assurance-second-signature", "", 1),
         format!("{primary} comment"),
         format!("{primary} "),
         primary.replacen("sk-ssh-ed25519@openssh.com", "ssh-ed25519", 1),
