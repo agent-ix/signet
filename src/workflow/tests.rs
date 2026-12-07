@@ -28,7 +28,7 @@ use crate::keys::default_class;
 use crate::openssh::KeyUse;
 use crate::session::Checkpoint;
 use crate::session::{fault, EnrollStage, Session};
-use crate::statement::{Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION};
+use crate::statement::{Purpose, Request, Response, Statement, StatementFields, PROTOCOL_VERSION};
 
 struct At(u64);
 impl ReceiverClock for At {
@@ -902,6 +902,41 @@ fn a_failed_request_write_leaves_no_file() {
     assert_eq!(refused(result), (ErrorCode::Storage, ErrorLayer::Output));
     assert!(!output.exists());
     create_request(signer.statement(), Profile::FullV2, &output).unwrap();
+}
+
+/// PM-108: a response or export is written whole or not at all, and a file
+/// that appeared after the path was checked is never replaced.
+#[test]
+#[trace("FR-006-AC-9", "FR-006-AC-8", "FR-004-AC-17")]
+fn a_failed_output_write_leaves_no_partial_response_or_export() {
+    let signer = Signer::new();
+    let mut session = signer.session();
+    signer.sign(&mut session).unwrap();
+    let signed = response(&session).unwrap();
+    let failed = (ErrorCode::Storage, ErrorLayer::Output);
+
+    let path = signer.bench.base.join("response.json");
+    let output = FreshOutput::reserve(&path).unwrap();
+    assert!(!path.exists(), "a reservation leaves nothing at the path");
+    fault::fail_from(0);
+    let result = output.write(&signed);
+    fault::clear();
+    assert_eq!(refused(result), failed);
+    assert!(!path.exists());
+
+    std::fs::write(&path, b"somebody else's file").unwrap();
+    assert_eq!(refused(output.write(&signed)), failed);
+    assert_eq!(std::fs::read(&path).unwrap(), b"somebody else's file");
+    // The signature is kept: the same Response is written elsewhere.
+    let other = signer.bench.base.join("again.json");
+    FreshOutput::reserve(&other)
+        .unwrap()
+        .write(&response(&session).unwrap())
+        .unwrap();
+    assert_eq!(
+        Response::decode(&std::fs::read(&other).unwrap()).unwrap(),
+        signed
+    );
 }
 
 /// PM-055, PM-057, PM-068, PM-078 and PM-079: a signing session stopped at any

@@ -28,6 +28,25 @@ use ix_trace_rs::trace;
 use signet_fido_harness::image;
 use support::{assert_contained, Installation, Terminal, PIN};
 
+/// The canonical line of the principal `operator` from a public key record
+/// split after its type name; any comment is dropped.
+fn canonical((type_name, rest): (&str, &str)) -> String {
+    format!(
+        "operator namespaces=\"{}\" {type_name} {}",
+        NAMESPACES.join(","),
+        rest.split_ascii_whitespace().next().unwrap()
+    )
+}
+/// A golden vector line, `operator <type> <key>`, with the namespaces option.
+fn canonical_vector(line: &str) -> String {
+    canonical(
+        line.strip_prefix("operator ")
+            .unwrap()
+            .split_once(' ')
+            .unwrap(),
+    )
+}
+
 const VECTORS: &str = include_str!("../../spec/assurance/golden-vectors-v2.json");
 /// Inside the window of every request here and of every vector.
 const NOW: u64 = 150;
@@ -82,11 +101,7 @@ impl Bench {
                 key_type,
                 declared_class: default_class(mode),
                 fingerprint: fingerprint.get().clone(),
-                allowed_signers_line: format!(
-                    "operator namespaces=\"{}\" {}",
-                    NAMESPACES.join(","),
-                    line.trim_end()
-                ),
+                allowed_signers_line: canonical(line.split_once(" ").unwrap()),
             },
         }
     }
@@ -402,7 +417,7 @@ fn the_post_quantum_golden_signatures_verify() {
             key_type: KeyType::Mldsa44Ed25519,
             declared_class: default_class(SignerMode::Software),
             fingerprint: key["fingerprint"].as_str().unwrap().into(),
-            allowed_signers_line: key["allowed_signers_line"].as_str().unwrap().into(),
+            allowed_signers_line: canonical_vector(key["allowed_signers_line"].as_str().unwrap()),
         }
     };
     let vector = |id: &str| -> Response {

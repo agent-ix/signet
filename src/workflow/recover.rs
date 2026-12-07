@@ -37,6 +37,24 @@ pub struct Reconciled {
     pub refusal: Option<Error>,
 }
 
+impl Reconciled {
+    /// Why reconciliation did not leave the session able to go on: what it
+    /// refused, or an attempt left without an accepted result.
+    #[implements("FR-006-AC-10", "FR-012-AC-2")]
+    pub fn shortfall(&self) -> Option<Refusal> {
+        if let Some(refusal) = &self.refusal {
+            return Some(Refusal::from(refusal));
+        }
+        match self.session.stage {
+            Stage::Sign(SignStage::UnknownInteraction | SignStage::ObservedFailure)
+            | Stage::Enroll(EnrollStage::UnknownInteraction | EnrollStage::ObservedFailure) => {
+                Some(Refusal::from(&interrupted(self.session.next_action)))
+            }
+            Stage::Sign(_) | Stage::Enroll(_) => None,
+        }
+    }
+}
+
 fn interrupted(message: &'static str) -> Error {
     Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message)
 }

@@ -22,7 +22,7 @@ use ix_signet::keys::{KeyRole, KeyType, SignerMode, Tier};
 use ix_signet::openssh::OpenSsh;
 use ix_signet::replay::{self, NonceState, NonceStep, ReplayStore};
 use ix_signet::statement::{
-    Profile, Request, Response, SignatureEntry, Statement, StatementFields, NAMESPACES,
+    Profile, Request, Response, SignatureEntry, Statement, StatementFields,
 };
 use ix_signet::{session, workflow, Error, ErrorCode, ErrorLayer, Machine};
 use ix_trace_rs::trace;
@@ -164,11 +164,16 @@ fn receiver_of(directory: &Path, keys: Vec<PublicKey>) -> ReceiverEnrollment {
     LocalPolicy::new(&directory).receiver().unwrap()
 }
 fn hardware_primary(fixture: &Fixture, key_type: KeyType) -> PublicKey {
+    let software = public_key(fixture);
+    // The same key bytes, under the name the declared type's records begin with.
+    let blob = software.allowed_signers_line.rsplit(' ').next().unwrap();
+    let record = format!("{} {blob}", key_type.public_names()[0]);
     PublicKey {
         mode: SignerMode::YubikeyTouch,
         key_type,
         declared_class: ix_signet::keys::default_class(SignerMode::YubikeyTouch),
-        ..public_key(fixture)
+        allowed_signers_line: common::signer_line("operator", &record),
+        ..software
     }
 }
 fn companion() -> PublicKey {
@@ -178,7 +183,7 @@ fn companion() -> PublicKey {
         key_type: KeyType::Mldsa44Ed25519,
         declared_class: ix_signet::keys::default_class(SignerMode::Software),
         fingerprint: format!("SHA256:{}A", "C".repeat(42)),
-        allowed_signers_line: "operator companion".into(),
+        allowed_signers_line: common::signer_line("operator", "ssh-mldsa44-ed25519 CCCC"),
     }
 }
 fn rule_policy(rule: &str, extra: &str) -> SelectedPolicy {
@@ -454,7 +459,8 @@ fn a_set_that_is_not_approved_names_its_grade_code_and_consumes_nothing() {
         assert_eq!(verdict.grade(), Grade::Untrusted);
         assert_eq!(refusal(&verdict), (ErrorCode::Identity, ErrorLayer::Policy));
     }
-    // Enrolled ed25519, observed ecdsa.
+    // Enrolled ed25519, observed ecdsa. A line naming another type than the
+    // enrolled one no longer reads as a policy at all.
     let ecdsa = fixture.directory.path().join("ecdsa");
     assert!(std::process::Command::new("/usr/bin/ssh-keygen")
         .args(["-q", "-t", "ecdsa", "-N", "", "-C", "test", "-f"])
@@ -462,23 +468,6 @@ fn a_set_that_is_not_approved_names_its_grade_code_and_consumes_nothing() {
         .status()
         .unwrap()
         .success());
-    let public = std::fs::read_to_string(ecdsa.with_extension("pub")).unwrap();
-    let (_, fingerprint) = fixture
-        .tool
-        .observe_public_key(&ecdsa.with_extension("pub"))
-        .unwrap();
-    let declared = receiver_of(
-        fixture.directory.path(),
-        vec![PublicKey {
-            fingerprint: fingerprint.get().clone(),
-            allowed_signers_line: format!(
-                "operator namespaces=\"{}\" {}",
-                NAMESPACES.join(","),
-                public.trim_end()
-            ),
-            ..public_key(fixture)
-        }],
-    );
     let signature = sign(
         fixture,
         &ecdsa,
@@ -488,7 +477,7 @@ fn a_set_that_is_not_approved_names_its_grade_code_and_consumes_nothing() {
     let response = Response::new(request, vec![primary_entry(signature)]).unwrap();
     let verdict = accept(
         &response,
-        &declared,
+        &receiving.receiver,
         &receiving.policy,
         "local",
         &At(NOW),

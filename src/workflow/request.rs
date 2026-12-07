@@ -7,16 +7,19 @@ use std::path::Path;
 use ix_trace_rs::implements;
 use uuid::Uuid;
 
-use super::{guards::require_open, provenance};
+use super::{admit_prompts, guards::require_open, provenance, FreshOutput, Prompts};
 use crate::acceptance::{ReceiverClock, SystemClock};
+use crate::enrollment::PublicEnrollment;
 use crate::identity::{check_identity, IdentityPolicy};
 use crate::keys::SignerMode;
 use crate::openssh::OpenSsh;
 use crate::session::{
-    claim_request, write_new, OperatorAction, Session, SessionRecord, SignStage, SignStep,
-    SignWork, Work, SESSION_VERSION,
+    claim_request, OperatorAction, Session, SessionRecord, SignStage, SignStep, SignWork, Work,
+    SESSION_VERSION,
 };
-use crate::statement::{digest, Profile, Request, Statement};
+use crate::statement::{
+    digest, Profile, Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION,
+};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Write a strict statement as a Request to a fresh file. It needs no signer,
@@ -33,24 +36,57 @@ pub(super) fn create_request_at(
 ) -> Result<Request> {
     let request = Request::new(statement, profile)?;
     require_open(request.statement(), clock)?;
+    FreshOutput::reserve(output)?.write(&request)?;
+    Ok(request)
+}
+
+/// Seconds a request stays open when its requester names no lifetime.
+pub const DEFAULT_LIFETIME_SECONDS: u64 = 300;
+/// A statement for the signers a public enrollment names, open from now for
+/// `lifetime` seconds, with a fresh request id and nonce.
+#[implements("FR-004-AC-23", "FR-007-AC-11", "FR-015-AC-7")]
+pub fn statement_for(
+    signer: &PublicEnrollment,
+    purpose: Purpose,
+    audience: String,
+    subject_digest: String,
+    lifetime: &str,
+) -> Result<Statement> {
     let refused = || {
         Error::new(
             ErrorCode::Invalid,
-            ErrorLayer::Output,
-            "the output path cannot be created fresh",
+            ErrorLayer::Request,
+            "the lifetime is a whole number of seconds",
         )
     };
-    if std::fs::symlink_metadata(output).is_ok() {
-        return Err(refused());
-    }
-    let parent = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    drop(tempfile::NamedTempFile::new_in(parent).map_err(|_| refused())?);
-    let bytes = serde_json::to_vec_pretty(&request).map_err(Error::json_at(ErrorLayer::Output))?;
-    write_new(output, &bytes, ErrorLayer::Output)?;
-    Ok(request)
+    let lifetime: u64 = lifetime.parse().map_err(|_| refused())?;
+    let now = SystemClock.now()?;
+    Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
+        purpose,
+        audience,
+        subject_digest,
+        principal: signer.principal().to_owned(),
+        signers: signer.signers(),
+        request_id: Uuid::new_v4().to_string(),
+        nonce: Some(Uuid::new_v4().to_string()),
+        issued_at: now,
+        expires_at: Some(now.checked_add(lifetime).ok_or_else(refused)?),
+    })
+}
+
+/// Import a request that is about to be signed: the prompt route is admitted
+/// before the request is claimed.
+#[implements("FR-006-AC-2", "FR-007-AC-11", "FR-012-AC-4")]
+pub fn import_for_signing(
+    root: &Path,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+    request: Request,
+    prompts: Prompts,
+) -> Result<Session> {
+    admit_prompts(prompts)?;
+    import_request(root, tool, policy, request)
 }
 
 /// Claim one exact request and create its signing session for the enrolled

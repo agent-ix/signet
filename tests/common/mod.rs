@@ -26,6 +26,17 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// The canonical allowed-signers line of one public key record.
+pub fn signer_line(principal: &str, public: &str) -> String {
+    let mut fields = public.split_ascii_whitespace();
+    format!(
+        "{principal} namespaces=\"{}\" {} {}",
+        NAMESPACES.join(","),
+        fields.next().unwrap(),
+        fields.next().unwrap()
+    )
+}
+
 /// Generate one unencrypted software key and describe it as the primary key.
 pub fn software_key_at(tool: &OpenSsh, principal: &str, handle: &Path) -> EnrolledKey {
     let generated = Command::new(tool.path())
@@ -44,11 +55,7 @@ pub fn software_key_at(tool: &OpenSsh, principal: &str, handle: &Path) -> Enroll
             key_type: KeyType::Ed25519,
             declared_class: AuthenticatorClass::Software,
             fingerprint: tool.fingerprint(&public_key).unwrap(),
-            allowed_signers_line: format!(
-                "{principal} namespaces=\"{}\" {}",
-                NAMESPACES.join(","),
-                public.trim_end()
-            ),
+            allowed_signers_line: signer_line(principal, &public),
         },
         handle: handle.to_owned(),
         public_key,

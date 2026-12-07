@@ -8,6 +8,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::authenticator::AuthenticatorClass;
+use crate::identity::canonical_line;
 use crate::keys::{self, CompanionRule, KeyChoice, KeyList, KeyRole, KeyType, Keyed, SignerMode};
 use crate::statement::{decode, digest, is_fingerprint, validate_atom, SignerKey};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
@@ -170,6 +171,97 @@ impl Keyed for EnrolledKey {
     }
 }
 
+/// Whether `line` is byte for byte the canonical line of `principal` for a key
+/// of `key_type`: no other option and no comment.
+#[implements("FR-015-AC-6", "FR-014-AC-2")]
+fn is_canonical_line(principal: &str, key_type: KeyType, line: &str) -> bool {
+    let mut fields = line.rsplitn(3, ' ');
+    let (Some(key), Some(type_name)) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    line.len() <= MAX_LINE
+        && key_type.public_names().contains(&type_name)
+        && is_canonical_base64(key)
+        && line == canonical_line(principal, type_name, key)
+}
+/// Whether `text` is padded base64 that decoding and encoding again leaves
+/// unchanged.
+fn is_canonical_base64(text: &str) -> bool {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let padding = text.len() - text.trim_end_matches('=').len();
+    if text.is_empty() || text.len() & 3 != 0 || padding > 2 {
+        return false;
+    }
+    let mut last = 0;
+    for byte in text.trim_end_matches('=').bytes() {
+        match ALPHABET.iter().position(|&digit| digit == byte) {
+            Some(value) => last = value,
+            None => return false,
+        }
+    }
+    // The bits the padding discards are zero.
+    let unused = match padding {
+        0 => 0,
+        1 => 0b11,
+        _ => 0b1111,
+    };
+    last & unused == 0
+}
+
+/// The route an operator chose for a new enrollment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EnrollmentRoute {
+    /// Signer mode of the primary key.
+    pub mode: SignerMode,
+    /// Declared class of the primary; the mode's own when absent.
+    pub class: Option<AuthenticatorClass>,
+    /// Key type of the primary; the table's default when absent.
+    pub key_type: Option<KeyType>,
+    /// Add a software post-quantum companion key.
+    pub companion: bool,
+}
+impl EnrollmentRoute {
+    /// A route of `mode` with every default and no companion.
+    pub const fn new(mode: SignerMode) -> Self {
+        Self {
+            mode,
+            class: None,
+            key_type: None,
+            companion: false,
+        }
+    }
+    /// The primary's declared class.
+    pub fn declared_class(self) -> AuthenticatorClass {
+        self.class.unwrap_or_else(|| keys::default_class(self.mode))
+    }
+    /// Whether this primary may, must or must not have a companion.
+    pub fn companion_rule(self) -> CompanionRule {
+        CompanionRule::for_primary(Some(self.mode), self.declared_class())
+    }
+    /// The primary key types generation offers on this route, the default
+    /// first.
+    #[implements("FR-006-AC-11", "FR-015-AC-1")]
+    pub fn key_types(self) -> Vec<KeyType> {
+        keys::primary_key_types(self.mode, self.declared_class())
+            .iter()
+            .copied()
+            .filter(|&key_type| key_type != KeyType::Ecdsa)
+            .collect()
+    }
+    /// The admitted plan of this route for `principal`, companion first.
+    #[implements("FR-015-AC-1", "FR-015-AC-2", "FR-012-AC-2")]
+    pub fn plan(self, principal: &str) -> Result<EnrollmentPlan> {
+        let mut primary = KeyRequest::primary(self.mode);
+        primary.declared_class = self.declared_class();
+        primary.key_type = self.key_type;
+        let companion = self.companion.then(|| KeyRequest {
+            role: KeyRole::Companion,
+            ..KeyRequest::primary(SignerMode::Software)
+        });
+        EnrollmentPlan::admit(principal, companion.into_iter().chain([primary]))
+    }
+}
+
 /// The rules every enrolled key obeys, in either record.
 #[implements("FR-015-AC-1", "FR-015-AC-2")]
 fn check_keys<'a>(principal: &str, keys: impl Iterator<Item = &'a PublicKey>) -> Result<()> {
@@ -179,14 +271,9 @@ fn check_keys<'a>(principal: &str, keys: impl Iterator<Item = &'a PublicKey>) ->
     for key in keys {
         keys::admit(key.mode, key.declared_class, key.role, Some(key.key_type))
             .map_err(|defect| refused(defect.to_string()))?;
-        let line = &key.allowed_signers_line;
         if !is_fingerprint(&key.fingerprint)
             || fingerprints.contains(&&key.fingerprint)
-            || line.len() > MAX_LINE
-            || !line
-                .bytes()
-                .all(|b| (0x20..=0x7e).contains(&b) || b == b'\t')
-            || line.split_once(' ').map(|(name, _)| name) != Some(principal)
+            || !is_canonical_line(principal, key.key_type, &key.allowed_signers_line)
         {
             return Err(refused(
                 "enrolled fingerprint or signer line refused".into(),

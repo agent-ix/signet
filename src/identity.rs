@@ -20,7 +20,8 @@ const VERIFIER_RECORD: &str = "trusted-signer.json";
 /// The only public key record a native identity may hold.
 const NATIVE_KEY_NAME: &[u8] = b"sk-ecdsa-sha2-nistp256@openssh.com";
 
-/// The allowed-signers line of one public key file, without its line end.
+/// The canonical allowed-signers line of one public key file, without its line
+/// end. The file's comment is not part of it.
 #[implements("FR-005-AC-3", "FR-015-AC-6")]
 pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> {
     let refused = |message| Error::new(ErrorCode::Identity, ErrorLayer::Identity, message);
@@ -29,15 +30,23 @@ pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> 
         .map_err(|_| refused("public identity cannot be read"))?;
     let public = String::from_utf8(public).map_err(|_| refused("public identity is not text"))?;
     let public = public.trim_end_matches(['\r', '\n']);
+    let one_record = || refused("public identity must contain one ASCII OpenSSH record");
     if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
-        return Err(refused(
-            "public identity must contain one ASCII OpenSSH record",
-        ));
+        return Err(one_record());
     }
-    Ok(format!(
-        "{principal} namespaces=\"{}\" {public}",
+    let mut fields = public.split_ascii_whitespace();
+    let (Some(name), Some(key)) = (fields.next(), fields.next()) else {
+        return Err(one_record());
+    };
+    Ok(canonical_line(principal, name, key))
+}
+/// The one form of an allowed-signers line Signet writes and accepts.
+#[implements("FR-015-AC-6")]
+pub(crate) fn canonical_line(principal: &str, type_name: &str, key: &str) -> String {
+    format!(
+        "{principal} namespaces=\"{}\" {type_name} {key}",
         NAMESPACES.join(",")
-    ))
+    )
 }
 
 /// Check each enrolled key against the files it names.
@@ -89,6 +98,36 @@ pub struct NativeImport<'a> {
     pub identity_reference: &'a str,
     /// Independently selected fingerprint expected from the public file.
     pub expected_fingerprint: &'a str,
+}
+impl<'a> NativeImport<'a> {
+    /// The four fields of an import, all of them or none.
+    #[implements("FR-005-AC-15", "FR-012-AC-2")]
+    pub fn from_fields(
+        handle: Option<&'a Path>,
+        public_key: Option<&'a Path>,
+        identity_reference: Option<&'a str>,
+        expected_fingerprint: Option<&'a str>,
+    ) -> Result<Option<Self>> {
+        match (handle, public_key, identity_reference, expected_fingerprint) {
+            (
+                Some(handle),
+                Some(public_key),
+                Some(identity_reference),
+                Some(expected_fingerprint),
+            ) => Ok(Some(Self {
+                handle,
+                public_key,
+                identity_reference,
+                expected_fingerprint,
+            })),
+            (None, None, None, None) => Ok(None),
+            _ => Err(Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "native import requires all exact identity fields",
+            )),
+        }
+    }
 }
 /// The local references of one key.
 #[derive(Debug)]
@@ -308,18 +347,6 @@ fn policy_refusal() -> Error {
     )
 }
 impl LocalPolicy {
-    /// Advisory metadata only: no directory creation, lock, tool or key access.
-    /// Authorizing operations must still use IdentityPolicy::snapshot.
-    #[cfg(feature = "cli")]
-    #[implements("FR-007-AC-9")]
-    pub(crate) fn inspect(&self) -> Result<Option<IdentitySnapshot>> {
-        match self.observe() {
-            PolicyState::Absent => Ok(None),
-            PolicyState::Configured(snapshot) => Ok(Some(snapshot)),
-            PolicyState::Incomplete | PolicyState::Verifier(_) => Err(policy_refusal()),
-            PolicyState::Damaged(error) => Err(error),
-        }
-    }
     /// Read the directory's state from its files. Takes no lock and writes
     /// nothing.
     #[implements("FR-005-AC-3", "FR-007-AC-9")]

@@ -139,7 +139,9 @@ fn the_setup_report_agrees_with_each_local_tool() {
     assert_eq!(json["software"]["tier"], "classical_256");
     assert_eq!(json["key_types"][2]["tier"], "classical_384");
     assert_eq!(json["key_types"][3]["tier"], "post_quantum_dual");
-    assert!(json["software"]["reason"]
+    assert_eq!(json["software"]["reason"]["code"], "unavailable");
+    assert_eq!(json["software"]["reason"]["layer"], "tool");
+    assert!(json["software"]["reason"]["message"]
         .as_str()
         .unwrap()
         .contains(&silent.path().display().to_string()));
@@ -184,6 +186,11 @@ fn a_capability_serves_only_its_own_tool_mode_and_type() {
 fn import_refuses_an_unavailable_signer_capability_before_any_claim() {
     let fixture = Fixture::new();
     let mut public = fixture.enrollment.primary().public.clone();
+    let blob = public.allowed_signers_line.rsplit(' ').next().unwrap();
+    public.allowed_signers_line = common::signer_line(
+        "operator",
+        &format!("{} {blob}", KeyType::Ed25519Sk.public_names()[0]),
+    );
     public.mode = SignerMode::YubikeyTouch;
     public.key_type = KeyType::Ed25519Sk;
     public.declared_class = ix_signet::keys::default_class(SignerMode::YubikeyTouch);

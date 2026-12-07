@@ -308,19 +308,19 @@ fn terminal_error(_: io::Error) -> Error {
 }
 #[implements("FR-007-AC-9")]
 fn overview(home: &Path) -> (Screen, usize) {
-    match LocalPolicy::new(&home.join("policy")).inspect() {
-        Ok(Some(snapshot)) => (
+    match workflow::policy_overview(&LocalPolicy::new(&home.join("policy"))) {
+        workflow::PolicyOverview::Signer(principal) => (
             Screen::new(
                 ScreenKind::Overview,
                 "",
                 vec![
-                    field("Configured as", snapshot.enrollment.principal().to_owned()),
+                    field("Configured as", principal),
                     Section::Text("Create a request for this configured signer.".into()),
                 ],
             ),
             2,
         ),
-        Ok(None) => (
+        workflow::PolicyOverview::Unconfigured => (
             Screen::new(
                 ScreenKind::Overview,
                 "",
@@ -331,7 +331,18 @@ fn overview(home: &Path) -> (Screen, usize) {
             ),
             1,
         ),
-        Err(error) => (
+        workflow::PolicyOverview::Verifier(principal) => (
+            Screen::new(
+                ScreenKind::Overview,
+                "",
+                vec![
+                    field("Trusts", principal),
+                    Section::Text("Verify a response from this signer.".into()),
+                ],
+            ),
+            4,
+        ),
+        workflow::PolicyOverview::Attention(error) => (
             Screen::new(
                 ScreenKind::Error,
                 "Local policy needs attention",
@@ -418,7 +429,11 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
         .chain(&report.key_types)
         .chain(std::iter::once(&report.macos_native))
     {
-        if let Some(reason) = route.reason.as_deref() {
+        if let Some(reason) = route
+            .reason
+            .as_ref()
+            .map(|refusal| refusal.message.as_str())
+        {
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
@@ -1050,7 +1065,11 @@ mod tests {
                     key_type: KeyType::Ed25519,
                     declared_class: crate::openssh::AuthenticatorClass::Software,
                     fingerprint,
-                    allowed_signers_line: "preview-operator public-policy-fixture".into(),
+                    allowed_signers_line: crate::identity::canonical_line(
+                        "preview-operator",
+                        "ssh-ed25519",
+                        "AAAA",
+                    ),
                 },
                 handle: home.join("never-read-private-handle"),
                 public_key: home.join("never-probed-public-key"),
@@ -1137,11 +1156,11 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let result = policy.inspect();
+            let result = workflow::policy_overview(&policy);
             assert!(
                 matches!(
                     result,
-                    Err(Error {
+                    workflow::PolicyOverview::Attention(Error {
                         code: ErrorCode::Policy,
                         ..
                     })
@@ -1155,10 +1174,10 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         session::private_dir(&home.path().join("policy"), ErrorLayer::Policy).unwrap();
-        assert!(LocalPolicy::new(&home.path().join("policy"))
-            .inspect()
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            workflow::policy_overview(&LocalPolicy::new(&home.path().join("policy"))),
+            workflow::PolicyOverview::Unconfigured
+        ));
         assert_eq!(
             std::fs::read_dir(home.path().join("policy"))
                 .unwrap()
@@ -1191,7 +1210,11 @@ mod tests {
             key_type,
             tier: key_type.tier(),
             capability,
-            reason: reason.map(str::to_owned),
+            reason: reason.map(|message| workflow::Refusal {
+                code: "unavailable",
+                layer: "tool",
+                message: message.to_owned(),
+            }),
         };
         let report = workflow::SetupReport {
             keygen: "/preview/keygen".into(),

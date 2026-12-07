@@ -17,24 +17,35 @@ use crate::identity::{IdentityPolicy, ReceiverEnrollment};
 use crate::keys::{KeyRole, KeyType, SignerMode, Tier};
 use crate::openssh::OpenSsh;
 use crate::session::{
-    self, lifecycle, read_artifact, Checkpoint, Operation, OperationKind, OperatorAction,
-    Provenance, SessionRecord, SessionView, SignStage, Stage, Work,
+    self, lifecycle, read_artifact, Checkpoint, EnrollStage, Operation, OperationKind,
+    OperatorAction, Provenance, SessionRecord, SessionView, SignStage, Stage, Work,
 };
 use crate::statement::{digest, render, Profile, Response, SignatureEntry, MAX_SIGNATURE};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod enroll;
 pub(crate) mod guards;
+mod offer;
+mod output;
 mod publish;
+mod receive;
 mod recover;
 mod request;
 mod sign;
 
 pub use crate::session::{archive, ArchivedSession};
 pub use enroll::{begin_enrollment, enroll_step};
+pub use offer::{
+    admit_prompts, home_offers, next_step, policy_overview, published_enrollment, require_home,
+    NextStep, PolicyOverview, Prompts,
+};
+pub use output::FreshOutput;
 pub use publish::publish_enrollment;
+pub use receive::{receive, Receipt, Receiving};
 pub use recover::{reconcile, Reconciled};
-pub use request::{create_request, import_request};
+pub use request::{
+    create_request, import_for_signing, import_request, statement_for, DEFAULT_LIFETIME_SECONDS,
+};
 pub use sign::{
     begin_sign_work, begin_sign_work_guarded, prepare_sign, retry, sign_step, CompletionEvidence,
     SignSelection, WorkTicket,
@@ -61,7 +72,7 @@ pub struct RouteReport {
     /// The capability machine's answer.
     pub capability: KeyCapability,
     /// What a refused route lacks.
-    pub reason: Option<String>,
+    pub reason: Option<Refusal>,
 }
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
@@ -99,7 +110,7 @@ fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteRep
         capability: assessed.capability(),
         reason: assessed
             .reason()
-            .map(|reason| reason.refusal(key_type, tool.path()).message.into()),
+            .map(|reason| Refusal::from(&reason.refusal(key_type, tool.path()))),
     })
 }
 /// Detect tools/providers without creating identities or installing packages.
@@ -145,6 +156,20 @@ fn provenance(tool: &OpenSsh, native: bool) -> Provenance {
 fn same_tool(selected: &Provenance, tool: &OpenSsh) -> bool {
     let actual = provenance(tool, selected.provider.is_some());
     selected.keygen == actual.keygen && selected.version == actual.version
+}
+
+/// How far a saved session got, for a driver's emphasis only. No admission is
+/// decided from it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Condition {
+    /// The goal is reached.
+    Done,
+    /// An attempt failed.
+    Failed,
+    /// What happened is not yet known.
+    Uncertain,
+    /// Work remains and nothing is wrong.
+    Open,
 }
 
 /// The public view of a saved session: no private path and no stored prose.
@@ -203,6 +228,47 @@ impl SessionSummary {
             next_action: lifecycle::next_action(Some(record.stage())),
         }
     }
+    /// The kind's wire name.
+    pub const fn kind_name(&self) -> &'static str {
+        match self.kind {
+            OperationKind::Enroll => "enroll",
+            OperationKind::Sign => "sign",
+        }
+    }
+    /// The stage's wire name.
+    pub const fn stage_name(&self) -> &'static str {
+        self.stage.as_str()
+    }
+    /// How far the session got.
+    #[implements("FR-007-AC-5")]
+    pub const fn condition(&self) -> Condition {
+        match self.stage {
+            Stage::Sign(stage) => match stage {
+                SignStage::Verified => Condition::Done,
+                SignStage::ObservedFailure => Condition::Failed,
+                SignStage::AwaitingHuman | SignStage::UnknownInteraction => Condition::Uncertain,
+                SignStage::NotStarted | SignStage::PartiallySigned | SignStage::ObservedSuccess => {
+                    Condition::Open
+                }
+            },
+            Stage::Enroll(stage) => match stage {
+                EnrollStage::Published => Condition::Done,
+                EnrollStage::ObservedFailure => Condition::Failed,
+                EnrollStage::AwaitingHuman
+                | EnrollStage::UnknownInteraction
+                | EnrollStage::Publishing => Condition::Uncertain,
+                EnrollStage::NotStarted
+                | EnrollStage::PartiallyEnrolled
+                | EnrollStage::ObservedSuccess
+                | EnrollStage::ReadyToPublish => Condition::Open,
+            },
+        }
+    }
+}
+/// The public view of an open or read session.
+#[implements("FR-012-AC-2")]
+pub fn summary(session: &Checkpoint) -> SessionSummary {
+    SessionSummary::of(session.record())
 }
 /// A typed refusal as data.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -239,6 +305,12 @@ pub struct Attempt {
     pub next: Option<KeyRole>,
 }
 impl Attempt {
+    /// Whether OpenSSH may have reached the person, so a report of the
+    /// interaction means something.
+    #[implements("FR-004-AC-20", "FR-007-AC-14", "FR-012-AC-2")]
+    pub fn reportable(&self) -> bool {
+        self.outcome != Some(ChildOutcome::NotSpawned)
+    }
     #[implements("FR-012-AC-6", "FR-015-AC-10")]
     fn of(
         session: &Checkpoint,
@@ -253,8 +325,7 @@ impl Attempt {
         };
         let next = matches!(
             session.stage(),
-            Stage::Sign(SignStage::PartiallySigned)
-                | Stage::Enroll(crate::session::EnrollStage::PartiallyEnrolled)
+            Stage::Sign(SignStage::PartiallySigned) | Stage::Enroll(EnrollStage::PartiallyEnrolled)
         )
         .then_some(summary.role)
         .flatten()
