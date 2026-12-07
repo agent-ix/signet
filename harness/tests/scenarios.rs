@@ -20,7 +20,7 @@ use ix_signet::{
 use ix_trace_rs::trace;
 use signet_fido_harness::{
     image,
-    scenario::{Device, Failure, Operation, Pin, Scenario, Touch},
+    scenario::{Device, Failure, Operation, Pin, Protocol, Scenario, Touch},
 };
 use support::{assert_contained, eventually, Finished, Installation, Terminal, PIN};
 
@@ -32,6 +32,7 @@ const MODES: [(&str, u8); 3] = [
 const NO_DEVICE: &str = "failed: device not found";
 const PIN_REFUSED: &str = "failed: incorrect passphrase supplied to decrypt private key";
 const GENERAL: &str = "failed: invalid format";
+const UNSUPPORTED: &str = "failed: requested feature not supported";
 
 fn enroll(installation: &Installation, mode: &str, pin: &str) -> Finished {
     Terminal::spawn(&installation.signet(&[
@@ -336,7 +337,18 @@ fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
         pin: Pin::NotSet,
         ..base()
     };
+    let u2f_only = Scenario {
+        protocol: Protocol::U2fOnly,
+        ..base()
+    };
     for (mode, scenario, pin, failure, message) in [
+        (
+            "yubikey-uv",
+            u2f_only,
+            PIN,
+            Failure::Unsupported,
+            UNSUPPORTED,
+        ),
         (
             "yubikey-touch",
             declined,

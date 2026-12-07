@@ -9,7 +9,7 @@ use ed25519_dalek::Signer as _;
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
-use crate::scenario::{Device, Failure, Pin, Scenario, Touch};
+use crate::scenario::{Device, Failure, Pin, Protocol, Scenario, Touch};
 
 /// `SSH_SK_ECDSA` of `sk-api.h`.
 pub const ALG_ECDSA: u32 = 0;
@@ -115,18 +115,29 @@ fn user_action(scenario: &Scenario, touch_needed: bool) -> Result<(), Refusal> {
     }
 }
 
-/// Create a credential. An authenticator with a PIN asks for it; one without
-/// creates even a verification-required key. Creation always needs a touch,
-/// whatever the key's own options are.
+/// Create a credential. A FIDO2 authenticator with a PIN asks for it; one
+/// without creates even a verification-required key. Creation always needs a
+/// touch, whatever the key's own options are. A U2F-only authenticator makes
+/// ECDSA keys without verification, and takes no PIN.
 #[implements("NFR-002-AC-7")]
 pub fn enroll(
     scenario: &Scenario,
     algorithm: u32,
     challenge: &[u8],
+    flags: u8,
     pin: Option<&[u8]>,
 ) -> Result<Enrolled, Refusal> {
     reachable(scenario)?;
-    if scenario.pin != Pin::NotSet || pin.is_some() {
+    if scenario.protocol == Protocol::U2fOnly {
+        // OpenSSH refuses an unprotected verification-required key, and
+        // libfido2 a PIN or, as an invalid argument, another algorithm.
+        if flags & USER_VERIFICATION != 0 || pin.is_some() {
+            return Err(refusal(Failure::Unsupported, ERR_UNSUPPORTED));
+        }
+        if algorithm != ALG_ECDSA {
+            return Err(refusal(Failure::Unsupported, ERR_GENERAL));
+        }
+    } else if scenario.pin != Pin::NotSet || pin.is_some() {
         check_pin(scenario, pin)?;
     }
     user_action(scenario, true)?;
@@ -179,9 +190,20 @@ pub fn sign(scenario: &Scenario, assertion: Assertion<'_>) -> Result<Signed, Ref
     if verify && assertion.pin.is_none() {
         return Err(refusal(Failure::PinMissing, ERR_PIN_REQUIRED));
     }
+    let u2f = scenario.protocol == Protocol::U2fOnly;
+    // libfido2 refuses to give a U2F-only authenticator a PIN, whatever
+    // credential is asked for.
+    if u2f && assertion.pin.is_some() {
+        return Err(refusal(Failure::Unsupported, ERR_UNSUPPORTED));
+    }
     let handle = assertion.key_handle;
     let tag = hash(&[scenario.authenticator.as_bytes()]);
-    if handle.len() != HANDLE_LENGTH || !handle.starts_with(HANDLE_MAGIC) || handle[4..36] != tag {
+    if handle.len() != HANDLE_LENGTH
+        || !handle.starts_with(HANDLE_MAGIC)
+        || handle[4..36] != tag
+        // A U2F-only authenticator holds no Ed25519 credential.
+        || (u2f && assertion.algorithm != ALG_ECDSA)
+    {
         // Without a PIN, OpenSSH looks for the device holding the credential
         // and finds none. With one, it uses the only device, which then fails.
         let code = if verify || assertion.pin.is_some() {
@@ -195,6 +217,10 @@ pub fn sign(scenario: &Scenario, assertion: Assertion<'_>) -> Result<Signed, Ref
         check_pin(scenario, assertion.pin)?;
     }
     let presence = assertion.flags & USER_PRESENCE != 0;
+    // U2F cannot sign without a touch; libfido2's answer has no provider code.
+    if u2f && !presence {
+        return Err(refusal(Failure::Unsupported, ERR_GENERAL));
+    }
     user_action(scenario, presence)?;
     let mut honest = 0;
     if presence {
@@ -266,6 +292,7 @@ mod tests {
             &Scenario::default(),
             algorithm,
             b"challenge",
+            USER_PRESENCE,
             Some(b"123456"),
         )
         .unwrap()
@@ -438,9 +465,63 @@ mod tests {
 
     #[test]
     #[trace("NFR-002-AC-7")]
+    fn a_u2f_only_authenticator_serves_only_touched_ecdsa_keys_without_a_pin() {
+        let u2f = Scenario {
+            protocol: Protocol::U2fOnly,
+            ..Scenario::default()
+        };
+        let pin = Some(b"123456".as_slice());
+        let create = |algorithm, flags, pin| enroll(&u2f, algorithm, b"challenge", flags, pin);
+        let refused = |code| Refusal {
+            failure: Failure::Unsupported,
+            code,
+        };
+        let key = create(ALG_ECDSA, USER_PRESENCE, None).unwrap();
+        assert_eq!(create(ALG_ECDSA, BOTH, None), Err(refused(ERR_UNSUPPORTED)));
+        assert_eq!(
+            create(ALG_ECDSA, USER_PRESENCE, pin),
+            Err(refused(ERR_UNSUPPORTED))
+        );
+        assert_eq!(
+            create(ALG_ED25519, USER_PRESENCE, None),
+            Err(refused(ERR_GENERAL))
+        );
+        let attempt = |key: &Enrolled, algorithm, flags, pin| {
+            sign(&u2f, assertion(key, algorithm, flags, pin)).map(|signed| signed.flags)
+        };
+        assert_eq!(attempt(&key, ALG_ECDSA, USER_PRESENCE, None), Ok(0x01));
+        assert_eq!(
+            attempt(&key, ALG_ECDSA, BOTH, pin),
+            Err(refused(ERR_UNSUPPORTED))
+        );
+        assert_eq!(attempt(&key, ALG_ECDSA, 0, None), Err(refused(ERR_GENERAL)));
+        // Another authenticator's key: the PIN is refused first.
+        let other = self::key(ALG_ED25519);
+        assert_eq!(
+            attempt(&other, ALG_ED25519, BOTH, pin),
+            Err(refused(ERR_UNSUPPORTED))
+        );
+        assert_eq!(
+            attempt(&other, ALG_ED25519, USER_PRESENCE, None),
+            Err(Refusal {
+                failure: Failure::ForeignCredential,
+                code: ERR_DEVICE_NOT_FOUND
+            })
+        );
+        assert_eq!(
+            attempt(&key, ALG_ECDSA, BOTH, None),
+            Err(Refusal {
+                failure: Failure::PinMissing,
+                code: ERR_PIN_REQUIRED
+            })
+        );
+    }
+
+    #[test]
+    #[trace("NFR-002-AC-7")]
     fn creation_needs_the_pin_of_a_protected_authenticator_and_a_touch() {
         let create =
-            |scenario: &Scenario, pin| enroll(scenario, ALG_ED25519, b"c", pin).map(|_| ());
+            |scenario: &Scenario, pin| enroll(scenario, ALG_ED25519, b"c", BOTH, pin).map(|_| ());
         let failure = |scenario: &Scenario, pin| create(scenario, pin).unwrap_err().failure;
         let base = Scenario::default();
         assert_eq!(failure(&base, None), Failure::PinMissing);
@@ -467,7 +548,7 @@ mod tests {
             })
         );
         assert_eq!(
-            enroll(&unprotected, 7, b"c", None),
+            enroll(&unprotected, 7, b"c", USER_PRESENCE, None),
             Err(Refusal {
                 failure: Failure::Unsupported,
                 code: ERR_GENERAL

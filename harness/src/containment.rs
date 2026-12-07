@@ -3,7 +3,7 @@
 
 //! Evidence that the process running the scenarios cannot reach a device: no
 //! device node but the container's standard ones, under any name or directory,
-//! no route off the host, no capability and no way to gain one.
+//! no Unix socket, no route off the host, no capability and no way to gain one.
 use std::{
     io::ErrorKind,
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -25,7 +25,7 @@ const STANDARD_DEVICES: [(&str, u32, u32); 7] = [
 ];
 /// Major numbers of Unix 98 pseudo-terminals.
 const PSEUDO_TERMINAL_MAJORS: std::ops::RangeInclusive<u32> = 136..=143;
-/// Kernel views that hold no device node and are not walked.
+/// Kernel views that hold no device node or socket file and are not walked.
 const NOT_WALKED: [&str; 2] = ["/proc", "/sys"];
 
 /// A character or block device node in the file system.
@@ -58,11 +58,21 @@ impl DeviceNode {
     }
 }
 
-/// Every device node at or below `root`, without following symlinks. A
-/// directory this user may not list is passed over, except under `/dev`.
+/// What a walk of the file system finds that can lead out of the container.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SpecialFiles {
+    /// Character and block device nodes.
+    pub devices: Vec<DeviceNode>,
+    /// Unix sockets, such as a mounted Docker, ssh-agent or pcscd socket.
+    pub sockets: Vec<PathBuf>,
+}
+
+/// Every device node and socket at or below `root`, without following
+/// symlinks. A directory this user may not list is passed over, except under
+/// `/dev`.
 #[implements("NFR-002-AC-2")]
-pub fn device_nodes(root: &Path) -> std::io::Result<Vec<DeviceNode>> {
-    let mut found = Vec::new();
+pub fn special_files(root: &Path) -> std::io::Result<SpecialFiles> {
+    let mut found = SpecialFiles::default();
     let mut pending = vec![root.to_path_buf()];
     while let Some(path) = pending.pop() {
         if NOT_WALKED.iter().any(|skip| path == Path::new(skip)) {
@@ -82,12 +92,14 @@ pub fn device_nodes(root: &Path) -> std::io::Result<Vec<DeviceNode>> {
         let kind = metadata.file_type();
         if kind.is_char_device() || kind.is_block_device() {
             let number = metadata.rdev() as libc::dev_t;
-            found.push(DeviceNode {
+            found.devices.push(DeviceNode {
                 character: kind.is_char_device(),
                 major: libc::major(number) as u32,
                 minor: libc::minor(number) as u32,
                 path,
             });
+        } else if kind.is_socket() {
+            found.sockets.push(path);
         } else if kind.is_dir() {
             let entries = std::fs::read_dir(&path).and_then(|entries| {
                 entries
@@ -107,8 +119,8 @@ pub fn device_nodes(root: &Path) -> std::io::Result<Vec<DeviceNode>> {
 /// What the kernel shows this process.
 #[derive(Clone, Debug, Default)]
 pub struct Observation {
-    /// Device nodes anywhere in the file system.
-    pub devices: Vec<DeviceNode>,
+    /// Device nodes and sockets anywhere in the file system.
+    pub files: SpecialFiles,
     /// `/proc/net/route`.
     pub routes: String,
     /// `/proc/net/ipv6_route`; empty where the kernel has no IPv6.
@@ -128,18 +140,19 @@ impl Observation {
             Err(error) => return Err(error),
         };
         Ok(Self {
-            devices: device_nodes(Path::new("/"))?,
+            files: special_files(Path::new("/"))?,
             routes,
             ipv6_routes,
             status,
         })
     }
 
-    /// Every way this process could reach a device or another host. A missing
-    /// capability fact counts against containment.
+    /// Every way this process could reach a device or another host. The image
+    /// has no socket, so any socket counts, as does a missing capability fact.
     #[implements("NFR-002-AC-2")]
     pub fn violations(&self) -> Vec<String> {
         let mut found: Vec<String> = self
+            .files
             .devices
             .iter()
             .filter(|node| !node.is_standard())
@@ -152,6 +165,12 @@ impl Observation {
                 )
             })
             .collect();
+        found.extend(
+            self.files
+                .sockets
+                .iter()
+                .map(|path| format!("socket {}", path.display())),
+        );
         if self
             .routes
             .lines()
@@ -195,7 +214,7 @@ mod tests {
 
     use ix_trace_rs::trace;
 
-    use super::{device_nodes, DeviceNode, Observation};
+    use super::{special_files, DeviceNode, Observation, SpecialFiles};
 
     fn node(path: &str, major: u32, minor: u32) -> DeviceNode {
         DeviceNode {
@@ -208,11 +227,14 @@ mod tests {
 
     fn contained() -> Observation {
         Observation {
-            devices: vec![
-                node("/dev/null", 1, 3),
-                node("/dev/pts/ptmx", 5, 2),
-                node("/dev/pts/3", 136, 3),
-            ],
+            files: SpecialFiles {
+                devices: vec![
+                    node("/dev/null", 1, 3),
+                    node("/dev/pts/ptmx", 5, 2),
+                    node("/dev/pts/3", 136, 3),
+                ],
+                sockets: Vec::new(),
+            },
             routes: "Iface\tDestination\n".into(),
             ipv6_routes: "00000000 00 00000000 00 00000000 ffffffff 00000001 0 00200200 lo\n"
                 .into(),
@@ -242,7 +264,7 @@ mod tests {
             (block, "device node /dev/null (1:3)"),
         ] {
             let mut observation = contained();
-            observation.devices.push(device);
+            observation.files.devices.push(device);
             assert_eq!(observation.violations(), [report]);
         }
     }
@@ -250,14 +272,34 @@ mod tests {
     #[test]
     #[trace("NFR-002-AC-2")]
     fn the_walk_finds_a_device_node_and_does_not_follow_a_symlink_to_one() {
-        let found = device_nodes(Path::new("/dev/null")).unwrap();
+        let found = special_files(Path::new("/dev/null")).unwrap().devices;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, Path::new("/dev/null"));
         assert!(found[0].character);
         let directory = tempfile::tempdir().unwrap();
         std::fs::create_dir(directory.path().join("below")).unwrap();
         std::os::unix::fs::symlink("/dev/null", directory.path().join("below/link")).unwrap();
-        assert_eq!(device_nodes(directory.path()).unwrap(), Vec::new());
+        assert_eq!(
+            special_files(directory.path()).unwrap(),
+            SpecialFiles::default()
+        );
+    }
+
+    #[test]
+    #[trace("NFR-002-AC-2")]
+    fn a_socket_is_found_and_reported_whatever_it_is_called() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("d")).unwrap();
+        let socket = directory.path().join("d/s");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let found = special_files(directory.path()).unwrap();
+        assert_eq!(found.sockets, std::slice::from_ref(&socket));
+        let mut observation = contained();
+        observation.files.sockets = found.sockets;
+        assert_eq!(
+            observation.violations(),
+            [format!("socket {}", socket.display())]
+        );
     }
 
     #[test]

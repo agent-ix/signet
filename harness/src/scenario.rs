@@ -43,6 +43,16 @@ pub enum Pin {
     Blocked,
 }
 
+/// Protocol the authenticator speaks.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    /// CTAP2, with PIN and user verification.
+    Fido2,
+    /// CTAP1 only: touch and ECDSA keys, no PIN, whatever `pin` says.
+    U2fOnly,
+}
+
 /// What the user does when asked to touch.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +71,8 @@ pub enum Touch {
 pub struct Scenario {
     /// Presence of the authenticator.
     pub device: Device,
+    /// Protocol it speaks.
+    pub protocol: Protocol,
     /// Which authenticator is plugged in; a key works only with its maker.
     pub authenticator: String,
     /// PIN state.
@@ -76,6 +88,7 @@ impl Default for Scenario {
     fn default() -> Self {
         Self {
             device: Device::Present,
+            protocol: Protocol::Fido2,
             authenticator: "primary".into(),
             pin: Pin::Set("123456".into()),
             touch: Touch::Granted,
@@ -130,7 +143,7 @@ pub enum Failure {
     Removed,
     /// The authenticator never answers; journalled before the wait begins.
     Unresponsive,
-    /// An algorithm or request the fake does not implement.
+    /// An algorithm or request the authenticator or the fake does not support.
     Unsupported,
 }
 
