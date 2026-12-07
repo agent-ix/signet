@@ -233,12 +233,14 @@ fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
     let fixture = Fixture::new();
     let bounded = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
     let key = fixture.directory.path().join("bounded-key");
+    // A tool that does not answer the capability probe in time is unavailable,
+    // and no generation starts.
     assert_eq!(
         bounded
             .generate(SignerMode::Software, &key, PromptMode::BatchFixture)
             .unwrap_err()
             .code,
-        ErrorCode::Timeout
+        ErrorCode::Unavailable
     );
     let payload = fixture.directory.path().join("bounded-message");
     session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
