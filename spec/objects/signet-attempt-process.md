@@ -1,12 +1,15 @@
 ---
-id: signet_operation_process
-title: SignetOperationProcess
+id: signet_attempt_process
+title: SignetAttemptProcess
 type: process
 object: process
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_operator_process', type: operates_on}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: operates_on}
 ---
-# SignetOperationProcess
+# SignetAttemptProcess
 
-The correlation key identifies one irreversible attempt. Process coordination calls the shared session contract and the operation-kind state machine; it never retries a child command during reconciliation.
+The correlation key identifies one irreversible attempt; it covers that attempt only, while the [operator process](signet-operator-process.md) covers the whole use of Signet. Process coordination calls the shared session contract and the operation-kind state machine; it never retries a child command on its own. A further attempt is a new correlation key, created only by an explicit human retry.
 
 ## Properties
 
@@ -45,13 +48,14 @@ self.replay_consumed implies self.verification_accepted
 
 | Step | Kind | Consumes | Emits | Description |
 |---|---|---|---|---|
-| select | command | | | Resolve local tool, exact identity and policy; validate strict request and immutable artifact manifest |
+| select | command | | | Resolve local tool, exact identity and policy; validate the strict Request being imported or the enrollment inputs, and the immutable artifact manifest; establish the signer capability before any claim or session |
 | claim | command | | | Persist the exact request digest claim and selected session UUID before creating a signable checkpoint; signing independently requires that exact claim ownership |
-| checkpoint | command | | | Persist begin transition before any key generation or signature |
+| prepare_child | command | | | Decide every refusal that needs no child: capability, helper, prompt route, terminal, platform, existing artifacts |
+| checkpoint | command | | | Read every guard fact again under the session lock, then persist the begin transition before any key generation or signature |
 | release_terminal | command | | | Stop parent event reads and raw/alternate mode, then inherit the local terminal |
-| attempt | wait | | | Exactly one child attempt; batch software uses null streams and monotonic deadline |
+| attempt | wait | | | Exactly one child attempt under the monotonic wait limit; expiry kills and reaps it |
 | restore_terminal | compensation | | | Reap child and restore terminal on success, failure, signal or cancellation |
-| observe | event | | | Record child exit independently from operator report and artifact evidence |
+| observe | event | | | Record child exit and, for signing, its failure class, independently from operator report and artifact evidence |
 | reconcile | decision | | | Inspect exact artifacts; never invoke generate/sign; verify signature or public identity |
 | publish | command | | | Enrollment only: publish ready identity into an explicit fresh policy |
 | accept | command | | | Receiver verifies independent local trust/audience/clock, then atomically consumes single-use nonce |
@@ -67,4 +71,4 @@ FR-004 and FR-005 own stage and reconciliation behavior. A session lock spans a 
 2. Persist begin before handing off to OpenSSH. No parent secret reader or transcript exists.
 3. Record observed exit; restore terminal even if the child failed. A missing exit is unknown, never inferred cancellation.
 4. Reconcile exact artifacts. Enrollment identity readiness and published trust are separate from signing verification.
-5. Resume repeats only step 4; acceptance separately enforces receiver trust, audience, time and nonce policy.
+5. Resume repeats only step 4; an explicit retry starts a new attempt at step 1; acceptance separately enforces receiver trust, audience, time and nonce policy.

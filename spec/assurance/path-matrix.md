@@ -1,0 +1,235 @@
+---
+id: signet_path_matrix
+type: index
+title: Signet path matrix
+---
+# Signet path matrix
+
+## Contents
+
+Every success and failure path of every operation and machine transition. It restates no requirement: the Criterion column names the normative text and the machines own the guards. Test coverage is read from the tests themselves: each carries the trace tag of the criterion it asserts, and `quire matrix` shows a criterion with no tagged test. This table holds no test names and no coverage status.
+
+Columns: **Path** starts with `+` for success and `-` for a refusal or failure, and names the transition as `machine.trigger`. **After** is the saved state. **Error** is `code/layer`, from the ErrorCode and ErrorLayer types. **Disk** is what the path leaves. **Env** is `U` unit or integration test with the real software OpenSSH or a stand-in tool, `F` injected fault in the test configuration, `D` container with the fake FIDO provider, `A` attested qualification only: a person on real hardware.
+
+`U`, `F` and `D` rows are functional coverage under NFR-002: automated, with no person and no way to reach a real device. `A` rows are attested qualification. They are not functional coverage, an automated pass never fills them, and no development or test step waits for them.
+
+### Capability and setup
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-001 | + setup report; capability.observe_key_type software | available | - | nothing | - | SoftwareTypeRecognized | FR-005-AC-1, FR-005-AC-6 | U |
+| PM-002 | + capability.observe_key_type security key | recognized | - | nothing | - | SecurityKeyTypeRecognized | FR-005-AC-6 | U |
+| PM-003 | - tool refuses the type | unsupported | unavailable/tool | nothing | select another build | TypeRefused | FR-005-AC-6, FR-005-AC-10 | U |
+| PM-004 | - tool answers neither way, hangs or floods | undetermined | unavailable/tool | nothing | select another build | TypeUnanswered | FR-005-AC-6, FR-003-AC-5 | U |
+| PM-005 | + capability.observe_provider internal, helper loads | available | - | nothing | - | ProviderBuiltIn | FR-005-AC-9 | U |
+| PM-006 | - provider is external only (Apple build) | no_fido_provider | unavailable/provider | nothing | select a build with a built-in provider | ProviderExternalOnly | FR-005-AC-9, FR-005-AC-10 | U |
+| PM-007 | - helper found but fails to load | no_fido_provider | unavailable/provider | nothing | repair the installation | HelperBroken | FR-005-AC-9 | U |
+| PM-008 | - no sibling ssh, or unexpected answer | undetermined | unavailable/provider | nothing | select a complete installation | ProviderUnanswered | FR-005-AC-9 | U |
+| PM-014 | - built-in provider named, helper found nowhere under the installation | undetermined | unavailable/provider | nothing | select a complete installation | HelperNotFound, NativeHelperNotFound | FR-005-AC-9 | U |
+| PM-009 | + capability.observe_native_library present, helper loads | available | - | nothing | - | NativeLibraryPresent | FR-005-AC-11 | U |
+| PM-010 | - native library absent or not macOS | no_fido_provider | unavailable/provider | nothing | none on this host | NativeLibraryAbsent | FR-005-AC-11, FR-005-AC-10 | U |
+| PM-015 | + security-key child runs the checked helper | unchanged answer | - | nothing | - | command builder | FR-005-AC-11 | D |
+| PM-011 | - hostile ambient provider, helper or agent variables | unchanged answer | - | nothing | - | command builder | FR-005-AC-11 | U |
+| PM-012 | + real Linux build with built-in provider and fake authenticator | available | - | nothing | - | ProviderBuiltIn | FR-005-AC-9 | D |
+| PM-013 | - Apple ssh-keygen on macOS | no_fido_provider | unavailable/provider | nothing | select another build | ProviderExternalOnly | FR-005-AC-9 | A (MQ-1; functional counterpart PM-006) |
+
+### Enrollment and publication
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-020 | + enrollment.begin software generation | awaiting_human | - | session | - | enrollment.BeginGuard | FR-005-AC-2, FR-005-AC-7 | U |
+| PM-021 | - unsupported or unavailable capability | no session | unavailable/provider | nothing | fix tool | enrollment.BeginGuard | FR-005-AC-7 | U |
+| PM-022 | - missing principal or route field, hostile text | no session | invalid/request | nothing | correct input | enrollment.BeginGuard | FR-005-AC-13 | U |
+| PM-023 | - no local terminal | no session | terminal/terminal | nothing | use a terminal | enrollment.BeginGuard | FR-005-AC-13, NFR-001-AC-2 | U |
+| PM-024 | - policy already configured or damaged | no session | policy/policy | nothing | fresh directory | enrollment.BeginGuard | FR-005-AC-13 | U |
+| PM-025 | - tool replaced between preparation and commit | not_started | unavailable/tool | session | run again | enrollment.BeginGuard | FR-013-AC-2 | U |
+| PM-026 | - spawn failure; enrollment.child_not_spawned | not_started, new operation id | unavailable/tool | session, no key | run again | NotSpawnedGuard | FR-004-AC-16 | U |
+| PM-027 | + enrollment.child_success | observed_success | - | session, key | reconcile | - | FR-004-AC-1 | U |
+| PM-028 | - enrollment.child_failure, passphrase refused | observed_failure | attempt_failed/tool | session | reconcile or archive | - | FR-012-AC-6, FR-005-AC-16 | U |
+| PM-046 | - enrollment.interrupted: wait limit expired | unknown_interaction | timeout/tool | session, child reaped | reconcile or archive | wait limit | NFR-001-AC-3, FR-005-AC-16 | U |
+| PM-029 | - enrollment.interrupted by Ctrl-C at the prompt | unknown_interaction | cancelled/terminal | session | reconcile or archive | - | FR-006-AC-7 | U |
+| PM-047 | - resume or restart after a failed generation | unchanged stage, no child | - | session | archive and enroll again | - | FR-005-AC-16, FR-004-AC-2 | U |
+| PM-030 | - enroll with touch, refused user action (PIN prompts repeat, then give up) or touch timeout | observed_failure | attempt_failed/tool | session | reconcile or archive | - | FR-012-AC-6, FR-005-AC-16 | D |
+| PM-031 | - enroll with no device | observed_failure | attempt_failed/device | session | plug in, enroll again | - | FR-012-AC-6, FR-005-AC-16 | D |
+| PM-032 | + enroll touch, user verification, no-touch | ready_to_publish | - | session, handle | publish | enrollment.BeginGuard | FR-005-AC-2 | D |
+| PM-033 | + enrollment.identity_observed after interruption | ready_to_publish | - | session, key | publish | IdentityGuard | FR-004-AC-2 | U |
+| PM-034 | - key present but changed, unreadable or symlinked | unchanged | identity/identity | unchanged | archive | IdentityGuard | FR-004-AC-3, FR-004-AC-6 | U |
+| PM-035 | - enrollment.identity_absent after an attempt | unknown_interaction | interrupted/session | session | archive | - | FR-004-AC-9 | U |
+| PM-036 | + enrollment.identity_imported exact native key | ready_to_publish | - | session | publish | ImportGuard | FR-005-AC-14 | U |
+| PM-037 | - import of any other key type, symlink or fingerprint mismatch | no session | identity/identity | nothing | select the exact identity | ImportGuard | FR-005-AC-15, FR-005-AC-13 | U |
+| PM-048 | - import while the native capability is unavailable | no session | unavailable/provider | nothing | none on this host | ImportGuard | FR-005-AC-7 | U |
+| PM-038 | + enrollment.begin_publish and policy.write_first_file, write_second_file, enrollment.publish_complete | published, policy configured | - | policy pair | - | PublishGuard, WriteGuard, BindGuard, PublishedGuard | FR-004-AC-10, FR-005-AC-5 | U |
+| PM-039 | - destination filled after generation, or by a concurrent enrollment | ready_to_publish | policy/policy | key kept | publish elsewhere | PublishGuard | FR-013-AC-2 | U |
+| PM-040 | - tool drift at publication | unchanged | unavailable/tool | unchanged | select the original tool | PublishGuard | FR-004-AC-19 | U |
+| PM-041 | - policy directory not private or a symlink | unchanged | artifact/policy | unchanged | fix permissions | WriteGuard | NFR-001-AC-1 | U |
+| PM-042 | - crash or write failure between the two files; enrollment.publish_incomplete | publishing, policy incomplete | storage/policy | first file | publish continuation | BindGuard | FR-004-AC-10 | F |
+| PM-043 | - second file differs from the intent | publishing, policy damaged | artifact/policy | both files | manual reset of the directory | BindGuard, PublishedGuard | FR-004-AC-10 | U |
+| PM-044 | - policy.observe_damage: edited, truncated or missing file later | policy damaged | artifact/policy | unchanged | manual reset | BindGuard | FR-005-AC-3 | U |
+| PM-045 | - disk full while writing a policy file | publishing | storage/policy | no partial file | free space, continue | WriteGuard | FR-004-AC-17 | F |
+
+### Request creation
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-050 | + create a request file | no saved state | - | Request file only | send it to the signer | strict statement, window | FR-004-AC-23 | U |
+| PM-051 | - unknown or duplicate fields, control text, oversize, changed binding | no session | invalid/request | nothing | new request | strict decoder | FR-001-AC-1, FR-001-AC-5 | U |
+| PM-052 | - window closed at creation or import | no session | policy/request | nothing | new request | window | FR-004-AC-23, FR-004-AC-15 | U |
+| PM-058 | - output path exists or cannot be created | no saved state | invalid/output | nothing | another path | output check | FR-006-AC-9 | U |
+| PM-049 | - crash or disk full while writing the request file | no saved state | storage/output | whole file or none | create again | atomic write | FR-004-AC-17, FR-013-AC-5 | F |
+
+### Request import
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-059 | + import a request | not_started | - | claim, session | sign | claim | FR-004-AC-12 | U |
+| PM-053 | - signer capability unavailable | no session | unavailable/provider | nothing | fix tool | capability | FR-004-AC-13 | U |
+| PM-140 | - request names another principal or fingerprint | no session | identity/identity | nothing | correct request or policy | enrolled signer | FR-004-AC-13 | U |
+| PM-141 | - policy absent, incomplete, damaged or verifier only | no session | policy/policy | nothing | select a signer policy | offered_home | FR-012-AC-1, FR-014-AC-3 | U |
+| PM-054 | - same request already claimed, including by a concurrent process | no new session | interrupted/session | unchanged | use or retry that session | claim | FR-004-AC-12 | U |
+| PM-055 | - crash after the claim, before the session | claim naming no session | - | claim | import again; claim replaced | claim reclaim | FR-004-AC-17, FR-004-AC-12 | F |
+| PM-056 | - claim names an archived session | no new session | interrupted/session | unchanged | new request | claim reclaim | FR-004-AC-12, FR-004-AC-22 | U |
+| PM-057 | - crash or disk full at each session write | no session or complete session | storage/session | whole or nothing | import again | atomic creation | FR-004-AC-17 | F |
+
+### Signing
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-060 | + signing.begin, signing.child_success, signing.signature_verified, software | verified | - | signature, record | write response | signing.BeginGuard, VerificationGuard | FR-004-AC-3, FR-003-AC-1 | U |
+| PM-061 | - window closed at begin, including closing after preparation | not_started | policy/request | unchanged | new request | signing.BeginGuard | FR-004-AC-15 | U |
+| PM-062 | - claim absent, malformed or another session's | not_started | interrupted/session | unchanged | archive | signing.BeginGuard | FR-004-AC-12 | U |
+| PM-063 | - identity, request, tool or policy changed | not_started | identity/identity | unchanged | restore or archive | signing.BeginGuard | FR-004-AC-3, FR-004-AC-8 | U |
+| PM-064 | - capability lost between preparation and commit | not_started | unavailable/provider | unchanged | fix tool | signing.BeginGuard | FR-004-AC-13, FR-013-AC-2, FR-005-AC-12 | U |
+| PM-065 | - no local terminal, or a zero wait limit from a library caller | not_started | terminal/terminal | unchanged | use a terminal | signing.BeginGuard | FR-004-AC-16 | U |
+| PM-066 | - signature present at the attempt's path before begin | not_started | artifact/session | unchanged | archive | signing.BeginGuard | FR-004-AC-18 | U |
+| PM-067 | - second process holds the session | unchanged | locked/session | unchanged | wait | session lock | FR-004-AC-4 | U |
+| PM-068 | - begin cannot be saved | not_started | storage/session | unchanged | free space | durable begin | FR-011-AC-1 | F |
+| PM-069 | - signing.child_not_spawned | not_started, new operation id | unavailable/tool | unchanged | sign again | NotSpawnedGuard | FR-004-AC-16 | U |
+| PM-070 | - signing.child_failure, provider_missing or provider_unsupported | observed_failure | attempt_failed/provider | record | retry or archive | failure classes | FR-012-AC-6 | U |
+| PM-071 | - device_not_found | observed_failure | attempt_failed/device | record | plug in, retry | failure classes | FR-012-AC-6 | D |
+| PM-072 | - wrong PIN or refused user action, pin_or_action_refused; a wrong PIN spends a device retry | observed_failure | attempt_failed/device | record | retry by hand | failure classes | FR-012-AC-6, FR-004-AC-21 | D |
+| PM-073 | - blocked PIN, touch timeout on the device or device removed while signing, unknown_failure | observed_failure | attempt_failed/tool | record | retry or archive | failure classes | FR-012-AC-6 | D |
+| PM-092 | - another authenticator for a touch-only key, device_not_found | observed_failure | attempt_failed/device | record | plug in the right one, retry | failure classes | FR-012-AC-6 | D |
+| PM-093 | - verification required but no PIN set, unsupported_feature | observed_failure | attempt_failed/device | record | set a PIN, retry | failure classes | FR-012-AC-6 | D |
+| PM-074 | - a class line inside other text, or two different class lines, unknown_failure | observed_failure | attempt_failed/tool | record | retry or archive | failure classes | FR-012-AC-6 | U |
+| PM-094 | + one class line among other lines, with carriage returns, selects its class | observed_failure | attempt_failed/provider | record | retry or archive | failure classes | FR-012-AC-6 | U |
+| PM-075 | + stderr passes through unchanged and prompts stay usable | unchanged | - | class only | - | relay bound | NFR-001-AC-2 | U |
+| PM-076 | - signing.interrupted: Ctrl-C at the prompt | unknown_interaction | cancelled/terminal | record | retry or archive | - | FR-006-AC-7, FR-007-AC-3 | U |
+| PM-077 | - signing.interrupted: wait limit expired with the child still running | unknown_interaction | timeout/tool | record, child reaped | retry or archive | wait limit | NFR-001-AC-3 | U |
+| PM-095 | - authenticator that never answers | unknown_interaction | timeout/tool | record, child and helper reaped | retry or archive | wait limit | NFR-001-AC-3 | D |
+| PM-078 | - parent dies during the child | awaiting_human | - | record, maybe signature | reconcile | - | FR-004-AC-2 | F |
+| PM-079 | - completion cannot be saved | awaiting_human | storage/session | prior record | reconcile | atomic save | FR-011-AC-2 | F |
+| PM-080 | - signing.signature_absent on reconcile | unknown_interaction; observed_failure keeps its class | interrupted/session | record | retry or archive | - | FR-004-AC-9 | U |
+| PM-081 | - signing.signature_rejected: bad, truncated or foreign-key signature | observed_failure | signature/identity | signature kept | archive; new request | VerificationGuard | FR-003-AC-1, FR-003-AC-2 | U |
+| PM-082 | - required flag missing or unknown | observed_failure | presence/device | signature kept | archive; new request | VerificationGuard | FR-003-AC-14, FR-013-AC-7 | U |
+| PM-083 | + touch and user-verification signing | verified, UP or UP and UV | - | signature | write response | VerificationGuard | FR-003-AC-14 | D |
+| PM-084 | + no-touch signing | verified, no flags required | - | signature | write response | VerificationGuard | FR-003-AC-14 | D |
+| PM-085 | + macos_native signing with Touch ID | verified, UP | - | signature | write response | VerificationGuard | FR-003-AC-14 | A (MQ-6; functional counterpart PM-082, PM-120) |
+| PM-086 | + signing.retry after a failed or unknown attempt | not_started, new operation id | - | record | sign | RetryGuard | FR-004-AC-21 | U |
+| PM-087 | - retry when expired, signed, unclaimed or from another stage | unchanged | policy/request, artifact/session or interrupted/session | unchanged | archive | RetryGuard | FR-004-AC-21 | U |
+| PM-088 | - resume, reconcile or restart after failure | unchanged stage, no child | - | record | explicit retry | RetryGuard | FR-004-AC-2, FR-004-AC-21 | U |
+| PM-089 | - orphaned child of an earlier attempt writes after a retry | current attempt unaffected | - | file under the earlier operation id | - | per-attempt paths | FR-004-AC-21, FR-004-AC-8 | U |
+| PM-090 | - stale ticket completes after a retry | unchanged | interrupted/session | unchanged | - | operation id | FR-011-AC-2 | U |
+| PM-091 | - reconcile of an attempt whose child did start never returns it to not_started | unchanged | - | record | reconcile, retry | NotSpawnedGuard | FR-004-AC-16 | U |
+
+### Reconcile, report, response, evidence, archive, status
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-100 | + reconcile finds a late signature | verified | - | record | write response | VerificationGuard | FR-004-AC-3 | U |
+| PM-101 | + reconcile of verified or published | unchanged, observation returned | - | no change | - | read view | FR-004-AC-9, FR-013-AC-6 | U |
+| PM-102 | - reconcile after a tool or policy change | verified stays verified | identity/policy in the observation | no change | restore policy | read view | FR-004-AC-19, FR-004-AC-9 | U |
+| PM-103 | + report after an attempt | unchanged stage | - | record | - | begun attempt | FR-004-AC-5, FR-004-AC-20 | U |
+| PM-104 | - report before any attempt, or an unknown word | unchanged | invalid/request | unchanged | - | begun attempt | FR-004-AC-20 | U |
+| PM-105 | + response written again | unchanged | - | new output file | - | verified | FR-006-AC-8 | U |
+| PM-106 | - response or evidence for an unverified or enrollment session | unchanged | interrupted/session | no output | reconcile | verified | FR-008-AC-2 | U |
+| PM-107 | + evidence export | unchanged | - | new output file | - | allowlist | FR-008-AC-1 | U |
+| PM-108 | - disk full or unwritable output during response or export | unchanged | storage/output | no partial output | another path | output check | FR-006-AC-9 | F |
+| PM-109 | + archive a finished or stuck session | archived | - | moved intact, claim kept | - | offered | FR-004-AC-22 | U |
+| PM-116 | + archive an enrollment stuck in publishing | archived; policy incomplete | - | moved intact, policy untouched | manual reset of the directory | offered | FR-004-AC-22 | U |
+| PM-110 | - archive during an attempt or while locked | unchanged | locked/session or interrupted/session | unchanged | reconcile first | offered | FR-004-AC-22 | U |
+| PM-111 | - crash during archive | live or archived, never both | storage/session | whole | repeat | atomic move | FR-004-AC-17, FR-004-AC-22 | F |
+| PM-112 | + status and list | unchanged | - | no change | - | read view | FR-006-AC-6 | U |
+| PM-113 | - corrupt, missing, oversized, symlinked or unknown-version record | listed as its own entry | artifact/session | unchanged | archive | strict open | FR-004-AC-6, FR-006-AC-6 | U |
+| PM-114 | - observed artifact removed or changed | unchanged | artifact/session | unchanged | archive | artifact digests | FR-004-AC-8, FR-004-AC-11 | U |
+| PM-115 | - undeclared kind, stage and event combination | unchanged | interrupted/session | unchanged | offered operation | transition table | FR-004-AC-7 | U |
+| PM-117 | + offered operations and next action for each saved session | unchanged | - | no change | - | offered | FR-012-AC-1, FR-012-AC-3 | U |
+
+### Verification, acceptance and replay
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-120 | + acceptance.admit, check_signature, check_principal, check_presence, accept; nonce.consume | accepted, consumed | - | nonce, high-water | - | AdmitGuard, CryptographyGuard, TrustGuard, PresenceGuard, acceptance.ConsumeGuard | FR-002-AC-2 | U |
+| PM-121 | - acceptance.refuse: wrong audience, not yet valid, expired, missing nonce, changed binding | refused | policy/request | no change | new request | AdmitGuard | FR-002-AC-1 | U |
+| PM-122 | - hostile response: oversize, unknown field, non-ASCII signature | refused | invalid/request | no change | resend | AdmitGuard | FR-006-AC-5 | U |
+| PM-123 | - key type the tool cannot handle | refused | unavailable/tool | no change | capable tool | CryptographyGuard | FR-003-AC-12 | U |
+| PM-124 | - bad signature, wrong namespace, tool-imitating signature text | accepted false | signature/request | no change | resend | CryptographyGuard | FR-003-AC-1, FR-003-AC-12 | U |
+| PM-125 | - tool missing, hangs or floods during verification | refused | timeout/tool or unavailable/tool | no change | verify again | CryptographyGuard | FR-003-AC-5 | U |
+| PM-126 | - signer not enrolled, wrong fingerprint or principal | accepted false | identity/policy | no change | correct policy | TrustGuard | FR-003-AC-2 | U |
+| PM-127 | - receiver policy absent, damaged or not private | refused | policy/policy | no change | repair | TrustGuard | FR-005-AC-3 | U |
+| PM-128 | - missing or unknown UP or UV for the enrolled mode, whatever the request claims | refused | presence/device | no change | new signature | PresenceGuard | FR-003-AC-14 | U |
+| PM-129 | - silent signature from an emulated authenticator under a touch enrollment | refused | presence/device | no change | - | PresenceGuard | FR-003-AC-14 | D |
+| PM-130 | - window closes between admission and consume | refused | policy/request | no change | new request | acceptance.ConsumeGuard | FR-002-AC-5 | U |
+| PM-131 | - replay, or a concurrent second acceptance | refused | replay/replay | unchanged | new request | nonce.ConsumeGuard | FR-002-AC-2 | U |
+| PM-132 | - receiver clock behind high-water, or store full | refused | policy/replay or oversized/replay | unchanged | correct clock; wait | nonce.ConsumeGuard | FR-002-AC-4 | U |
+| PM-133 | + nonce.prune after expiry | pruned | - | store | - | PruneGuard | FR-002-AC-4 | U |
+| PM-134 | - prune of a live entry or with a clock behind | unchanged | policy/replay | unchanged | - | PruneGuard | FR-002-AC-4 | U |
+| PM-135 | - replay store corrupt, unknown version or unwritable | refused, not accepted | storage/replay | unchanged | manual repair | strict store | FR-002-AC-4 | F |
+| PM-136 | - crash before and after the nonce commit | unseen or consumed | - | whole store | verify again; replay refused | atomic commit | FR-002-AC-4 | F |
+| PM-137 | + verification with a build that has no FIDO provider or an undetermined capability | accepted | - | nonce | - | TypeRecognition | FR-003-AC-13 | U |
+
+### Trust hand-over
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-180 | + trust export from a signer policy | unchanged | - | public file | send it | strict export | FR-014-AC-1 | U |
+| PM-181 | - export from an absent, incomplete, damaged or verifier policy, or to an unusable path | unchanged | policy/policy or invalid/output | no output | select a signer policy or path | offered_home | FR-014-AC-1, FR-006-AC-9 | U |
+| PM-182 | + trust import; policy.write_first_file, write_trust_record | verifier | - | verifier pair | verify responses | WriteGuard, TrustGuard | FR-014-AC-2, FR-014-AC-5 | U |
+| PM-183 | - expected fingerprint or mode, principal or key line mismatch | absent | identity/identity | nothing | obtain the right file or fingerprint | TrustGuard | FR-014-AC-2 | U |
+| PM-184 | - unknown field or oversize file | absent | invalid/request | nothing | obtain a valid file | strict decoder | FR-014-AC-2 | U |
+| PM-185 | - crash or disk full between the two files | incomplete | storage/policy | first file | repeat the import | TrustGuard | FR-014-AC-4 | F |
+| PM-186 | - existing content differs | damaged or unchanged | artifact/policy | unchanged | fresh directory | TrustGuard | FR-014-AC-4 | U |
+| PM-187 | - signing, enrollment or publication with a verifier policy | unchanged | policy/policy | unchanged | select a signer policy | offered_home | FR-014-AC-3 | U |
+
+### Terminal view and command line
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-150 | + terminal.select_action, need_input, submit, ask_confirmation, finish | dashboard | - | per operation | - | OfferGuard, SubmitGuard | FR-007-AC-1 | U |
+| PM-151 | - action not offered by the core; empty field | unchanged view | core code | unchanged | choose another | OfferGuard, SubmitGuard | FR-007-AC-10 | U |
+| PM-162 | + home-level actions offered for each policy state | dashboard | - | unchanged | - | offered_home | FR-012-AC-1 | U |
+| PM-152 | + terminal.confirm, hand_off, restore | choosing or working | - | per operation | - | ConfirmGuard, HandOffGuard, RestoreGuard | FR-007-AC-3 | U |
+| PM-153 | - declined confirmation; session changed since it was listed | dashboard | interrupted/session | unchanged | list again | ConfirmGuard | FR-012-AC-2 | U |
+| PM-154 | - handoff without confirmation, without a terminal, or failing before spawn | dashboard; terminal.fail | terminal/terminal | unchanged | - | HandOffGuard, ChildGoneGuard | FR-007-AC-3 | U |
+| PM-155 | - failure or restore while the child is not yet reaped | handed_off until reaped | - | record | - | RestoreGuard, ChildGoneGuard | FR-007-AC-3 | U |
+| PM-156 | + terminal.back and quit from each reading state | dashboard or exited | - | unchanged | - | - | FR-007-AC-7, FR-007-AC-13 | U |
+| PM-157 | - Ctrl-C while working; terminal.deferred_quit | exits after the operation | - | completed save | relaunch | DeferredQuitGuard | FR-007-AC-13 | U |
+| PM-158 | - operation not yet returned or no interrupt held | working | - | unchanged | - | DeferredQuitGuard | FR-007-AC-13 | U |
+| PM-159 | + every goal from the view: create and import request, sign, write response, retry, archive, trust export and import | per operation | - | per operation | - | - | FR-007-AC-11, FR-013-AC-4 | U |
+| PM-160 | - same bad input in view and command line | unchanged | identical codes | unchanged | - | core admission | FR-012-AC-2 | U |
+| PM-161 | - malformed flags, config or environment | no effect | invalid/request | nothing | correct | strict config | FR-006-AC-3 | U |
+
+### macOS helper and software agent route
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-170 | + helper.prepare, cancel, release | prepared, cancelled, vacant | - | nothing | - | PrepareGuard, GenerationGuard | FR-009-AC-1, FR-009-AC-4 | U |
+| PM-171 | - bad request, fingerprint, buffer or second preparation | vacant | invalid/request | nothing | prepare again | PrepareGuard | FR-009-AC-2, FR-009-AC-3 | U |
+| PM-172 | - stale generation; sign refused | unchanged | unqualified/provider or cancelled/request | nothing | - | GenerationGuard | FR-009-AC-4, FR-009-AC-5 | U |
+| PM-173 | + agent.listen, request_signature, grant, reply, teardown | closed, verified | - | signature | - | ListenGuard, RequestGuard, GrantGuard | FR-011-AC-6 | U |
+| PM-174 | - preflight fails or cancelled before listening | closed, not_started | cancelled/request | unchanged | run again | ListenGuard | FR-011-AC-1, FR-011-AC-5 | U |
+| PM-175 | - hostile, oversized, truncated or second request | closed, no grant | invalid/request | unchanged | run again | RequestGuard | FR-011-AC-3, FR-011-AC-4 | U |
+| PM-176 | - cancel or deadline after begin | unknown_interaction | cancelled/request or timeout/tool | record | reconcile, retry | GrantGuard | FR-011-AC-5 | U |
+
+## Attested qualification
+
+Run by a person on real hardware only to attest a qualification, and recorded as NFR-002-AC-4 states. It covers what a container cannot: Apple's OpenSSH and `ssh-keychain.dylib`, a macOS terminal and its permission prompts, the Secure Enclave and Touch ID, and real authenticator firmware and HID behaviour. Nothing here gates development, tests or merge.
+
+| ID | Check | Expected |
+|---|---|---|
+| MQ-1 | `setup` and `sign` with Apple's `/usr/bin/ssh-keygen` and a security-key identity | security-key routes show no FIDO provider; signing refuses before any PIN or touch prompt |
+| MQ-2 | Touch signing on macOS with a build that has a built-in provider and a real authenticator | prompts appear in order through the stderr relay; verification accepts with UP |
+| MQ-3 | User-verification signing on the same host | PIN then touch; accepted with UP and UV |
+| MQ-4 | Ctrl-C at a real PIN prompt, then retry | terminal restored; the same request signs after an explicit retry |
+| MQ-5 | Import a Secure Enclave identity | accepted only for `sk-ecdsa-sha2-nistp256@openssh.com` |
+| MQ-6 | Sign with it using Touch ID, then decline once | UP observed and accepted; the declined attempt is reported with its failure class and can be retried |
+| MQ-7 | Let a touch go unanswered, then remove the authenticator during another attempt | each attempt ends, is reported with its failure class and can be retried |

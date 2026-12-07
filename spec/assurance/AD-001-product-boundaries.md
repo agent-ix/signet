@@ -7,6 +7,10 @@ owner: Signet code lead
 system: ix-signet library and signet CLI
 relationships:
   - {target: 'ix://agent-ix/signet/FR-001', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-012', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-013', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-014', type: realizes}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
   - {target: 'ix://agent-ix/signet/FR-002', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-003', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-004', type: realizes}
@@ -15,16 +19,22 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-007', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-008', type: realizes}
   - {target: 'ix://agent-ix/signet/NFR-001', type: realizes}
-  - {target: 'ix://agent-ix/signet/signet_operation_process', type: references}
+  - {target: 'ix://agent-ix/signet/signet_attempt_process', type: references}
   - {target: 'ix://agent-ix/signet/signet_signing_machine', type: references}
   - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: references}
   - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_operator_process', type: references}
+  - {target: 'ix://agent-ix/signet/signet_terminal_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_local_policy_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_acceptance_machine', type: references}
 ---
 # Signet product process and protected boundaries
 
 ## System Boundary
 
-The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper currently establishes trusted display.
+The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper establishes trusted display.
+
+The hardware claim of an enrolled key stays declared. Proving it is out of scope: it would require a basic attestation with a certificate chain (self-attestation proves nothing) validated to a vendor root the receiver pins, with the intermediates supplied by the receiver; an allow-list of authenticator model identifiers; a fresh challenge chosen by the receiver and checked by it, since the stored attestation does not carry it; a match between the attested credential key and the enrolled public key; and a verifier for all of that. It would establish an authenticator model or batch at enrollment, not a person, one particular device or any later signature.
 
 ## Views
 
@@ -40,13 +50,13 @@ flowchart LR
   Verify --> Replay[Atomic nonce consumption]
 ```
 
-The process, two operation-kind state-machine views and internal contract are discrete catalog artifacts under `spec/objects`. `docs/protocol.md` defines exact signed statement bytes; session records store the same declared `Request`, `Enrollment` and `Provenance` types used by their readers. A fixed `ArtifactManifest` captures expected artifact identities and monotonic observed digests. The session record is publicly read-only; guarded event methods own stage mutation. Workflow validates event evidence before invoking a table row. The table has no retry transition and no cross-kind terminal transition.
+The process, two operation-kind state-machine views and internal contract are discrete catalog artifacts under `spec/objects`. `docs/protocol.md` defines exact signed statement bytes; session records store the same declared `Request`, `Enrollment` and `Provenance` types used by their readers. A fixed `ArtifactManifest` captures expected artifact identities and monotonic observed digests. The session record is publicly read-only; guarded event methods own stage mutation. Workflow validates event evidence before invoking a table row. The table has one retry transition, taken only on an explicit human request for a signing attempt that produced no signature, and no cross-kind terminal transition. Admission, claims, flag requirements and read operations are owned by the core as recorded in ADR-004.
 
 ## Decisions
 
 Separate `ready_to_publish`/`published` enrollment states from signature `verified`, since a public key is not possession evidence. Preserve observed child exit independently when artifacts later reconcile successfully. Keep operator action as a bounded report with no inferred updates. Use one typed transition table rather than repeated stage assignments; exhaustive negative tests cover every kind/state/event combination against hand-derived allowed rows.
 
-Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Batch children have deadlines and kill/reap cleanup; interactive terminal waits remain deliberate. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
+Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Generation and signing waits are bounded, with kill and reap at expiry. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
 
 ## Risks
 

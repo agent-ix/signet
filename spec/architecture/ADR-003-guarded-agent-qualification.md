@@ -7,12 +7,16 @@ relationships:
     type: realizes_requirement
   - target: ix://agent-ix/signet/ADR-002
     type: relates_to
+  - target: ix://agent-ix/signet/ADR-004
+    type: relates_to
 ---
 # ADR-003: Common durable work tickets and a bounded qualification agent
 
 ## Status
 
 Accepted for the software-only qualification transport and common lifecycle extension. Native signing remains unqualified.
+
+ADR-004 governs retry: a signing attempt that produced no signature may be retried on an explicit human request, as a new attempt with a new operation id. No resume or completion route signs again, and every attempt follows the ticket rules.
 
 ## Context
 

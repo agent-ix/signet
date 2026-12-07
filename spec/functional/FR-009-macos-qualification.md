@@ -9,6 +9,7 @@ relationships:
     type: references
   - target: ix://agent-ix/signet/signet_type_displaybinding
     type: references
+  - {target: 'ix://agent-ix/signet/signet_helper_operation_machine', type: references}
 ---
 # FR-009: macOS helper qualification boundary
 
