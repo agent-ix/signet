@@ -24,7 +24,7 @@ One verification of one Response by a receiver, in one of two modes. `accept` gr
 | inside_window | Boolean | 1..1 | |
 | render_binding_matches | Boolean | 1..1 | |
 | policy_valid | Boolean | 1..1 | |
-| roles_enrolled_and_unique | Boolean | 1..1 | |
+| roles_enrolled_unique_and_ordered | Boolean | 1..1 | |
 | enrolled_types_recognized | Boolean | 1..1 | |
 | roles_remaining | Boolean | 1..1 | |
 | grade_approved | Boolean | 1..1 | |
@@ -48,7 +48,7 @@ self.statement_valid and self.audience_matches and self.render_binding_matches a
 ### SetShapeGuard
 
 ```quire
-self.roles_enrolled_and_unique and self.enrolled_types_recognized
+self.roles_enrolled_unique_and_ordered and self.enrolled_types_recognized
 ```
 
 ### NextRoleGuard
@@ -99,7 +99,7 @@ Pre: ConsumeGuard
 |---|---|
 | received | Strict bounded Response v2 decoded |
 | admitted | Statement, audience, rendering binding and verifier policy hold; in accept mode the window is open |
-| observing | The set's roles are enrolled and unique and the tool recognizes every enrolled key type; roles are being observed in signing order |
+| observing | Every entry's role is enrolled, no role repeats, entries are in signing order and the tool recognizes every enrolled key type; roles are being observed in signing order, a missing role as absent |
 | graded | One observation per enrolled role and one Grade under the rule in force; the end of reevaluate, which consumes nothing |
 | accepted | Grade approved; a single-use nonce is durably consumed |
 | refused | A typed refusal, or a verdict with accepted false; nothing is consumed |
@@ -132,7 +132,7 @@ A tool timeout, missing tool or oversized output in any step refuses the whole v
 
 ## Grading
 
-`grade` applies the Grade order to the observations and the rule in force (FR-016), and computes the set's tier as the highest tier among valid signatures. Before a set cut-over the built-in default rule grades and the configured rule's grade is reported beside it. In accept mode, a grade other than approved leaves `graded` by `refuse`, returning the verdict with accepted false and the Grade's ErrorCode.
+`grade` applies the Grade order to the observations and the rule in force (FR-016), and computes the set's tier as the highest tier among valid signatures. The receiver clock is the evaluation instant. The configured rule applies whole, except that before a set cut-over its require_post_quantum is deferred and the grade with it applied is reported beside the verdict. The verdict records the applied policy's source, digest, rule and evaluation instant. In accept mode, a grade other than approved leaves `graded` by `refuse`, returning the verdict with accepted false and the Grade's ErrorCode.
 
 ## Required Flags
 

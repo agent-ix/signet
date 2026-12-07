@@ -210,13 +210,16 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-213 | - below-policy keys: below the minimum tier, outside the accepted list or missing post-quantum (GV-02, GV-03, GV-14, GV-16) | accepted false, below_policy, weak_algorithm or post_quantum_missing | algorithm/policy | no change | enroll a stronger key or a companion | grade | FR-016-AC-6 | U |
 | PM-214 | - observed key type differs from the enrolled type (GV-11, GV-12) | accepted false, key_type_mismatch | identity/identity | no change | correct enrollment | grade key_type_mismatch | FR-017-AC-3, FR-015-AC-9 | U |
 | PM-215 | + re-evaluation of an accepted Response, including after the window closed and under a stricter rule (GV-19, GV-20) | graded, accepted false | - | no change, replay store untouched | - | reevaluate path | FR-017-AC-6, FR-017-AC-7 | U |
-| PM-216 | + grading before and at a cut-over (GV-17, GV-18) | graded | - | no change | - | rule in force | FR-016-AC-7, FR-016-AC-8 | U |
+| PM-216 | + grading before and at a cut-over: before it only require_post_quantum is deferred and every other configured rule applies (GV-17, GV-18, GV-26) | graded; policy.post_quantum_deferred and grade_after_cut_over before it | - | no change | - | rule in force | FR-016-AC-7, FR-016-AC-8 | U |
 | PM-217 | - Response with an unenrolled or repeated role (GV-24) | refused | invalid/request | no change | resend | SetShapeGuard | FR-017-AC-2 | U |
-| PM-218 | - invalid verifier policy (PV-01 to PV-08) | refused before verification | invalid/policy | no change | correct the policy | AdmitGuard | FR-016-AC-2 | U |
+| PM-218 | - invalid verifier policy (PV-01 to PV-09) | refused before verification | invalid/policy | no change | correct the policy | AdmitGuard | FR-016-AC-2 | U |
 | PM-219 | + verifier policy from flag, environment, config or built-in default; a Request, Response or enrollment cannot select it | graded under the selected rule | - | no change | - | policy selection | FR-016-AC-3, FR-016-AC-4 | U |
 | PM-220 | - an enrolled role's key type the tool does not recognize | refused | unavailable/tool | no change | capable tool | SetShapeGuard | FR-017-AC-8 | U |
 | PM-221 | + purpose rule replaces the default rule (GV-21, GV-22) | graded | - | no change | - | rule in force | FR-016-AC-5 | U |
 | PM-222 | + tier of each key type and certificate form; pure grading with default features off | - | - | nothing | - | tier function | FR-016-AC-1, FR-016-AC-9, FR-010-AC-5 | U |
+| PM-224 | - Response with both roles in the wrong order, the primary entry first (GV-25) | refused | invalid/request | no change | resend | SetShapeGuard | FR-017-AC-2 | U |
+| PM-225 | + verdict and evidence export record the applied policy source, digest, rule and evaluation instant; `SIGNET_VERIFIER_POLICY` names a file, and a missing or invalid selected file refuses without falling back | graded | invalid/policy for a bad file | no change | correct the policy file | policy selection | FR-016-AC-3, FR-016-AC-10, FR-008-AC-1 | U |
+| PM-226 | - enrollment of mldsa87_p384 for any role, or of ecdsa384_sk with a released OpenSSH | refused | invalid/request; unavailable/tool | no change | another key type | admission table; capability | FR-015-AC-1, FR-015-AC-4 | U |
 
 ### Trust hand-over
 

@@ -21,6 +21,6 @@ OpenSSH key types Signet knows. Key type is data recorded for every enrolled key
 | ed25519 | Accepted as ED25519 and ED25519-CERT; tier classical_256 |
 | ecdsa_sk | Accepted as ECDSA-SK and ECDSA-SK-CERT; tier classical_256 |
 | ed25519_sk | Accepted as ED25519-SK and ED25519-SK-CERT; tier classical_256 |
-| ecdsa384_sk | Accepted as ECDSA384-SK and ECDSA384-SK-CERT; tier classical_384 |
+| ecdsa384_sk | Accepted as ECDSA384-SK and ECDSA384-SK-CERT; tier classical_384; recognized by no released OpenSSH, 10.6p2 included |
 | mldsa44_ed25519 | Accepted as MLDSA44-ED25519 and MLDSA44-ED25519-CERT; tier post_quantum_dual |
-| mldsa87_p384 | No accepted verification name; tier post_quantum_dual |
+| mldsa87_p384 | No accepted verification name; tier post_quantum_dual; admitted by no mode, so never generated, enrolled or verified, and kept so the type needs no change when OpenSSH releases it |

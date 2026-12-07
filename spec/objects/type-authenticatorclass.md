@@ -15,4 +15,4 @@ The approver's declaration about a key. A class is never observed, never raises 
 | software | Operator-declared software |
 | yubikey_fido2 | Operator-declared FIDO2 |
 | macos_se_biometric | Operator-declared native Mac route; no attestation assertion; Secure Enclave keys are P-256, tier classical_256; never sole |
-| windows_hello_tpm | Operator-declared Windows Hello TPM; platform support remains unqualified; normally P-256 or RSA-2048, graded by the observed key type; never sole |
+| windows_hello_tpm | Operator-declared Windows Hello TPM; platform support remains unqualified; declared only for an ecdsa_sk (P-256) security key under a yubikey mode, tier classical_256; never sole |

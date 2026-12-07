@@ -18,7 +18,7 @@ When an operator exports evidence, Signet SHALL serialize only reviewed public f
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-008-AC-1 | Export of a verified session includes the strict request/response with its whole signature set, each key's public fingerprint and key type, the AcceptanceVerdict of re-evaluation under the exporting side's enrollment and verifier policy, and artifact digests from fixed fields; unrelated files, private handles, raw logs, serials and operator text never enter it. | Test |
+| FR-008-AC-1 | Export of a verified session includes the strict request/response with its whole signature set, each key's public fingerprint and key type, the AcceptanceVerdict of re-evaluation under the exporting side's enrollment and verifier policy, including its applied policy source, digest, rule and evaluation instant, and artifact digests from fixed fields; unrelated files, private handles, raw logs, serials and operator text never enter it. | Test |
 | FR-008-AC-2 | Export verifies artifacts and refuses changed signatures and any session not in verified, including partially_signed; output is evidence rather than an independently authenticated trust anchor. | Test |
 
 ## Dependencies

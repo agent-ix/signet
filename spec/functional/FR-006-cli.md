@@ -22,7 +22,7 @@ When a command runs, Signet SHALL use ix-cli-kit exits, streams, config preceden
 |----|----------|--------------|
 | FR-006-AC-1 | Setup, enroll, request, sign, response, retry, archive, verify, reevaluate, status, resume, trust export, trust import and evidence export have typed machine-readable results on stdout and diagnostics on stderr. | Test |
 | FR-006-AC-2 | Exits are kit 0 success, 1 complete qualified payload, 2 refusal, 3 invalid input and 4 internal failure; JSON/piped/plain output contains no ANSI or spinner bytes. | Test |
-| FR-006-AC-3 | Explicit flag overrides SIGNET_HOME/SIGNET_KEYGEN/SIGNET_VERIFIER_POLICY, then named JSON config file, then defaults; malformed named config or verifier policy refuses. | Test |
+| FR-006-AC-3 | Explicit flag overrides SIGNET_HOME/SIGNET_KEYGEN/SIGNET_VERIFIER_POLICY, then named JSON config file, then defaults; malformed named config or verifier policy refuses. `SIGNET_VERIFIER_POLICY` holds the path of a policy file, never policy text. | Test |
 | FR-006-AC-4 | Version and help agree and identify source revision/state using kit provenance. | Test |
 | FR-006-AC-5 | File requests/responses share strict library types and cannot select verifier trust, verifier policy, tool paths or audience. | Test |
 | FR-006-AC-6 | Status lists every session directory; a locked, unreadable or inconsistent one appears as its own typed entry and the others are still listed. | Test |

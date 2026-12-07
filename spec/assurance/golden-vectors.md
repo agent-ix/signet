@@ -41,18 +41,20 @@ Response vectors hold real OpenSSH 10.6p2 signatures over the listed Request byt
 | rv2-002 | sv2-002 | summary64_v2 | signet.cli-approval.v2 | primary | MLDSA44-ED25519 | FR-001-AC-7, FR-003-AC-11 |
 | rv2-003 | sv2-003 | full_v2 | signet.relay-instruction.v2 | companion only | MLDSA44-ED25519 | FR-001-AC-7, FR-017-AC-9 |
 
-rv2-003 alone is a partial dual set: graded against an enrollment of sv2-003's two keys it is `incomplete`. A complete dual set needs an `ed25519_sk` signature, made in the container harness by the fake FIDO provider.
+rv2-003 alone is a partial dual set: graded against an enrollment of sv2-003's two keys it is `incomplete`. A Response missing an enrolled role decodes and is admitted; only an unenrolled or repeated role, or entries out of signing order, refuse at admission. A complete dual set needs an `ed25519_sk` signature, made in the container harness by the fake FIDO provider.
+
+`built_in_policy` in the vectors file holds the RFC8785 bytes of the built-in default policy and its digest, the `policy_digest` of every verdict graded with no policy selected.
 
 ### Grading vectors
 
-Inputs to the grading function: the receiver's enrollment, one observation per enrolled role, the verifier policy and the receiver clock. `P` is the primary and `C` the companion; `ok` means present, valid, trusted, observed type equal to the enrolled type and, for P, required flags present. Rules: `D` the built-in default; `R384` minimum classical_384; `RPQ` require_post_quantum; `RX` accepted list without ecdsa_sk. Accept mode consumes only on approved; reevaluate never consumes.
+Inputs to the grading function: the receiver's enrollment, one observation per enrolled role, the verifier policy and the evaluation instant, which Signet's acceptance and re-evaluation take from the receiver clock. `P` is the primary and `C` the companion; `ok` means present, valid, trusted, observed type equal to the enrolled type and, for P, required flags present. Rules: `D` the built-in default; `R384` minimum classical_384; `RPQ` require_post_quantum; `RX` accepted list without ecdsa_sk. Accept mode consumes only on approved; reevaluate never consumes.
 
-| ID | Enrollment | Set observed | Rule and clock | Grade | Tier | Accept result | Criterion |
+| ID | Enrollment | Set observed | Rule and instant | Grade | Tier | Accept result | Criterion |
 |---|---|---|---|---|---|---|---|
 | GV-01 | P ed25519_sk yubikey_touch | P ok, UP | D | approved | classical_256 | accepted, nonce consumed | FR-017-AC-5 |
 | GV-02 | P ed25519_sk yubikey_touch | P ok, UP | R384 | below_policy | classical_256 | false, algorithm/policy | FR-016-AC-6 |
 | GV-03 | P ed25519_sk yubikey_touch | P ok, UP | RPQ | post_quantum_missing | classical_256 | false, algorithm/policy | FR-016-AC-6 |
-| GV-04 | P ecdsa384_sk yubikey_uv | P ok, UP UV | R384 | approved | classical_384 | accepted | FR-016-AC-6 |
+| GV-04 | P ecdsa384_sk yubikey_uv; grading-function input only, not producible by the harness: no released OpenSSH makes an ecdsa384_sk key | P ok, UP UV | R384 | approved | classical_384 | accepted | FR-016-AC-6 |
 | GV-05 | C mldsa44_ed25519, P ed25519_sk yubikey_touch | C ok, P ok UP | D | approved | post_quantum_dual | accepted | FR-017-AC-9 |
 | GV-06 | C mldsa44_ed25519, P ed25519_sk yubikey_touch | C ok, P ok UP | R384 with RPQ | approved | post_quantum_dual | accepted | FR-016-AC-6 |
 | GV-07 | C mldsa44_ed25519, P ed25519_sk yubikey_touch | C absent, P ok UP (partial dual) | D | incomplete | classical_256 | false, signature/request | FR-017-AC-9 |
@@ -65,14 +67,16 @@ Inputs to the grading function: the receiver's enrollment, one observation per e
 | GV-14 | C mldsa44_ed25519, P ecdsa_sk macos_native | C ok, P ok UP | RX | weak_algorithm | post_quantum_dual | false, algorithm/policy | FR-016-AC-6 |
 | GV-15 | C mldsa44_ed25519, P ecdsa_sk macos_native | C ok, P ok UP | R384 | approved | post_quantum_dual | accepted | FR-016-AC-6 |
 | GV-16 | P ecdsa_sk macos_native, as a grading-function input only (never enrollable) | P ok, UP | R384 | below_policy | classical_256 | false, algorithm/policy | FR-016-AC-6 |
-| GV-17 | P ed25519_sk yubikey_touch | P ok, UP | default rule R384, cut_over 1000, clock 500 | approved; cut_over_pending, grade_at_cut_over below_policy | classical_256 | accepted | FR-016-AC-7 |
-| GV-18 | P ed25519_sk yubikey_touch | P ok, UP (the Response of GV-17) | default rule R384, cut_over 1000, clock 1000 | below_policy | classical_256 | false, algorithm/policy | FR-016-AC-8 |
+| GV-17 | P ed25519_sk yubikey_touch | P ok, UP | default rule RPQ, cut_over 1000, instant 500 | approved; policy.post_quantum_deferred true, grade_after_cut_over post_quantum_missing | classical_256 | accepted | FR-016-AC-7 |
+| GV-18 | P ed25519_sk yubikey_touch | P ok, UP (the Response of GV-17) | default rule RPQ, cut_over 1000, instant 1000 | post_quantum_missing; post_quantum_deferred false | classical_256 | false, algorithm/policy | FR-016-AC-8 |
 | GV-19 | P ed25519_sk yubikey_touch | GV-01 after acceptance, window closed | D, reevaluate | approved, window_open false | classical_256 | reevaluate: accepted false, replay store unchanged | FR-017-AC-6 |
 | GV-20 | P ed25519_sk yubikey_touch | GV-01 after acceptance | R384 and then RPQ, reevaluate | below_policy, then post_quantum_missing | classical_256 | reevaluate: nothing consumed | FR-017-AC-7 |
 | GV-21 | P ed25519_sk yubikey_touch, purpose relay_instruction | P ok, UP | default D, purpose rule cli_approval RPQ | approved | classical_256 | accepted | FR-016-AC-5 |
 | GV-22 | P ed25519_sk yubikey_touch, purpose cli_approval | P ok, UP | default D, purpose rule cli_approval RPQ | post_quantum_missing | classical_256 | false, algorithm/policy | FR-016-AC-5 |
 | GV-23 | C mldsa44_ed25519, P ed25519_sk yubikey_touch | C absent, P invalid | D | invalid_signature | none | false, signature/request | FR-017-AC-4 |
 | GV-24 | P ed25519_sk yubikey_touch | Response holds C and P entries | D | refused at admission, no grade | - | invalid/request, no verification command | FR-017-AC-2 |
+| GV-25 | C mldsa44_ed25519, P ed25519_sk yubikey_touch | Response holds the P entry before the C entry | D | refused at admission, no grade | - | invalid/request, no verification command | FR-017-AC-2 |
+| GV-26 | P ed25519_sk yubikey_touch | P ok, UP | default rule R384 with RPQ, cut_over 1000, instant 500 | below_policy; policy.post_quantum_deferred true, grade_after_cut_over below_policy | classical_256 | false, algorithm/policy, nonce not consumed | FR-016-AC-7 |
 
 ### Policy vectors
 
@@ -88,3 +92,4 @@ Each policy below refuses with code invalid and layer policy before any verifica
 | PV-06 | require_post_quantum with accepted_key_types [ed25519_sk, ecdsa384_sk] |
 | PV-07 | two purpose rules for cli_approval |
 | PV-08 | version 2, an unknown field, or more than 64 KiB |
+| PV-09 | cut_over set while no rule sets require_post_quantum |

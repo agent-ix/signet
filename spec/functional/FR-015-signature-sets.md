@@ -27,20 +27,25 @@ When an operator enrolls keys or signs a request, Signet SHALL keep each key's t
 
 The core holds this table as data. A key type and a mode are separate fields of every key; the only derivation between them is the default key type used when the operator names none.
 
-| Mode | Admitted key types | Default key type | Declared classes | Roles |
+| Mode | Declared class | Admitted key types | Default key type | Roles |
 |---|---|---|---|---|
-| software | ed25519, ecdsa, mldsa44_ed25519, mldsa87_p384 | ed25519 (primary), mldsa44_ed25519 (companion) | software | primary; companion with a post_quantum_dual type only |
-| yubikey_touch, yubikey_uv, yubikey_no_touch | ed25519_sk, ecdsa384_sk | ed25519_sk | yubikey_fido2, windows_hello_tpm | primary |
-| macos_native | ecdsa_sk | ecdsa_sk | macos_se_biometric | primary, always with a companion |
+| software | software | ed25519, ecdsa, mldsa44_ed25519 | ed25519 (primary), mldsa44_ed25519 (companion) | primary; companion with mldsa44_ed25519 only |
+| yubikey_touch, yubikey_uv, yubikey_no_touch | yubikey_fido2 | ed25519_sk, ecdsa384_sk | ed25519_sk | primary |
+| yubikey_touch, yubikey_uv, yubikey_no_touch | windows_hello_tpm | ecdsa_sk | ecdsa_sk | primary, always with a companion |
+| macos_native | macos_se_biometric | ecdsa_sk | ecdsa_sk | primary, always with a companion |
 
-Generation offers ed25519, mldsa44_ed25519, mldsa87_p384, ed25519_sk and ecdsa384_sk. `ecdsa` is admitted only for the existing key of the agent qualification route of FR-011, which `ssh-keygen` does not generate. Dual mode is a hardware primary (a yubikey mode or macos_native) with a software companion.
+A key's mode and declared class together select one row; a class its mode does not list refuses. A Windows Hello key reaches OpenSSH as a P-256 security key, so it is an `ecdsa_sk` key under a yubikey mode; a Windows Hello RSA key is not a security key, and RSA is a rejected tier.
+
+Generation offers ed25519, mldsa44_ed25519, ed25519_sk, ecdsa_sk and ecdsa384_sk, each only where the key capability machine answers `available` for the selected tool. `ecdsa` is admitted only for the existing key of the agent qualification route of FR-011, which `ssh-keygen` does not generate. Dual mode is a hardware primary (a yubikey mode or macos_native) with a software companion.
+
+`mldsa87_p384` is a KeyType value with its tier only so the shared types need no change when OpenSSH releases it. No mode admits it: it is never generated, enrolled, a companion or a signature Signet verifies, and the capability report states it as the tool answers. `ecdsa384_sk` is admitted for yubikey_fido2, but no released OpenSSH, 10.6p2 included, recognizes it, so its capability is `unsupported` and its enrollment refuses as unavailable. Until a released OpenSSH generates it, no enrollable key has tier classical_384, and a receiver's minimum tier classical_384 is met only through a post-quantum companion.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-015-AC-1 | Enrollment records, for every key, its role, mode, key type and declared class as separate fields of Enrollment version 2. A key type the mode does not admit, a class the mode does not declare, a rejected-tier key type, a second key of one role, a companion beside a software primary, or a companion whose key type is not post_quantum_dual refuses with code invalid and layer request before any session exists. Without an operator choice the key type is the mode's default from the table. | Test |
-| FR-015-AC-2 | An enrollment whose primary has mode macos_native, or declared class macos_se_biometric or windows_hello_tpm, refuses with code invalid and layer request before any session exists unless it also has a companion. No default, preselection or setup recommendation chooses macos_native, macos_se_biometric or windows_hello_tpm. | Test |
+| FR-015-AC-1 | Enrollment records, for every key, its role, mode, key type and declared class as separate fields of Enrollment version 2. A key type the mode and class row does not admit, a class the mode does not declare, a rejected-tier key type, mldsa87_p384, a second key of one role, a companion beside a software primary, or a companion whose key type is not mldsa44_ed25519 refuses with code invalid and layer request before any session exists. Without an operator choice the key type is the mode's default from the table. | Test |
+| FR-015-AC-2 | An enrollment whose primary has mode macos_native, or declared class macos_se_biometric or windows_hello_tpm (an ecdsa_sk key), refuses with code invalid and layer request before any session exists unless it also has a companion. No default, preselection or setup recommendation chooses macos_native, macos_se_biometric or windows_hello_tpm. | Test |
 | FR-015-AC-3 | The ordered key list of an enrollment, being role, mode, key type and class of each key, is fixed in the session record at creation and never changes. Keys are generated or imported one step per key in that order, the companion first and the primary last, each step requiring the KeyCapability of its own key's type and mode. | Test |
 | FR-015-AC-4 | An identity is recorded for a step only when the key type the selected tool reads from its public key equals the step's planned key type; a different type refuses with code identity and layer identity and records nothing. | Test |
 | FR-015-AC-5 | A companion identity is recorded only when `ssh-keygen -y -P "" -f` on its private key file fails with OpenSSH's incorrect-passphrase line, showing the file does not open without a passphrase. A companion that opens with an empty passphrase refuses with code identity and layer identity, and the session is reconciled or archived. | Test |

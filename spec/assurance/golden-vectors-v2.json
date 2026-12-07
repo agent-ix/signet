@@ -322,5 +322,9 @@
         ]
       }
     }
-  ]
+  ],
+  "built_in_policy": {
+    "canonical": "{\"cut_over\":null,\"default_rule\":{\"accepted_key_types\":[\"ecdsa\",\"ed25519\",\"ecdsa_sk\",\"ed25519_sk\",\"ecdsa384_sk\",\"mldsa44_ed25519\",\"mldsa87_p384\"],\"minimum_tier\":\"classical_256\",\"require_post_quantum\":false},\"purpose_rules\":[],\"version\":1}",
+    "policy_digest": "sha256:e5556999ad39471ec341438cfbcfa8392ba51100eb57b6c7c841f979d1706316"
+  }
 }

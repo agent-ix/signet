@@ -15,4 +15,4 @@ The part one key plays in an enrollment and the matching signature plays in a si
 | Value | Description |
 |---|---|
 | primary | The key whose signer mode is the enrolled route; its mode decides the presence flags acceptance requires. Every enrollment has one |
-| companion | The software post-quantum key of dual mode, generated with a passphrase; requires no presence flag; present only beside a hardware primary |
+| companion | The software mldsa44_ed25519 key of dual mode, generated with a passphrase; requires no presence flag; present only beside a hardware primary |

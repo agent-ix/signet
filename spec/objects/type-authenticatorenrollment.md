@@ -9,7 +9,7 @@ relationships:
 ---
 # AuthenticatorEnrollment
 
-The shared declared metadata EA reads beside its allowed-signers file. Protocol `engineering-assurance.authenticator-enrollment/v2`; any other protocol, including v1, refuses. Per principal: exactly one primary entry and at most one companion; a companion entry has a post_quantum_dual key type; a primary whose class is macos_se_biometric or windows_hello_tpm has a companion.
+The shared declared metadata EA reads beside its allowed-signers file. Protocol `engineering-assurance.authenticator-enrollment/v2`; any other protocol, including v1, refuses. Per principal: exactly one primary entry and at most one companion; a companion entry has key type mldsa44_ed25519; a primary whose class is macos_se_biometric or windows_hello_tpm has a companion.
 
 ## Properties
 

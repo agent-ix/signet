@@ -8,10 +8,11 @@ relationships:
   - {target: 'ix://agent-ix/signet/signet_type_grade', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_signatureobservation', type: references}
   - {target: 'ix://agent-ix/signet/signet_acceptance_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_appliedpolicy', type: references}
 ---
 # AcceptanceVerdict
 
-The result of acceptance or re-evaluation of one Response. It holds one observation per role of the receiver's enrollment, in signing order, and the grade under the rule in force. `accepted` is true only when acceptance, not re-evaluation, graded the set approved and consumed its nonce.
+The result of acceptance or re-evaluation of one Response. It holds one observation per role of the receiver's enrollment, in signing order, and the grade under the rule in force, and which policy and rule that was. `accepted` is true only when acceptance, not re-evaluation, graded the set approved and consumed its nonce.
 
 ## Properties
 
@@ -19,9 +20,8 @@ The result of acceptance or re-evaluation of one Response. It holds one observat
 |---|---|---|---|
 | grade | Grade | 1..1 | |
 | tier | Tier | 0..1 | |
-| rule_in_force | String | 1..1 | |
-| cut_over_pending | Boolean | 1..1 | |
-| grade_at_cut_over | Grade | 0..1 | |
+| policy | AppliedPolicy | 1..1 | |
+| grade_after_cut_over | Grade | 0..1 | |
 | signatures | SignatureObservation | 1..2 | |
 | display_digest_bound | Boolean | 1..1 | |
 | window_open | Boolean | 1..1 | |
@@ -32,9 +32,7 @@ The result of acceptance or re-evaluation of one Response. It holds one observat
 ## Field Rules
 
 - `tier`: highest tier among valid signatures; absent when none is valid
-- `rule_in_force`: default or a purpose kind
-- `cut_over_pending`: a cut-over is set and the receiver clock is before it
-- `grade_at_cut_over`: present exactly when cut_over_pending: the grade the configured rule gives
+- `grade_after_cut_over`: present exactly when policy.post_quantum_deferred: the grade with the applied rule's require_post_quantum applied
 - `signatures`: one per enrolled role, signing order
 - `window_open`: by the receiver clock
 - `helper_enrollment_trusted`: always false

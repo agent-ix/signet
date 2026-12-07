@@ -144,7 +144,7 @@ File routing is `Request` in, `Response` out. Response cannot choose policy, ver
 
 Returns: AcceptanceVerdict[1..1]
 
-Grades a Response as `accept` does, under the receiver's current enrollment, the rule in force at `now` and the selected tool, and stops at `graded`. It needs no open window and reports whether the window is open, never reads or writes the replay store, takes no session lock and writes no byte. Its verdict has accepted false. Reconciliation and export inspect through it.
+Grades a Response as `accept` does, under the receiver's current enrollment, the rule in force at `now`, the evaluation instant passed to grading, and the selected tool, and stops at `graded`. It needs no open window and reports whether the window is open, never reads or writes the replay store, takes no session lock and writes no byte. Its verdict has accepted false. Reconciliation and export inspect through it.
 
 ### handoff
 

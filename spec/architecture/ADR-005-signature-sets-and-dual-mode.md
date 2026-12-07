@@ -26,7 +26,7 @@ The first model had one key, one signature and a key type implied by the signer 
 
 Key type is data. Every key records role, mode, key type and declared class as four fields. The mode decides prompt route, provider and required flags; the key type decides tier. The only link between them is a fixed table of the key types each mode admits and a default key type per mode.
 
-An enrollment has one primary key and at most one companion. The companion is a software key of a post_quantum_dual key type, generated with a passphrase, and exists only beside a hardware primary. This is dual mode. The Secure Enclave route and a primary declared `windows_hello_tpm` are never the sole key: they need a companion.
+An enrollment has one primary key and at most one companion. The companion is a software `mldsa44_ed25519` key, generated with a passphrase, and exists only beside a hardware primary. This is dual mode. The Secure Enclave route and a primary declared `windows_hello_tpm` are never the sole key: they need a companion.
 
 Keys are ordered by signing step: the companion first, the primary last. The same order is used by the enrollment, the allowed-signers lines, the public enrollment, the statement's `signers`, the session's steps and the Response's `signatures`. Placing the presence signature last makes the human's touch the final act of an approval, and matches the second-signature carrier EA uses for Git tags, where the hardware signature covers a tag message that already holds the post-quantum signature.
 
@@ -42,7 +42,7 @@ Acceptance observes every enrolled role, keeps going after a failure, and return
 
 ## Consequences
 
-There is one format per artifact, version 2; local state, files and records in any other form refuse and are reset by hand. A dual approval costs a second terminal interaction, a passphrase, and about 5.4 KB of signature. An interruption between the two signatures leaves a resumable partial session, never a single signature that looks complete. A receiver detects a missing or bad companion as a named grade, never as approval. The agent qualification route of ADR-003 is a one-key set.
+`mldsa87_p384` stays a KeyType value with its tier so the shared types need no change when OpenSSH releases it, but no mode admits it and it is no valid companion; adopting it is separate work. `ecdsa384_sk` is admitted for YubiKeys and refused as unsupported by every released OpenSSH. There is one format per artifact, version 2; local state, files and records in any other form refuse and are reset by hand. A dual approval costs a second terminal interaction, a passphrase, and about 5.4 KB of signature. An interruption between the two signatures leaves a resumable partial session, never a single signature that looks complete. A receiver detects a missing or bad companion as a named grade, never as approval. The agent qualification route of ADR-003 is a one-key set.
 
 ## Alternatives Considered
 

@@ -24,5 +24,5 @@ The receiver's algorithm policy, read from trusted local configuration and never
 ## Field Rules
 
 - `purpose_rules`: at most one per purpose kind
-- `cut_over`: Unix seconds, min: 0, max: 9007199254740991; compared with the receiver clock only
+- `cut_over`: Unix seconds, min: 0, max: 9007199254740991. The instant from which every rule's require_post_quantum applies; before it, every other part of every configured rule already applies. It is compared with the evaluation instant the grading function is given. A cut-over in a policy where no rule sets require_post_quantum refuses
 
