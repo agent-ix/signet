@@ -87,8 +87,9 @@ fn pure_consumer_imports_preserve_independent_legacy_observations() {
 #[test]
 #[trace("FR-003-AC-11", "FR-003-AC-3", "FR-003-AC-8")]
 fn the_observer_accepts_exactly_the_known_key_type_names() {
+    use ix_signet::keys::KeyType;
     use ix_signet::openssh::{
-        successful_fingerprint, EvidencedGesture, Flags, KeyType, SshVerificationObservation,
+        successful_fingerprint, EvidencedGesture, Flags, SshVerificationObservation,
     };
     let fingerprint = format!("SHA256:{}", "A".repeat(43));
     let record =
@@ -164,53 +165,205 @@ fn the_observer_accepts_exactly_the_known_key_type_names() {
 
 #[test]
 #[trace("FR-003-AC-9", "FR-010-AC-4")]
-fn shared_authenticator_metadata_preserves_legacy_wire_names_bounds_and_omissions() {
+fn shared_authenticator_metadata_v2_enforces_its_rules_bounds_and_omissions() {
     use ix_signet::authenticator::{
         AuthenticatorClass, AuthenticatorDeclaration, AuthenticatorEnrollment,
-        AuthenticatorEnrollmentEntry, AUTHENTICATOR_ENROLLMENT_PROTOCOL,
+        AuthenticatorEnrollmentEntry, EnrollmentDefect, AUTHENTICATOR_ENROLLMENT_PROTOCOL,
     };
-    let entry = AuthenticatorEnrollmentEntry {
-        key_fingerprint: format!("SHA256:{}", "A".repeat(43)),
-        authenticator_class: AuthenticatorClass::WindowsHelloTpm,
+    use ix_signet::keys::{KeyListDefect, KeyRole, KeyType};
+
+    const DIGEST: &str = "captured-hash";
+    let fingerprint = |index: usize| format!("SHA256:{index:042x}A");
+    let entry = |index, principal: &str, role, key_type, authenticator_class| {
+        AuthenticatorEnrollmentEntry {
+            principal: principal.into(),
+            role,
+            key_type,
+            key_fingerprint: fingerprint(index),
+            authenticator_class,
+        }
     };
-    let mut metadata = AuthenticatorEnrollment {
+    let primary = entry(
+        0,
+        "operator",
+        KeyRole::Primary,
+        KeyType::EcdsaSk,
+        AuthenticatorClass::WindowsHelloTpm,
+    );
+    let companion = entry(
+        1,
+        "operator",
+        KeyRole::Companion,
+        KeyType::Mldsa44Ed25519,
+        AuthenticatorClass::Software,
+    );
+    let metadata = AuthenticatorEnrollment {
         protocol: AUTHENTICATOR_ENROLLMENT_PROTOCOL.into(),
-        allowed_signers_sha256: "legacy-captured-hash".into(),
-        entries: vec![entry.clone()],
+        allowed_signers_sha256: DIGEST.into(),
+        entries: vec![companion.clone(), primary.clone()],
     };
-    assert!(metadata.is_valid_for("legacy-captured-hash"));
+    assert_eq!(
+        AUTHENTICATOR_ENROLLMENT_PROTOCOL,
+        "engineering-assurance.authenticator-enrollment/v2"
+    );
+    assert_eq!(metadata.validate(DIGEST), Ok(()));
     let bytes = serde_json::to_vec(&metadata).unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("windows_hello_tpm"));
     assert_eq!(
         serde_json::from_slice::<AuthenticatorEnrollment>(&bytes).unwrap(),
         metadata
     );
-    assert!(!metadata.is_valid_for("different-hash"));
-    metadata.entries.push(entry.clone());
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries = vec![entry.clone()];
-    metadata.entries[0].key_fingerprint = format!("SHA256:{}B", "A".repeat(42));
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries = (0..4096)
-        .map(|i| AuthenticatorEnrollmentEntry {
-            key_fingerprint: format!("SHA256:{i:042x}A"),
-            authenticator_class: AuthenticatorClass::Software,
-        })
-        .collect();
-    assert!(metadata.is_valid_for("legacy-captured-hash"));
-    metadata.entries.push(entry.clone());
-    assert!(!metadata.is_valid_for("legacy-captured-hash"));
+    assert_eq!(
+        metadata.validate("different-hash"),
+        Err(EnrollmentDefect::AllowedSignersDigest)
+    );
+    let with = |entries: Vec<AuthenticatorEnrollmentEntry>| {
+        AuthenticatorEnrollment {
+            entries,
+            ..metadata.clone()
+        }
+        .validate(DIGEST)
+    };
+    // Order carries no meaning, and principals are checked one by one.
+    assert_eq!(with(vec![primary.clone(), companion.clone()]), Ok(()));
+    let other = entry(
+        2,
+        "second",
+        KeyRole::Primary,
+        KeyType::Ed25519,
+        AuthenticatorClass::Software,
+    );
+    assert_eq!(
+        with(vec![companion.clone(), primary.clone(), other.clone()]),
+        Ok(())
+    );
+
+    let changed = |change: fn(&mut AuthenticatorEnrollmentEntry)| {
+        let mut entry = other.clone();
+        change(&mut entry);
+        with(vec![entry])
+    };
+    assert_eq!(
+        changed(|e| e.principal.clear()),
+        Err(EnrollmentDefect::Principal)
+    );
+    assert_eq!(
+        changed(|e| e.key_fingerprint = format!("SHA256:{}B", "A".repeat(42))),
+        Err(EnrollmentDefect::Fingerprint)
+    );
+    for rejected in [KeyType::Rsa, KeyType::Dsa] {
+        let mut entry = other.clone();
+        entry.key_type = rejected;
+        assert_eq!(with(vec![entry]), Err(EnrollmentDefect::RejectedKeyType));
+    }
+    let mut classical_companion = companion.clone();
+    classical_companion.key_type = KeyType::Ed25519;
+    assert_eq!(
+        with(vec![classical_companion, primary.clone()]),
+        Err(EnrollmentDefect::CompanionKeyType)
+    );
+    assert_eq!(with(vec![]), Err(EnrollmentDefect::EntryCount));
+    assert_eq!(
+        with(vec![other.clone(), other.clone()]),
+        Err(EnrollmentDefect::DuplicateFingerprint)
+    );
+    let keys = |defect| Err(EnrollmentDefect::PrincipalKeys(defect));
+    let mut second_primary = other.clone();
+    second_primary.principal = "operator".into();
+    assert_eq!(
+        with(vec![primary.clone(), second_primary]),
+        keys(KeyListDefect::RepeatedRole)
+    );
+    assert_eq!(
+        with(vec![companion.clone()]),
+        keys(KeyListDefect::MissingPrimary)
+    );
+    for class in [
+        AuthenticatorClass::WindowsHelloTpm,
+        AuthenticatorClass::MacosSeBiometric,
+    ] {
+        let mut alone = primary.clone();
+        alone.authenticator_class = class;
+        assert_eq!(with(vec![alone]), keys(KeyListDefect::CompanionRequired));
+    }
+
+    let many = |count| {
+        (0..count)
+            .map(|index| {
+                entry(
+                    index,
+                    &format!("p{index}"),
+                    KeyRole::Primary,
+                    KeyType::Ed25519,
+                    AuthenticatorClass::Software,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(with(many(4096)), Ok(()));
+    assert_eq!(with(many(4097)), Err(EnrollmentDefect::EntryCount));
+
+    let mut v1 = metadata.clone();
+    v1.protocol = "engineering-assurance.authenticator-enrollment/v1".into();
+    assert_eq!(v1.validate(DIGEST), Err(EnrollmentDefect::Protocol));
+    let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    unknown["extra"] = true.into();
+    assert!(serde_json::from_value::<AuthenticatorEnrollment>(unknown).is_err());
+    let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    unknown["entries"][0]["extra"] = true.into();
+    assert!(serde_json::from_value::<AuthenticatorEnrollment>(unknown).is_err());
+
     let declaration = AuthenticatorDeclaration {
         declared: AuthenticatorClass::WindowsHelloTpm,
-        key_fingerprint: entry.key_fingerprint,
+        role: KeyRole::Primary,
+        key_type: KeyType::EcdsaSk,
+        key_fingerprint: primary.key_fingerprint,
         enrollment_sha256: "enrollment-hash".into(),
         allowed_signers_sha256: "allowed-hash".into(),
         enrollment_commit: None,
     };
-    let wire = serde_json::to_value(&declaration).unwrap();
-    assert!(wire.get("enrollment_commit").is_none());
-    assert_eq!(wire["allowed_signers_sha256"], "allowed-hash");
-    let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    unknown["extra"] = true.into();
-    assert!(serde_json::from_value::<AuthenticatorEnrollment>(unknown).is_err());
+    assert_eq!(
+        serde_json::to_value(&declaration).unwrap(),
+        serde_json::json!({
+            "declared": "windows_hello_tpm",
+            "role": "primary",
+            "key_type": "ecdsa_sk",
+            "key_fingerprint": fingerprint(0),
+            "enrollment_sha256": "enrollment-hash",
+            "allowed_signers_sha256": "allowed-hash",
+        })
+    );
+}
+
+#[test]
+#[trace("FR-003-AC-11")]
+fn a_check_record_states_the_key_whether_or_not_it_is_trusted() {
+    use ix_signet::keys::KeyType;
+    use ix_signet::openssh::CheckRecord;
+
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    let line = |name: &str| format!("Good \"ns\" signature with {name} key {fingerprint}\n");
+    for &key_type in KeyType::ALL {
+        for name in key_type.verify_names() {
+            let record = CheckRecord::parse(line(name).as_bytes(), "ns").unwrap();
+            assert_eq!(*record.key_type().get(), key_type, "{name}");
+            assert_eq!(record.fingerprint().get(), &fingerprint);
+        }
+    }
+    for refused in [
+        line("MLDSA87-P384"),
+        line("ed25519"),
+        format!("{}{}", line("ED25519"), line("ED25519")),
+        // The trust run's record is not a check record.
+        format!("Good \"ns\" signature for operator with ED25519 key {fingerprint}\n"),
+        format!("Good \"other\" signature with ED25519 key {fingerprint}\n"),
+        "Good \"ns\" signature with ED25519 key SHA256:short\n".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(
+            CheckRecord::parse(refused.as_bytes(), "ns"),
+            None,
+            "{refused}"
+        );
+    }
 }

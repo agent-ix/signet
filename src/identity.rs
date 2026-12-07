@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use crate::openssh::{AuthenticatorClass, OpenSsh, SignerMode};
+use crate::keys::SignerMode;
+use crate::openssh::{AuthenticatorClass, OpenSsh};
 use crate::session::{private_dir, read_bounded, read_private, PublicationIntent};
 use crate::statement::{decode, digest, is_fingerprint, validate_atom, validate_text};
 use crate::{Error, ErrorCode, ErrorLayer, Result};

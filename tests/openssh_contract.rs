@@ -4,7 +4,8 @@ mod common;
 use common::Fixture;
 use ix_signet::{
     identity::IdentityPolicy,
-    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode, SignerMode},
+    keys::SignerMode,
+    openssh::{successful_fingerprint, Flags, OpenSsh, PromptMode},
     session,
     statement::digest,
     workflow, ErrorCode,

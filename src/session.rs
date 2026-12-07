@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::openssh::{SignerMode, Verification};
+use crate::keys::SignerMode;
+use crate::openssh::Verification;
 use crate::statement::{decode, digest, Request, MAX_INPUT};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 

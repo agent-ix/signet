@@ -15,7 +15,8 @@ use ix_cli_kit::{
 };
 use ix_signet::{
     identity::{Enrollment, LocalPolicy},
-    openssh::{OpenSsh, PromptMode, SignerMode},
+    keys::SignerMode,
+    openssh::{OpenSsh, PromptMode},
     session::{self, OperatorAction, ReplayStore, Session, SessionRecord},
     statement::{self, Profile, Request, Response},
     workflow::{self, EvidenceExport, PublicVerification, SetupReport},

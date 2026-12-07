@@ -7,8 +7,10 @@
 mod common;
 use common::Fixture;
 use ix_signet::{
+    capability::TypeRecognition,
     identity::IdentityPolicy,
-    openssh::{KeySupport, KeyType, OpenSsh, PromptMode, SignerMode},
+    keys::{KeyType, SignerMode},
+    openssh::{OpenSsh, PromptMode},
     session::{self, OperatorAction, ReplayStore, Session, Stage},
     statement::Response,
     workflow, ErrorCode,
@@ -99,16 +101,16 @@ fn key_type_support_agrees_with_each_local_tool() {
         .map(|(key_type, algorithm)| workflow::KeyTypeSupport {
             key_type,
             support: if listed.lines().any(|line| line == algorithm) {
-                KeySupport::Supported
+                TypeRecognition::Recognized
             } else {
-                KeySupport::Unsupported
+                TypeRecognition::Refused
             },
         })
         .collect();
         assert_eq!(report.key_types, expected, "{}", keygen.display());
         assert_eq!(
             tool.key_type_support(KeyType::Ed25519).unwrap(),
-            KeySupport::Supported
+            TypeRecognition::Recognized
         );
         eprintln!("compared {}: {:?}", keygen.display(), report.key_types);
         compared += 1;
@@ -119,7 +121,7 @@ fn key_type_support_agrees_with_each_local_tool() {
     let silent = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
     assert_eq!(
         silent.key_type_support(KeyType::Ed25519).unwrap(),
-        KeySupport::Undetermined
+        TypeRecognition::Unanswered
     );
 }
 
@@ -150,7 +152,7 @@ fn generation_and_enrollment_refuse_an_unsupported_type_before_creating_anything
     assert!(!key.exists());
 
     let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
-    if system.key_type_support(KeyType::Mldsa87P384).unwrap() == KeySupport::Supported {
+    if system.key_type_support(KeyType::Mldsa87P384).unwrap() == TypeRecognition::Recognized {
         eprintln!("unavailable: system ssh-keygen implements mldsa87-p384");
         return;
     }
@@ -315,7 +317,7 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
 #[trace("FR-003-AC-12")]
 fn an_unsupported_expected_type_is_unavailable_before_verification() {
     let fixture = Fixture::new();
-    if fixture.tool.key_type_support(KeyType::Mldsa87P384).unwrap() == KeySupport::Supported {
+    if fixture.tool.key_type_support(KeyType::Mldsa87P384).unwrap() == TypeRecognition::Recognized {
         eprintln!("unavailable: system ssh-keygen implements mldsa87-p384");
         return;
     }

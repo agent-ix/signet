@@ -8,10 +8,10 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::capability::TypeRecognition;
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::openssh::{
-    AuthenticatorClass, Flags, KeySupport, KeyType, OpenSsh, PromptMode, SignerMode, Verification,
-};
+use crate::keys::{KeyType, SignerMode};
+use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, Verification};
 use crate::session::{
     self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
     Session, SessionRecord, Stage, Transition,
@@ -38,7 +38,7 @@ pub struct KeyTypeSupport {
     /// Key type asked about.
     pub key_type: KeyType,
     /// What the tool did with it.
-    pub support: KeySupport,
+    pub support: TypeRecognition,
 }
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]

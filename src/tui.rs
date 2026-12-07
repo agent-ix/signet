@@ -17,8 +17,10 @@ use ix_trace_rs::implements;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
+use crate::capability::TypeRecognition;
 use crate::identity::{IdentityPolicy, LocalPolicy};
-use crate::openssh::{KeySupport, OpenSsh, PromptMode, SignerMode};
+use crate::keys::SignerMode;
+use crate::openssh::{OpenSsh, PromptMode};
 use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
 use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
@@ -392,9 +394,9 @@ fn observed_flag(label: &str, value: Option<bool>) -> Section {
 #[implements("FR-005-AC-6", "FR-007-AC-5")]
 fn key_type_row(row: &workflow::KeyTypeSupport) -> Section {
     let (value, tone) = match row.support {
-        KeySupport::Supported => ("Recognized", Tone::Neutral),
-        KeySupport::Unsupported => ("Not supported", Tone::Caution),
-        KeySupport::Undetermined => ("Not determined", Tone::Caution),
+        TypeRecognition::Recognized => ("Recognized", Tone::Neutral),
+        TypeRecognition::Refused => ("Not supported", Tone::Caution),
+        TypeRecognition::Unanswered => ("Not determined", Tone::Caution),
     };
     status(row.key_type.keygen_name(), value, tone)
 }
@@ -855,7 +857,8 @@ fn action_flow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openssh::{Flags, KeyType};
+    use crate::keys::KeyType;
+    use crate::openssh::Flags;
     use ix_trace_rs::trace;
 
     fn configured(home: &Path) -> LocalPolicy {
@@ -1004,9 +1007,9 @@ mod tests {
             openssh_version: "preview-version".into(),
             software: true,
             key_types: [
-                (KeyType::Ed25519Sk, KeySupport::Supported),
-                (KeyType::Ecdsa384Sk, KeySupport::Unsupported),
-                (KeyType::Mldsa44Ed25519, KeySupport::Undetermined),
+                (KeyType::Ed25519Sk, TypeRecognition::Recognized),
+                (KeyType::Ecdsa384Sk, TypeRecognition::Refused),
+                (KeyType::Mldsa44Ed25519, TypeRecognition::Unanswered),
             ]
             .map(|(key_type, support)| workflow::KeyTypeSupport { key_type, support })
             .to_vec(),

@@ -3,7 +3,8 @@
 use futures_util::{SinkExt, StreamExt};
 use ix_signet::{
     identity::IdentityPolicy,
-    openssh::{OpenSsh, SignerMode},
+    keys::SignerMode,
+    openssh::OpenSsh,
     session::{OperatorAction, Session},
     workflow::{self, CompletionEvidence, SignSelection},
     Error, ErrorCode, ErrorLayer, Result,

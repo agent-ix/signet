@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 use ix_signet::{
     identity::{Enrollment, LocalPolicy},
-    openssh::{OpenSsh, PromptMode, SignerMode},
+    keys::SignerMode,
+    openssh::{OpenSsh, PromptMode},
     session::{OperatorAction, Session},
     statement::{digest, Profile, Purpose, Statement},
     workflow,

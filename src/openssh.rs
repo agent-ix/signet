@@ -17,27 +17,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
 #[cfg(feature = "runtime")]
+use crate::capability::{classify_type, TypeRecognition, PROBE_OPTION};
+#[cfg(feature = "runtime")]
+use crate::keys::SignerMode;
+use crate::keys::{KeyType, Observed};
+#[cfg(feature = "runtime")]
 use crate::statement::validate_atom;
 #[cfg(feature = "runtime")]
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
-/// Available OpenSSH signing routes; these are declarations, not attestations.
-#[cfg(feature = "runtime")]
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-#[serde(rename_all = "snake_case")]
-pub enum SignerMode {
-    /// Disposable software Ed25519 fixture.
-    Software,
-    /// YubiKey FIDO user-presence mode.
-    YubikeyTouch,
-    /// FIDO user verification (PIN or biometric), not PIN-specific evidence.
-    YubikeyUv,
-    /// FIDO signing without required presence.
-    YubikeyNoTouch,
-    /// Existing macOS native SK handle with Apple's measured provider.
-    MacosNative,
-}
 /// How a command may interact with a local operator.
 #[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,128 +36,6 @@ pub enum PromptMode {
     BatchFixture,
 }
 pub use crate::authenticator::AuthenticatorClass;
-/// OpenSSH key types Signet knows, and the one definition of their names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum KeyType {
-    /// RSA.
-    Rsa,
-    /// DSA, which current OpenSSH no longer implements.
-    Dsa,
-    /// ECDSA over a NIST curve.
-    Ecdsa,
-    /// Ed25519.
-    Ed25519,
-    /// FIDO ECDSA P-256.
-    EcdsaSk,
-    /// FIDO Ed25519.
-    Ed25519Sk,
-    /// FIDO ECDSA P-384.
-    Ecdsa384Sk,
-    /// ML-DSA-44 and Ed25519 composite.
-    Mldsa44Ed25519,
-    /// ML-DSA-87 and P-384 composite.
-    Mldsa87P384,
-}
-impl KeyType {
-    /// Every known key type.
-    pub const ALL: &'static [Self] = &[
-        Self::Rsa,
-        Self::Dsa,
-        Self::Ecdsa,
-        Self::Ed25519,
-        Self::EcdsaSk,
-        Self::Ed25519Sk,
-        Self::Ecdsa384Sk,
-        Self::Mldsa44Ed25519,
-        Self::Mldsa87P384,
-    ];
-    /// Name `ssh-keygen -t` selects this type by.
-    pub const fn keygen_name(self) -> &'static str {
-        match self {
-            Self::Rsa => "rsa",
-            Self::Dsa => "dsa",
-            Self::Ecdsa => "ecdsa",
-            Self::Ed25519 => "ed25519",
-            Self::EcdsaSk => "ecdsa-sk",
-            Self::Ed25519Sk => "ed25519-sk",
-            Self::Ecdsa384Sk => "ecdsa384-sk",
-            Self::Mldsa44Ed25519 => "mldsa44-ed25519",
-            Self::Mldsa87P384 => "mldsa87-p384",
-        }
-    }
-    /// Exact plain and certificate names accepted from a successful
-    /// `ssh-keygen -Y verify` record. Empty for a type no release implements.
-    #[implements("FR-003-AC-11")]
-    pub const fn verify_names(self) -> &'static [&'static str] {
-        match self {
-            Self::Rsa => &["RSA", "RSA-CERT"],
-            Self::Dsa => &["DSA", "DSA-CERT"],
-            Self::Ecdsa => &["ECDSA", "ECDSA-CERT"],
-            Self::Ed25519 => &["ED25519", "ED25519-CERT"],
-            Self::EcdsaSk => &["ECDSA-SK", "ECDSA-SK-CERT"],
-            Self::Ed25519Sk => &["ED25519-SK", "ED25519-SK-CERT"],
-            Self::Ecdsa384Sk => &["ECDSA384-SK", "ECDSA384-SK-CERT"],
-            Self::Mldsa44Ed25519 => &["MLDSA44-ED25519", "MLDSA44-ED25519-CERT"],
-            Self::Mldsa87P384 => &[],
-        }
-    }
-    #[cfg(feature = "runtime")]
-    const fn is_security_key(self) -> bool {
-        match self {
-            Self::EcdsaSk | Self::Ed25519Sk | Self::Ecdsa384Sk => true,
-            Self::Rsa
-            | Self::Dsa
-            | Self::Ecdsa
-            | Self::Ed25519
-            | Self::Mldsa44Ed25519
-            | Self::Mldsa87P384 => false,
-        }
-    }
-}
-/// What the selected `ssh-keygen` was observed to do with a key type. Support
-/// means the tool recognizes the type, not that a FIDO provider or device works.
-#[cfg(feature = "runtime")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeySupport {
-    /// The tool recognized the type.
-    Supported,
-    /// The tool refused the type by name.
-    Unsupported,
-    /// The tool answered with neither.
-    Undetermined,
-}
-/// An option no FIDO enrollment accepts, so a probe stops before any provider loads.
-#[cfg(feature = "runtime")]
-const PROBE_OPTION: &str = "signet-probe";
-#[cfg(feature = "runtime")]
-#[implements("FR-005-AC-6")]
-fn classify_probe(key_type: KeyType, exit: Option<i32>, stderr: &[u8]) -> KeySupport {
-    if matches!(exit, None | Some(0)) {
-        return KeySupport::Undetermined;
-    }
-    let text = String::from_utf8_lossy(stderr);
-    let unknown = format!("unknown key type {}", key_type.keygen_name());
-    if text.lines().any(|line| line == unknown) {
-        return KeySupport::Unsupported;
-    }
-    let refused_option =
-        format!("Option \"{PROBE_OPTION}\" is unsupported for FIDO authenticator enrollment");
-    let recognized = text.lines().any(|line| {
-        if key_type.is_security_key() {
-            line == refused_option
-        } else {
-            line.starts_with("Saving key \"") && line.contains("\" failed: ")
-        }
-    });
-    if recognized {
-        KeySupport::Supported
-    } else {
-        KeySupport::Undetermined
-    }
-}
 #[cfg(feature = "runtime")]
 impl SignerMode {
     /// Key type this mode generates; an imported identity has none.
@@ -488,11 +354,11 @@ impl OpenSsh {
     /// one into a directory that does not exist. Writes no key, loads no FIDO
     /// provider and never prompts.
     #[implements("FR-005-AC-6")]
-    pub fn key_type_support(&self, key_type: KeyType) -> Result<KeySupport> {
+    pub fn key_type_support(&self, key_type: KeyType) -> Result<TypeRecognition> {
         let directory = tempfile::tempdir().map_err(Error::io_at(ErrorLayer::Tool))?;
         let command = self.probe_command(key_type, directory.path());
         let (exit, _, stderr) = self.capture(command)?;
-        Ok(classify_probe(key_type, exit, &stderr))
+        Ok(classify_type(key_type, exit, &stderr))
     }
     #[implements("FR-005-AC-6")]
     fn probe_command(&self, key_type: KeyType, directory: &Path) -> Command {
@@ -517,11 +383,11 @@ impl OpenSsh {
         let name = key_type.keygen_name();
         let path = self.path.display();
         let message = match self.key_type_support(key_type)? {
-            KeySupport::Supported => return Ok(()),
-            KeySupport::Unsupported => {
+            TypeRecognition::Recognized => return Ok(()),
+            TypeRecognition::Refused => {
                 format!("selected ssh-keygen {path} does not support key type {name}")
             }
-            KeySupport::Undetermined => {
+            TypeRecognition::Unanswered => {
                 format!(
                     "selected ssh-keygen {path} gave no evidence of support for key type {name}"
                 )
@@ -904,7 +770,7 @@ mod tests {
 
     use ix_trace_rs::trace;
 
-    use super::{classify_probe, KeySupport, KeyType, OpenSsh, PromptMode, SignerMode};
+    use super::{KeyType, OpenSsh, PromptMode, SignerMode};
     use crate::ErrorCode;
 
     #[test]
@@ -933,72 +799,6 @@ mod tests {
             }
         }
         assert_eq!(SignerMode::MacosNative.key_type(), None);
-    }
-
-    #[test]
-    #[trace("FR-005-AC-6")]
-    fn probe_support_needs_positive_evidence_from_the_tool() {
-        let option =
-            b"Option \"signet-probe\" is unsupported for FIDO authenticator enrollment\r\n";
-        let saving = b"Saving key \"/x/absent/key\" failed: No such file or directory\n";
-        for (key_type, exit, stderr, expected) in [
-            (
-                KeyType::Ed25519Sk,
-                Some(255),
-                option.as_slice(),
-                KeySupport::Supported,
-            ),
-            (
-                KeyType::Mldsa44Ed25519,
-                Some(1),
-                saving.as_slice(),
-                KeySupport::Supported,
-            ),
-            (
-                KeyType::Ecdsa384Sk,
-                Some(255),
-                b"unknown key type ecdsa384-sk\n".as_slice(),
-                KeySupport::Unsupported,
-            ),
-            // Evidence for the other family of types does not count.
-            (
-                KeyType::Ed25519Sk,
-                Some(1),
-                saving.as_slice(),
-                KeySupport::Undetermined,
-            ),
-            (
-                KeyType::Ed25519,
-                Some(255),
-                option.as_slice(),
-                KeySupport::Undetermined,
-            ),
-            (
-                KeyType::Ed25519,
-                Some(0),
-                saving.as_slice(),
-                KeySupport::Undetermined,
-            ),
-            (
-                KeyType::Ed25519,
-                None,
-                saving.as_slice(),
-                KeySupport::Undetermined,
-            ),
-            (
-                KeyType::Ed25519,
-                Some(1),
-                b"".as_slice(),
-                KeySupport::Undetermined,
-            ),
-        ] {
-            assert_eq!(
-                classify_probe(key_type, exit, stderr),
-                expected,
-                "{key_type:?} {exit:?} {}",
-                String::from_utf8_lossy(stderr)
-            );
-        }
     }
 
     #[test]
@@ -1118,19 +918,47 @@ pub fn signature_path(payload: &Path) -> PathBuf {
 /// Unique successful stdout fingerprint, generalized from EA's git-only observer.
 #[implements("FR-003-AC-2", "FR-003-AC-11")]
 pub fn successful_fingerprint(stdout: &[u8], principal: &str, namespace: &str) -> Option<String> {
+    let prefix = format!("Good \"{namespace}\" signature for {principal} with ");
+    let (_, fingerprint) = signing_key(stdout, &prefix)?;
+    Some(fingerprint.to_owned())
+}
+/// The key of the one successful record that starts with `prefix`; a second
+/// success line of any form makes the output ambiguous.
+fn signing_key<'output>(stdout: &'output [u8], prefix: &str) -> Option<(KeyType, &'output str)> {
     let text = std::str::from_utf8(stdout).ok()?;
     let mut records = text.lines().filter(|line| line.starts_with("Good "));
     let record = records.next()?;
     if records.next().is_some() {
         return None;
     }
-    let prefix = format!("Good \"{namespace}\" signature for {principal} with ");
-    let (algorithm, fingerprint) = record.strip_prefix(&prefix)?.split_once(" key ")?;
-    let known = KeyType::ALL
-        .iter()
-        .any(|key_type| key_type.verify_names().contains(&algorithm));
-    if !known || !is_fingerprint(fingerprint) {
-        return None;
+    let (name, fingerprint) = record.strip_prefix(prefix)?.split_once(" key ")?;
+    let key_type = KeyType::from_verify_name(name)?;
+    is_fingerprint(fingerprint).then_some((key_type, fingerprint))
+}
+/// The key a successful `-Y check-novalidate` run names, trusted or not. Its
+/// key type and fingerprint are the observed ones of that signature.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckRecord {
+    key_type: Observed<KeyType>,
+    fingerprint: Observed<String>,
+}
+impl CheckRecord {
+    /// Read the standard output of a check run that exited successfully.
+    #[implements("FR-003-AC-11")]
+    pub fn parse(stdout: &[u8], namespace: &str) -> Option<Self> {
+        let prefix = format!("Good \"{namespace}\" signature with ");
+        let (key_type, fingerprint) = signing_key(stdout, &prefix)?;
+        Some(Self {
+            key_type: Observed::new(key_type),
+            fingerprint: Observed::new(fingerprint.to_owned()),
+        })
     }
-    Some(fingerprint.to_owned())
+    /// Observed key type.
+    pub const fn key_type(&self) -> Observed<KeyType> {
+        self.key_type
+    }
+    /// Observed key fingerprint.
+    pub const fn fingerprint(&self) -> &Observed<String> {
+        &self.fingerprint
+    }
 }

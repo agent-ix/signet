@@ -180,7 +180,7 @@ fn recovered_enrollment_can_publish_without_creating_another_key() {
     let mut enrollment = ix_signet::workflow::begin_enrollment(
         &fixture.root,
         &fixture.tool,
-        ix_signet::openssh::SignerMode::Software,
+        ix_signet::keys::SignerMode::Software,
         "operator",
     )
     .unwrap();
