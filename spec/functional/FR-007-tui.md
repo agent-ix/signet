@@ -32,6 +32,7 @@ While an interactive terminal is available, Signet SHALL guide the operator with
 | FR-007-AC-12 | The terminal view uses the same selected home, tool, policy directory and verifier policy sources as the command line, `--policy` included, and builds the tool when an operation needs it. | Test |
 | FR-007-AC-13 | Ctrl-C leaves from dashboard, choice, field and confirmation states without typing a character or changing durable state. During a working state it is held until the core operation returns and then leaves; during a handoff it reaches the child. | Test |
 | FR-007-AC-14 | The report after an attempt is optional: Back records unknown, and the view goes on to what the core offers next without losing the attempt's refusal. | Test |
+| FR-007-AC-15 | The result of a terminal enrollment shows the principal and, for each published key in key order, its role and fingerprint. | Test |
 
 ## Dependencies
 
