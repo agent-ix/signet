@@ -161,13 +161,11 @@ fn us001_interrupted_dual_signing_is_resumed_tui() {
     );
     signer.script(&Scenario::default());
     menu(&mut view, STATUS);
-    // The sessions are listed by id; choose the signing one.
-    let screen = view.see("Choose a session");
-    let first_is_sign = screen
-        .lines()
-        .find(|line| line.contains(" · "))
-        .is_some_and(|line| line.contains("sign · "));
-    view.send(&down(usize::from(!first_is_sign)));
+    // The sessions are listed by random id: find the signing one's row.
+    view.step(
+        "Choose a session",
+        &down(row_in(&signer, "observed_failure")),
+    );
     view.step("Retry: return the attempt", ENTER);
     view.step("Retry this signing session", ENTER);
     view.see("partially_signed");
