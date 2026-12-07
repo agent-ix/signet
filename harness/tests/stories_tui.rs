@@ -322,21 +322,12 @@ fn every_goal_completes_from_the_view() {
     view.see("Signer enrolled");
     // Hand the enrollment over.
     let public = signer.path("public.json");
-    menu(&mut view, TRUST);
-    view.step("Hand a public enrollment over", ENTER);
-    view.step("Fresh public enrollment output path", &typed(text(&public)));
-    view.see("Public enrollment written");
+    export_enrollment(&mut view, &public);
     // Create a request, import and sign it, write the response.
     let request = signer.path("request.json");
     create_request(&mut view, Some(&public), &request);
     let response = signer.path("response.json");
-    menu(&mut view, SIGN);
-    view.step("Choose what to sign", ENTER);
-    view.step("Request file path", &typed(text(&request)));
-    sign_step(&mut view, None);
-    view.step("Signed and verified", ENTER);
-    view.step("Fresh Response output path", &typed(text(&response)));
-    view.see("Response written");
+    sign_file(&mut view, &request, &response);
     // Export evidence of it.
     let evidence = signer.path("evidence.json");
     menu(&mut view, EXPORT);
@@ -352,49 +343,16 @@ fn every_goal_completes_from_the_view() {
     let receiver = Installation::new();
     let policy = receiver.path("receiver-policy");
     let mut view = launch(&receiver, &["--policy", text(&policy)]);
-    menu(&mut view, TRUST);
-    view.step("Hand a public enrollment over", &down(1));
-    view.step("Public enrollment file path", &typed(text(&public)));
-    view.step(
-        FINGERPRINT_FIELD,
-        &typed(&enrollment.keys().primary().fingerprint),
-    );
-    view.step("Expected signer mode", &down(1));
-    view.step("Expected declared class", &down(1));
-    view.step("Is a companion key expected?", ENTER);
-    view.step("Trust these keys", ENTER);
+    preview_import(&mut view, &public, &enrollment.keys().primary().fingerprint);
+    view.send(ENTER);
     view.see("Signer trusted");
-    for (receipt, accepted) in [(1, "no"), (0, "yes")] {
-        menu(&mut view, VERIFY);
-        view.step("Public response JSON file path", &typed(text(&response)));
-        view.step("Independently expected audience", ENTER);
-        view.step("How should it be verified?", &down(receipt));
-        let screen = view.see("INDEPENDENT CHECKS");
-        let row = screen
-            .lines()
-            .find(|line| line.contains("Accepted"))
-            .unwrap();
-        assert!(row.contains(accepted), "{screen}");
-    }
+    assert!(!verify_file(&mut view, &response, REEVALUATE));
+    assert!(verify_file(&mut view, &response, ACCEPT));
     view.send(ESCAPE);
     assert!(view.ended());
 
     // A request from the command line, a failure, then retry and archive.
-    let source = signer.path("statement.json");
-    std::fs::write(
-        &source,
-        serde_json::to_vec(&support::statement(&signer.enrollment(), 600)).unwrap(),
-    )
-    .unwrap();
-    let from_cli = signer.path("cli-request.json");
-    let (code, _) = signer.signet_json(&[
-        "request",
-        "--statement",
-        text(&source),
-        "--output",
-        text(&from_cli),
-    ]);
-    assert_eq!(code, Some(0));
+    let from_cli = requested(&signer, "cli");
     signer.script(&Scenario {
         device: Device::Absent,
         ..Scenario::default()
@@ -406,32 +364,17 @@ fn every_goal_completes_from_the_view() {
     view.step("Review the exact request", ENTER);
     view.step("Report your interaction", ENTER);
     view.see("attempt_failed/");
-    let failed = workflow::list(&signer.sessions())
-        .unwrap()
-        .into_iter()
-        .position(|entry| {
-            entry
-                .summary
-                .is_some_and(|summary| summary.stage_name() == "observed_failure")
-        })
-        .unwrap();
     menu(&mut view, STATUS);
-    view.step("Choose a session", &down(failed));
+    view.step(
+        "Choose a session",
+        &down(row_in(&signer, "observed_failure")),
+    );
     view.step("Retry: return the attempt", ENTER);
     view.step("Retry this signing session", ENTER);
     view.see("not_started");
     let before = workflow::list(&signer.sessions()).unwrap();
-    let retried = before
-        .iter()
-        .position(|entry| {
-            entry
-                .summary
-                .as_ref()
-                .is_some_and(|summary| summary.stage_name() == "not_started")
-        })
-        .unwrap();
     menu(&mut view, STATUS);
-    view.step("Choose a session", &down(retried));
+    view.step("Choose a session", &down(row_in(&signer, "not_started")));
     // Sign, then Archive.
     view.step("Archive: move it out", &down(1));
     view.step("Archive this session", ENTER);
@@ -442,4 +385,251 @@ fn every_goal_completes_from_the_view() {
         workflow::list(&signer.sessions()).unwrap().len(),
         before.len() - 1
     );
+}
+
+/// Export the signer's public enrollment from a launched view.
+fn export_enrollment(view: &mut ViewDriver, output: &Path) {
+    menu(view, TRUST);
+    view.step("Hand a public enrollment over", ENTER);
+    view.step("Fresh public enrollment output path", &typed(text(output)));
+    view.see("Public enrollment written");
+}
+/// Import a touch key's public enrollment, up to its preview.
+fn preview_import(view: &mut ViewDriver, public: &Path, fingerprint: &str) {
+    menu(view, TRUST);
+    view.step("Hand a public enrollment over", &down(1));
+    view.step("Public enrollment file path", &typed(text(public)));
+    view.step(FINGERPRINT_FIELD, &typed(fingerprint));
+    view.step("Expected signer mode", &down(1));
+    view.step("Expected declared class", &down(1));
+    view.step("Is a companion key expected?", ENTER);
+    view.see("Trust these keys");
+}
+/// Import and sign a request file with a touch key and write its Response.
+fn sign_file(view: &mut ViewDriver, request: &Path, response: &Path) {
+    menu(view, SIGN);
+    view.step("Choose what to sign", ENTER);
+    view.step("Request file path", &typed(text(request)));
+    sign_step(view, None);
+    view.step("Signed and verified", ENTER);
+    view.step("Fresh Response output path", &typed(text(response)));
+    view.see("Response written");
+}
+/// Verify from the view; whether the screen says it was accepted.
+fn verify_file(view: &mut ViewDriver, response: &Path, receipt: usize) -> bool {
+    menu(view, VERIFY);
+    view.step("Public response JSON file path", &typed(text(response)));
+    view.step("Independently expected audience", ENTER);
+    view.step("How should it be verified?", &down(receipt));
+    let screen = view.see("INDEPENDENT CHECKS");
+    let row = screen
+        .lines()
+        .find(|line| line.contains("Accepted"))
+        .unwrap();
+    row.contains("yes")
+}
+const ACCEPT: usize = 0;
+const REEVALUATE: usize = 1;
+/// The row of the listed session in `stage`.
+fn row_in(installation: &Installation, stage: &str) -> usize {
+    workflow::list(&installation.sessions())
+        .unwrap()
+        .into_iter()
+        .position(|entry| {
+            entry
+                .summary
+                .is_some_and(|summary| summary.stage_name() == stage)
+        })
+        .unwrap()
+}
+/// A request file for the signer, made by the command line.
+fn requested(signer: &Installation, name: &str) -> std::path::PathBuf {
+    let source = signer.path(&format!("{name}-statement.json"));
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&support::statement(&signer.enrollment(), 600)).unwrap(),
+    )
+    .unwrap();
+    let request = signer.path(&format!("{name}-request.json"));
+    let (code, value) = signer.signet_json(&[
+        "request",
+        "--statement",
+        text(&source),
+        "--output",
+        text(&request),
+    ]);
+    assert_eq!(code, Some(0), "{value}");
+    request
+}
+fn quit(mut view: ViewDriver) {
+    view.send(ESCAPE);
+    assert!(view.ended());
+}
+
+/// US-002 from the view.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-005-AC-6", "FR-007-AC-12", "FR-007-AC-9")]
+fn us002_setup_reports_each_route_tui() {
+    let installation = Installation::new();
+    let mut view = launch(&installation, &[]);
+    view.see("Not configured");
+    menu(&mut view, 0);
+    let screen = view.see("SSH-KEYGEN KEY TYPES");
+    for key_type in ["ed25519-sk", "ecdsa-sk", "mldsa44-ed25519"] {
+        let row = screen.lines().find(|line| line.contains(key_type)).unwrap();
+        assert!(row.contains("Available"), "{screen}");
+    }
+    quit(view);
+    assert!(!installation.path("home").exists());
+}
+
+/// US-005 from the view: a host with no signer, from a public enrollment file.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-004-AC-23", "FR-007-AC-11")]
+fn us005_request_on_a_host_with_no_signer_tui() {
+    let signer = enrolled(false);
+    let public = signer.path("public.json");
+    workflow::export_trust(&signer.policy(), &public).unwrap();
+    let requester = Installation::new();
+    let request = requester.path("request.json");
+    let mut view = launch(&requester, &[]);
+    create_request(&mut view, Some(&public), &request);
+    quit(view);
+    assert!(request.exists());
+    assert!(!requester.path("home/sessions").exists());
+    let response = signer.path("response.json");
+    let mut view = launch(&signer, &[]);
+    sign_file(&mut view, &request, &response);
+    quit(view);
+}
+
+/// US-006 from the view: import, sign, and write the response twice.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-006-AC-8", "FR-007-AC-11")]
+fn us006_import_sign_and_write_the_response_again_tui() {
+    let signer = enrolled(false);
+    let request = requested(&signer, "again");
+    let (first, again) = (signer.path("first.json"), signer.path("again.json"));
+    let mut view = launch(&signer, &[]);
+    sign_file(&mut view, &request, &first);
+    menu(&mut view, EXPORT);
+    view.step("Choose a session to export", ENTER);
+    view.step("What should be written?", ENTER);
+    view.step("Fresh public output path", &typed(text(&again)));
+    view.see("Public artifact exported");
+    quit(view);
+    let read = |path: &Path| {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap()
+    };
+    assert_eq!(read(&first), read(&again));
+}
+
+/// US-007 from the view: re-evaluation accepts nothing, acceptance is once.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-002-AC-2", "FR-017-AC-6", "FR-006-AC-10")]
+fn us007_accept_once_and_reevaluate_tui() {
+    let signer = enrolled(false);
+    let request = requested(&signer, "accept");
+    let response = signer.path("response.json");
+    let mut view = launch(&signer, &[]);
+    sign_file(&mut view, &request, &response);
+    assert!(!verify_file(&mut view, &response, REEVALUATE));
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    menu(&mut view, VERIFY);
+    view.step("Public response JSON file path", &typed(text(&response)));
+    view.step("Independently expected audience", ENTER);
+    view.step("How should it be verified?", ENTER);
+    view.see("/replay: ");
+    quit(view);
+}
+
+/// US-008 from the view.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-008-AC-1", "FR-008-AC-2", "FR-007-AC-10")]
+fn us008_export_public_evidence_tui() {
+    let signer = enrolled(false);
+    let mut view = launch(&signer, &[]);
+    // An enrollment has nothing to export.
+    menu(&mut view, EXPORT);
+    view.see("No session has a result to export");
+    let request = requested(&signer, "evidence");
+    sign_file(&mut view, &request, &signer.path("response.json"));
+    let evidence = signer.path("evidence.json");
+    menu(&mut view, EXPORT);
+    view.step("Choose a session to export", ENTER);
+    view.step("What should be written?", &down(1));
+    view.step("Fresh public output path", &typed(text(&evidence)));
+    view.see("Public artifact exported");
+    quit(view);
+    let written = std::fs::read_to_string(&evidence).unwrap();
+    assert!(written.contains("signature_digest"));
+    assert!(!written.contains(text(&signer.path(""))));
+}
+
+/// US-009 from the view: a failed attempt is listed, retried and archived.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-10", "FR-004-AC-21", "FR-004-AC-22")]
+fn us009_list_retry_and_archive_tui() {
+    let signer = enrolled(false);
+    let request = requested(&signer, "recover");
+    signer.script(&Scenario {
+        device: Device::Absent,
+        ..Scenario::default()
+    });
+    let mut view = launch(&signer, &[]);
+    menu(&mut view, SIGN);
+    view.step("Choose what to sign", ENTER);
+    view.step("Request file path", &typed(text(&request)));
+    sign_step(&mut view, None);
+    view.see("attempt_failed/");
+    menu(&mut view, STATUS);
+    view.step(
+        "Choose a session",
+        &down(row_in(&signer, "observed_failure")),
+    );
+    view.step("Retry: return the attempt", ENTER);
+    view.step("Retry this signing session", ENTER);
+    view.see("not_started");
+    menu(&mut view, STATUS);
+    view.step("Choose a session", &down(row_in(&signer, "not_started")));
+    // The offers are Sign, then Archive.
+    view.step("Archive: move it out", &down(1));
+    view.step("Archive this session", ENTER);
+    view.see("Session archived");
+    quit(view);
+    assert_eq!(workflow::list(&signer.sessions()).unwrap().len(), 1);
+}
+
+/// US-010 from the view: export, preview, import, and verify as the receiver.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-014-AC-1", "FR-014-AC-2", "FR-014-AC-5", "FR-007-AC-12")]
+fn us010_trust_hand_over_tui() {
+    let signer = enrolled(false);
+    let public = signer.path("public.json");
+    let request = requested(&signer, "handed");
+    let response = signer.path("response.json");
+    let mut view = launch(&signer, &[]);
+    export_enrollment(&mut view, &public);
+    sign_file(&mut view, &request, &response);
+    quit(view);
+    let receiver = Installation::new();
+    let policy = receiver.path("receiver-policy");
+    let mut view = launch(&receiver, &["--policy", text(&policy)]);
+    preview_import(
+        &mut view,
+        &public,
+        &signer.enrollment().primary().public.fingerprint,
+    );
+    assert!(!policy.exists(), "the preview wrote something");
+    view.send(ENTER);
+    view.see("Signer trusted");
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    quit(view);
 }
