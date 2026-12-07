@@ -493,7 +493,13 @@ fn imported(fixture: &common::Fixture, home: &Path) -> uuid::Uuid {
 /// PM-150 and PM-152: a menu action runs through choices, a field, a
 /// confirmation and the handoff to OpenSSH, and back to a result.
 #[test]
-#[trace("FR-007-AC-1", "FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-10")]
+#[trace(
+    "FR-007-AC-1",
+    "FR-007-AC-3",
+    "FR-007-AC-4",
+    "FR-007-AC-10",
+    "FR-007-AC-15"
+)]
 fn a_menu_action_runs_through_input_confirmation_and_handoff() {
     let directory = tempfile::tempdir().unwrap();
     let home = home_of(&directory);
@@ -505,7 +511,19 @@ fn a_menu_action_runs_through_input_confirmation_and_handoff() {
     view.step("Continue to OpenSSH", ENTER);
     view.prompt("Enter passphrase", &typed(PASSPHRASE));
     view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
-    view.step("Signer enrolled", ESCAPE);
+    let screen = view.see("Signer enrolled");
+    let enrolled = ix_signet::workflow::signer_enrollment(&ix_signet::identity::LocalPolicy::new(
+        &home.join("policy"),
+    ))
+    .unwrap();
+    let fingerprint = &enrolled.keys().primary().fingerprint;
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("Primary fingerprint") && line.contains(fingerprint)),
+        "{screen}"
+    );
+    view.send(ESCAPE);
     assert!(view.ended());
     assert!(matches!(
         ix_signet::workflow::policy_overview(&ix_signet::identity::LocalPolicy::new(
