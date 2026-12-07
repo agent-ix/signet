@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 use super::*;
+use ix_signet::acceptance::SelectedPolicy;
 use ix_signet::{
     enrollment::{EnrolledKey, Enrollment, PublicKey},
     identity::IdentitySnapshot,
@@ -133,16 +134,20 @@ fn stock_openssh_uses_one_agent_grant_and_software_callback() {
     );
     let verification = &fixture.session.record().verification.as_ref().unwrap();
     assert!(verification.signature_valid && verification.principal_trusted);
-    let evidence = workflow::export(&mut fixture.session, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(
-        evidence.verification.declared_class,
-        Some(AuthenticatorClass::Software)
-    );
-    assert_eq!(evidence.verification.user_present, None);
-    assert_eq!(evidence.verification.user_verified, None);
-    assert!(
-        !evidence.verification.helper_enrollment_trusted && !evidence.verification.trusted_display
-    );
+    let evidence = workflow::export(
+        &mut fixture.session,
+        &fixture.tool,
+        &fixture.policy,
+        &SelectedPolicy::built_in().unwrap(),
+    )
+    .unwrap();
+    let signature = &evidence.verification.signatures()[0];
+    assert_eq!(signature.declared_class, AuthenticatorClass::Software);
+    assert_eq!(signature.user_present, None);
+    assert_eq!(signature.user_verified, None);
+    let verdict = serde_json::to_value(&evidence.verification).unwrap();
+    assert_eq!(verdict["helper_enrollment_trusted"], false);
+    assert_eq!(verdict["trusted_display"], false);
 }
 
 #[test]

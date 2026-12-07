@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Private, locked, atomic session storage and verifier-owned nonce consumption.
+//! Private, locked, atomic session storage.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -895,113 +895,4 @@ pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<File> {
         )
     })?;
     Ok(file)
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReplayEntry {
-    key: String,
-    expires_at: u64,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReplayRecord {
-    version: u32,
-    high_water: u64,
-    entries: Vec<ReplayEntry>,
-}
-/// Durable local replay store; verifier-owned path, never chosen by a request.
-pub struct ReplayStore {
-    directory: PathBuf,
-}
-impl ReplayStore {
-    /// Select private storage for one verifier's accepted nonces.
-    pub fn new(directory: &Path) -> Result<Self> {
-        private_dir(directory, ErrorLayer::Replay)?;
-        Ok(Self {
-            directory: directory.to_owned(),
-        })
-    }
-    /// Atomically consume a valid single-use statement after signature/trust checks.
-    #[implements("FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
-    pub fn consume(&self, request: &Request, audience: &str, now: u64) -> Result<()> {
-        let statement = request.statement();
-        statement.check_policy(audience, now)?;
-        if !statement.fields().purpose.single_use() {
-            return Ok(());
-        }
-        let _lock = lock_file(&self.directory.join("lock"), ErrorLayer::Replay)?;
-        let path = self.directory.join("nonces.json");
-        let mut record: ReplayRecord = if path.exists() {
-            decode(
-                &read_private(&path, ErrorLayer::Replay)?,
-                ErrorLayer::Replay,
-            )?
-        } else {
-            ReplayRecord {
-                version: 1,
-                high_water: 0,
-                entries: Vec::new(),
-            }
-        };
-        if record.version != 1
-            || record.entries.len() > 8192
-            || record.high_water > crate::statement::MAX_TIME
-            || record.entries.iter().any(|e| {
-                !crate::statement::is_digest(&e.key)
-                    || e.expires_at == 0
-                    || e.expires_at > crate::statement::MAX_TIME
-            })
-        {
-            return Err(Error::new(
-                ErrorCode::Invalid,
-                ErrorLayer::Replay,
-                "replay store version or bound invalid",
-            ));
-        }
-        if now < record.high_water {
-            return Err(Error::new(
-                ErrorCode::Policy,
-                ErrorLayer::Replay,
-                "receiver clock precedes replay high-water",
-            ));
-        }
-        record.entries.retain(|entry| entry.expires_at > now);
-        let s = request.statement().fields();
-        let key = digest(&crate::statement::canonical(&(
-            s.purpose.namespace(),
-            &s.audience,
-            &s.principal,
-            &s.nonce,
-        ))?);
-        if record.entries.iter().any(|entry| entry.key == key) {
-            return Err(Error::new(
-                ErrorCode::Replay,
-                ErrorLayer::Replay,
-                "nonce has already been accepted",
-            ));
-        }
-        if record.entries.len() >= 8192 {
-            return Err(Error::new(
-                ErrorCode::Oversized,
-                ErrorLayer::Replay,
-                "replay store full; wait for expiry",
-            ));
-        }
-        record.entries.push(ReplayEntry {
-            key,
-            expires_at: s.expires_at.ok_or_else(|| {
-                Error::new(
-                    ErrorCode::Policy,
-                    ErrorLayer::Request,
-                    "single-use expiry missing",
-                )
-            })?,
-        });
-        record.high_water = now;
-        atomic_write(
-            &path,
-            &serde_json::to_vec(&record).map_err(Error::json_at(ErrorLayer::Replay))?,
-            ErrorLayer::Replay,
-        )
-    }
 }

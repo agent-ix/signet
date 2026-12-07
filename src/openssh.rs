@@ -640,7 +640,7 @@ impl OpenSsh {
             ));
         }
         if let Some(key_type) = expected_key_type {
-            self.require_key_type(key_type)?;
+            self.recognize(key_type)?;
         }
         let mut observation =
             self.observe_raw(payload, signature, namespace, principal, allowed_signers)?;

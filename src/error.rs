@@ -199,6 +199,8 @@ pub enum Machine {
     KeyCapability,
     /// The acceptance machine.
     Acceptance,
+    /// The nonce machine.
+    Nonce,
 }
 /// A (state, event) pair a machine declares no transition for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,6 +218,7 @@ impl From<UndeclaredTransition> for Error {
         let layer = match undeclared.machine {
             Machine::KeyCapability => ErrorLayer::Tool,
             Machine::Acceptance => ErrorLayer::Request,
+            Machine::Nonce => ErrorLayer::Replay,
         };
         Self::new(
             ErrorCode::Interrupted,

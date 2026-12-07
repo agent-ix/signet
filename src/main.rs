@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
@@ -14,13 +13,15 @@ use ix_cli_kit::{
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
 use ix_signet::{
+    acceptance::{self, AcceptanceVerdict, PolicySources, SystemClock},
     enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
     identity::{LocalPolicy, NativeImport},
     keys::SignerMode,
     openssh::{OpenSsh, PromptMode},
-    session::{self, OperatorAction, ReplayStore, Session, SessionRecord},
+    replay::ReplayStore,
+    session::{self, OperatorAction, Session, SessionRecord},
     statement::{self, Profile, Request, Response, Statement},
-    workflow::{self, EvidenceExport, PublicVerification, SetupReport},
+    workflow::{self, EvidenceExport, SetupReport},
     Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
@@ -52,6 +53,9 @@ struct Cli {
     /// Selected ssh-keygen (flag > SIGNET_KEYGEN > config > /usr/bin/ssh-keygen).
     #[arg(long, global = true)]
     keygen: Option<PathBuf>,
+    /// Verifier policy file (flag > SIGNET_VERIFIER_POLICY > config > built in).
+    #[arg(long, global = true)]
+    verifier_policy: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -154,10 +158,12 @@ enum EvidenceCommand {
 struct FileConfig {
     home: Option<PathBuf>,
     keygen: Option<PathBuf>,
+    verifier_policy: Option<PathBuf>,
 }
 struct Settings {
     home: PathBuf,
     tool: PathBuf,
+    verifier: PolicySources,
 }
 #[derive(Serialize)]
 struct SessionSummary {
@@ -206,7 +212,7 @@ enum Output {
     Enrollment(EnrollmentResult),
     Request(RequestResult),
     Response(Response),
-    Verification(PublicVerification),
+    Verification(Box<AcceptanceVerdict>),
     Session(SessionSummary),
     Sessions(Vec<SessionSummary>),
     Evidence(EvidenceExport),
@@ -272,7 +278,16 @@ fn settings(cli: &Cli) -> Result<Settings> {
         }),
     )
     .value;
-    Ok(Settings { home, tool })
+    let verifier = PolicySources {
+        flag: cli.verifier_policy.clone(),
+        environment: std::env::var_os("SIGNET_VERIFIER_POLICY").map(PathBuf::from),
+        config: file.verifier_policy,
+    };
+    Ok(Settings {
+        home,
+        tool,
+        verifier,
+    })
 }
 fn policy(home: &Path, selected: &Option<PathBuf>) -> LocalPolicy {
     LocalPolicy::new(selected.as_deref().unwrap_or(&home.join("policy")))
@@ -457,31 +472,24 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
             policy: selected,
         } => {
             let response = Response::decode(&session::read_bounded(path, ErrorLayer::Request)?)?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| {
-                    Error::new(
-                        ErrorCode::Policy,
-                        ErrorLayer::Replay,
-                        "system clock precedes epoch",
-                    )
-                })?
-                .as_secs();
+            let verifier = settings.verifier.select()?;
+            let receiver = policy(&settings.home, selected).receiver()?;
             let replay = ReplayStore::new(&settings.home.join("replay"))?;
-            let report = workflow::verify(
+            let verdict = acceptance::accept(
                 &response,
-                &tool,
-                &policy(&settings.home, selected),
+                &receiver,
+                &verifier,
                 audience,
-                now,
+                &SystemClock,
+                &tool,
                 &replay,
             )?;
-            let outcome = if report.accepted {
+            let outcome = if verdict.accepted() {
                 Outcome::Ok
             } else {
                 Outcome::Partial
             };
-            Ok((Output::Verification(report), outcome))
+            Ok((Output::Verification(Box::new(verdict)), outcome))
         }
         Commands::Status { session: id } => {
             if let Some(id) = id {
@@ -538,8 +546,12 @@ fn execute_command(cli: &Cli, settings: &Settings) -> Result<(Output, Outcome)> 
                 },
         } => {
             let mut session = Session::open(&root, *id)?;
-            let evidence =
-                workflow::export(&mut session, &tool, &policy(&settings.home, selected))?;
+            let evidence = workflow::export(
+                &mut session,
+                &tool,
+                &policy(&settings.home, selected),
+                &settings.verifier.select()?,
+            )?;
             write_output(output, &evidence)?;
             Ok((Output::Evidence(evidence), Outcome::Ok))
         }
@@ -596,7 +608,11 @@ fn main() -> std::process::ExitCode {
                 && streams::stderr_is_terminal()
                 && std::env::var("TERM").is_ok_and(|v| v != "dumb")
             {
-                ix_signet::tui::run(&settings.home, &OpenSsh::new(&settings.tool)?)?;
+                ix_signet::tui::run(
+                    &settings.home,
+                    &OpenSsh::new(&settings.tool)?,
+                    &settings.verifier,
+                )?;
                 return Ok(Outcome::Ok);
             }
             let mut help = Vec::new();

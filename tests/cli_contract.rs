@@ -158,6 +158,8 @@ fn file_routed_software_workflow_accepts_once_and_refuses_replay() {
     let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(value["accepted"], true);
     assert_eq!(value["trusted_display"], false);
+    assert_eq!(value["grade"], "approved");
+    assert_eq!(value["policy"]["source"], "built_in");
     let replay = command(fixture.directory.path())
         .args([
             "--json",

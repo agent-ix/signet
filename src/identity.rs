@@ -201,6 +201,15 @@ impl ReceiverEnrollment {
             allowed_signers,
         })
     }
+    /// The facts a signer's own policy states.
+    pub(crate) fn of_signer(snapshot: &IdentitySnapshot) -> Result<Self> {
+        let enrollment = &snapshot.enrollment;
+        Self::new(
+            enrollment.principal(),
+            enrollment.keys().iter().map(|key| &key.public),
+            snapshot.allowed_signers.clone(),
+        )
+    }
     /// The enrolled principal.
     pub fn principal(&self) -> &str {
         &self.principal
@@ -418,14 +427,7 @@ impl LocalPolicy {
     #[implements("FR-005-AC-3")]
     pub fn receiver(&self) -> Result<ReceiverEnrollment> {
         match self.locked_state()? {
-            PolicyState::Configured(snapshot) => {
-                let enrollment = &snapshot.enrollment;
-                ReceiverEnrollment::new(
-                    enrollment.principal(),
-                    enrollment.keys().iter().map(|key| &key.public),
-                    snapshot.allowed_signers.clone(),
-                )
-            }
+            PolicyState::Configured(snapshot) => ReceiverEnrollment::of_signer(&snapshot),
             PolicyState::Verifier(snapshot) => ReceiverEnrollment::new(
                 snapshot.enrollment.principal(),
                 snapshot.enrollment.keys().iter(),

@@ -17,12 +17,15 @@ use ix_trace_rs::implements;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
+use crate::acceptance::{self, PolicySources, SystemClock};
 use crate::capability::TypeRecognition;
 use crate::enrollment::{EnrollmentPlan, KeyRequest};
+use crate::grading::{Grade, SignatureObservation};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
 use crate::keys::SignerMode;
 use crate::openssh::{OpenSsh, PromptMode};
-use crate::session::{self, OperatorAction, ReplayStore, Session};
+use crate::replay::ReplayStore;
+use crate::session::{self, OperatorAction, Session};
 use crate::statement::{Profile, Purpose, Statement, StatementFields, PROTOCOL_VERSION};
 use crate::{workflow, Error, ErrorCode, ErrorLayer, Result};
 
@@ -463,21 +466,42 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
     screen
 }
 #[implements("FR-007-AC-5")]
-fn verification_screen(report: &workflow::PublicVerification) -> Screen {
-    Screen::new(
-        ScreenKind::Evidence,
-        "Response verification",
-        vec![
-            Section::Heading("INDEPENDENT CHECKS".into()),
-            check("Accepted", report.accepted),
-            check("Signature valid", report.signature_valid),
-            check("Principal trusted", report.principal_trusted),
-            observed_flag("User presence (UP)", report.user_present),
-            observed_flag("User verification (UV)", report.user_verified),
-            check("Display digest bound", report.display_digest_bound),
-            check("Trusted display available", report.trusted_display),
-        ],
-    )
+fn verification_screen(
+    accepted: bool,
+    grade: Grade,
+    signatures: &[SignatureObservation],
+) -> Screen {
+    let mut sections = vec![
+        Section::Heading("INDEPENDENT CHECKS".into()),
+        check("Accepted", accepted),
+        status(
+            "Grade",
+            &format!("{grade:?}"),
+            if grade == Grade::Approved {
+                Tone::Positive
+            } else {
+                Tone::Caution
+            },
+        ),
+    ];
+    for signature in signatures {
+        sections.extend([
+            Section::Heading(format!("{:?} SIGNATURE", signature.role).to_uppercase()),
+            check("Present", signature.present),
+            check("Signature valid", signature.signature_valid),
+            check("Principal trusted", signature.principal_trusted),
+            check("Key type matches", signature.key_type_matches),
+            observed_flag("User presence (UP)", signature.user_present),
+            observed_flag("User verification (UV)", signature.user_verified),
+        ]);
+    }
+    sections.extend([
+        // Rendering is re-derived before a response decodes, and no route here
+        // has a trusted display.
+        check("Display digest bound", true),
+        check("Trusted display available", false),
+    ]);
+    Screen::new(ScreenKind::Evidence, "Response verification", sections)
 }
 #[implements("FR-007-AC-5")]
 fn session_screen(record: &session::SessionRecord) -> Screen {
@@ -541,7 +565,7 @@ fn finish_action(result: FlowResult<Screen>, home: &Path, selected: &mut usize) 
     "FR-007-AC-8",
     "FR-007-AC-9"
 )]
-pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
+pub fn run(home: &Path, tool: &OpenSsh, verifier: &PolicySources) -> Result<()> {
     let mut owner = TerminalOwner::enter()?;
     let (screen, selected) = overview(home);
     let mut app = Dashboard {
@@ -567,7 +591,7 @@ pub fn run(home: &Path, tool: &OpenSsh) -> Result<()> {
                     break;
                 }
                 app.scroll = 0;
-                let result = action_flow(&mut owner, &mut app, action, home, tool);
+                let result = action_flow(&mut owner, &mut app, action, home, tool, verifier);
                 app.scroll = 0;
                 app.screen = finish_action(result, home, &mut app.selected);
             }
@@ -582,6 +606,7 @@ fn action_flow(
     action: usize,
     home: &Path,
     tool: &OpenSsh,
+    verifier: &PolicySources,
 ) -> FlowResult<Screen> {
     let root = home.join("sessions");
     let policy = LocalPolicy::new(&home.join("policy"));
@@ -804,7 +829,7 @@ fn action_flow(
                     let evidence = owner.progress(
                         app,
                         "Reverifying and selecting public evidence fields…",
-                        || workflow::export(&mut session, tool, &policy),
+                        || workflow::export(&mut session, tool, &policy, &verifier.select()?),
                     )?;
                     session::write_new(
                         Path::new(&path),
@@ -828,23 +853,29 @@ fn action_flow(
                 Path::new(&path),
                 ErrorLayer::Request,
             )?)?;
+            let selected = verifier.select()?;
+            let receiver = policy.receiver()?;
             let replay = ReplayStore::new(&home.join("replay"))?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| {
-                    Error::new(
-                        ErrorCode::Policy,
-                        ErrorLayer::Replay,
-                        "clock precedes epoch",
-                    )
-                })?
-                .as_secs();
-            let report = owner.progress(
+            let verdict = owner.progress(
                 app,
                 "Checking signature, identity, rendering and replay policy…",
-                || workflow::verify(&response, tool, &policy, &audience, now, &replay),
+                || {
+                    acceptance::accept(
+                        &response,
+                        &receiver,
+                        &selected,
+                        &audience,
+                        &SystemClock,
+                        tool,
+                        &replay,
+                    )
+                },
             )?;
-            Ok(verification_screen(&report))
+            Ok(verification_screen(
+                verdict.accepted(),
+                verdict.grade(),
+                verdict.signatures(),
+            ))
         }
         _ => Err(Error::new(
             ErrorCode::Invalid,
@@ -1058,20 +1089,24 @@ mod tests {
     #[test]
     #[trace("FR-007-AC-5")]
     fn evidence_tones_follow_independent_typed_facts() {
-        let report = workflow::PublicVerification {
-            accepted: false,
+        let observation = SignatureObservation {
+            role: KeyRole::Primary,
+            present: true,
             signature_valid: true,
             principal_trusted: false,
             fingerprint: Some("accepted trusted error".into()),
+            observed_key_type: Some(KeyType::Ed25519),
+            enrolled_key_type: KeyType::Ed25519,
+            key_type_matches: true,
+            tier: None,
+            type_accepted: true,
             flags: Flags::default(),
             user_present: None,
             user_verified: Some(false),
-            declared_class: None,
-            display_digest_bound: true,
-            helper_enrollment_trusted: false,
-            trusted_display: false,
+            required_flags_met: true,
+            declared_class: crate::openssh::AuthenticatorClass::Software,
         };
-        let screen = verification_screen(&report);
+        let screen = verification_screen(false, Grade::Untrusted, &[observation]);
         let facts: Vec<_> = screen
             .sections
             .iter()

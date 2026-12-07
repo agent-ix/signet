@@ -6,6 +6,7 @@
 //! `unavailable:` and assert nothing for that tool.
 mod common;
 use common::Fixture;
+use ix_signet::acceptance::{accept, AcceptanceVerdict, ReceiverClock, SelectedPolicy};
 use ix_signet::enrollment::{EnrollmentPlan, KeyRequest};
 use ix_signet::keys::KeyRole;
 use ix_signet::statement::SignatureEntry;
@@ -14,7 +15,8 @@ use ix_signet::{
     identity::IdentityPolicy,
     keys::{KeyType, SignerMode},
     openssh::{OpenSsh, PromptMode},
-    session::{self, OperatorAction, ReplayStore, Session, Stage},
+    replay::ReplayStore,
+    session::{self, OperatorAction, Session, Stage},
     statement::Response,
     workflow, ErrorCode,
 };
@@ -23,6 +25,29 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+struct At(u64);
+impl ReceiverClock for At {
+    fn now(&self) -> ix_signet::Result<u64> {
+        Ok(self.0)
+    }
+}
+/// The fixture's receiver accepting `response` with `tool`.
+fn receive(
+    fixture: &Fixture,
+    response: &Response,
+    tool: &OpenSsh,
+) -> ix_signet::Result<AcceptanceVerdict> {
+    accept(
+        response,
+        &fixture.policy.receiver()?,
+        &SelectedPolicy::built_in()?,
+        "local",
+        &At(150),
+        tool,
+        &ReplayStore::new(&fixture.directory.path().join("replay"))?,
+    )
+}
 
 const SYSTEM_KEYGEN: &str = "/usr/bin/ssh-keygen";
 /// A real signature whose key type name was altered to one no tool implements.
@@ -213,21 +238,11 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
         let Ok(hostile) = hostile else {
             continue;
         };
-        let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
-        let verify = |response: &Response| {
-            workflow::verify(
-                response,
-                &fixture.tool,
-                &fixture.policy,
-                "local",
-                150,
-                &replay,
-            )
+        let report = receive(&fixture, &hostile, &fixture.tool).unwrap();
+        assert!(!report.signatures()[0].signature_valid && !report.accepted());
+        assert!(receive(&fixture, &genuine, &fixture.tool)
             .unwrap()
-        };
-        let report = verify(&hostile);
-        assert!(!report.signature_valid && !report.accepted);
-        assert!(verify(&genuine).accepted);
+            .accepted());
 
         // One admitted attempt whose signature file is replaced by the hostile one.
         let mut pending = fixture.request();
@@ -263,14 +278,13 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     let genuine = workflow::response(&fixture.signed()).unwrap();
     // A tool that gives no evidence of supporting the enrolled Ed25519 type.
     let incapable = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
-    let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
-    let verify =
-        |tool: &OpenSsh| workflow::verify(&genuine, tool, &fixture.policy, "local", 150, &replay);
-    let refused = verify(&incapable).unwrap_err();
+    let refused = receive(&fixture, &genuine, &incapable).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
     assert_eq!(refused.context["capability"], "ed25519");
     // The refusal consumed no nonce.
-    assert!(verify(&fixture.tool).unwrap().accepted);
+    assert!(receive(&fixture, &genuine, &fixture.tool)
+        .unwrap()
+        .accepted());
 
     // An admitted attempt with a genuine signature, not yet reconciled.
     let mut pending = fixture.request();

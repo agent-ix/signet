@@ -15,7 +15,6 @@ use ix_signet::{
     enrollment::Enrollment,
     openssh::Flags,
     statement::{digest, Purpose, Statement, StatementFields, PROTOCOL_VERSION},
-    workflow::PublicVerification,
 };
 use ix_trace_rs::trace;
 use signet_fido_harness::{
@@ -99,7 +98,7 @@ fn sign(installation: &Installation, session: &str, pin: &str) -> Finished {
     Terminal::spawn(&sign_command(installation, session)).answer(pin)
 }
 
-fn verify(installation: &Installation, session: &str) -> PublicVerification {
+fn verify(installation: &Installation, session: &str) -> serde_json::Value {
     let response = installation.path(&format!("{session}.response.json"));
     let (_, result) = installation.signet_json(&[
         "verify",
@@ -108,7 +107,13 @@ fn verify(installation: &Installation, session: &str) -> PublicVerification {
         "--audience",
         "local",
     ]);
-    serde_json::from_value(result.clone()).unwrap_or_else(|error| panic!("{error}: {result}"))
+    assert!(result["signatures"][0].is_object(), "{result}");
+    result.clone()
+}
+
+fn observed_flags(signature: &serde_json::Value) -> Option<u8> {
+    let flags: Flags = serde_json::from_value(signature["flags"].clone()).unwrap();
+    flags.raw
 }
 
 fn signature_exists(installation: &Installation, session: &str) -> bool {
@@ -223,8 +228,11 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
         assert_eq!(calls[0].reported_flags, Some(flags), "{mode}");
         assert_eq!(calls[0].pin_given, mode == "yubikey-uv", "{mode}");
         let report = verify(&installation, &session);
-        assert!(report.signature_valid && report.principal_trusted, "{mode}");
-        assert_eq!(report.flags, Flags { raw: Some(flags) }, "{mode}");
+        assert_eq!(report["accepted"], true, "{mode}: {report}");
+        let signature = &report["signatures"][0];
+        assert_eq!(signature["signature_valid"], true, "{mode}");
+        assert_eq!(signature["principal_trusted"], true, "{mode}");
+        assert_eq!(observed_flags(signature), Some(flags), "{mode}");
     }
 }
 
@@ -245,10 +253,11 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
         let response = installation.path(&format!("{session}.response.json"));
         assert!(response.is_file(), "{byte:#04x}: {}", finished.transcript);
         let report = verify(&installation, &session);
-        assert!(report.signature_valid, "{byte:#04x}");
-        assert_eq!(report.flags, Flags { raw: Some(byte) });
-        assert_eq!(report.user_present, Some(byte & 0x01 != 0));
-        assert_eq!(report.user_verified, Some(byte & 0x04 != 0));
+        let signature = &report["signatures"][0];
+        assert_eq!(signature["signature_valid"], true, "{byte:#04x}");
+        assert_eq!(observed_flags(signature), Some(byte));
+        assert_eq!(signature["user_present"], byte & 0x01 != 0);
+        assert_eq!(signature["user_verified"], byte & 0x04 != 0);
     }
 }
 

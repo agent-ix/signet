@@ -2,19 +2,45 @@
 // Copyright (C) 2026 Agent-IX
 mod common;
 use common::Fixture;
+use ix_signet::acceptance::{accept, ReceiverClock, SelectedPolicy};
 use ix_signet::enrollment::{Enrollment, EnrollmentPlan, KeyRequest};
+use ix_signet::grading::Grade;
 use ix_signet::keys::KeyType;
-use ix_signet::statement::{Statement, StatementFields};
+use ix_signet::replay::ReplayStore;
 use ix_signet::{
     identity::LocalPolicy,
     keys::SignerMode,
     openssh::PromptMode,
-    session::{self, OperationKind, OperatorAction, ReplayStore, Session, Stage},
-    statement::Profile,
+    session::{self, OperationKind, OperatorAction, Session, Stage},
+    statement::{Profile, Response},
     workflow, ErrorCode,
 };
 use ix_trace_rs::trace;
-use std::sync::{Arc, Barrier};
+struct At(u64);
+impl ReceiverClock for At {
+    fn now(&self) -> ix_signet::Result<u64> {
+        Ok(self.0)
+    }
+}
+/// A resumed signature is accepted by its receiver exactly once.
+fn accepts_once(fixture: &Fixture, response: &Response) {
+    let receiver = fixture.policy.receiver().unwrap();
+    let verifier = SelectedPolicy::built_in().unwrap();
+    let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
+    let verify = || {
+        accept(
+            response,
+            &receiver,
+            &verifier,
+            "local",
+            &At(150),
+            &fixture.tool,
+            &replay,
+        )
+    };
+    assert!(verify().unwrap().accepted());
+    assert_eq!(verify().unwrap_err().code, ErrorCode::Replay);
+}
 fn rewrite_checkpoint(
     session: Session,
     change: impl FnOnce(&mut session::SessionRecord),
@@ -134,33 +160,7 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     let digest = signed.record().signature_digest.clone();
     workflow::resume(&mut signed, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(signed.record().signature_digest, digest);
-    let response = workflow::response(&signed).unwrap();
-    let replay = ReplayStore::new(&fixture.directory.path().join("replay")).unwrap();
-    assert!(
-        workflow::verify(
-            &response,
-            &fixture.tool,
-            &fixture.policy,
-            "local",
-            150,
-            &replay
-        )
-        .unwrap()
-        .accepted
-    );
-    assert_eq!(
-        workflow::verify(
-            &response,
-            &fixture.tool,
-            &fixture.policy,
-            "local",
-            150,
-            &replay
-        )
-        .unwrap_err()
-        .code,
-        ErrorCode::Replay
-    );
+    accepts_once(&fixture, &workflow::response(&signed).unwrap());
 }
 #[test]
 #[trace("FR-004-AC-3", "FR-004-AC-6", "FR-005-AC-3")]
@@ -249,32 +249,6 @@ fn locks_exclude_parallel_resume_and_nonce_acceptance() {
         Session::open(&fixture.root, id).unwrap().record().kind,
         OperationKind::Sign
     );
-    let request = Arc::new(fixture.request().record().request.clone().unwrap());
-    let barrier = Arc::new(Barrier::new(2));
-    let directory = fixture.directory.path().join("replay");
-    session::private_dir(&directory, ix_signet::ErrorLayer::Session).unwrap();
-    let outcomes = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let request = Arc::clone(&request);
-            let barrier = Arc::clone(&barrier);
-            let directory = directory.clone();
-            handles.push(scope.spawn(move || {
-                let store = ReplayStore::new(&directory).unwrap();
-                barrier.wait();
-                store.consume(&request, "local", 150)
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(outcomes.iter().filter(|v| v.is_ok()).count(), 1);
-    assert!(outcomes
-        .iter()
-        .filter_map(|v| v.as_ref().err())
-        .all(|e| matches!(e.code, ErrorCode::Locked | ErrorCode::Replay)));
 }
 #[test]
 #[trace(
@@ -295,14 +269,16 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
         ix_signet::ErrorLayer::Session,
     )
     .unwrap();
-    let evidence = workflow::export(&mut signed, &fixture.tool, &fixture.policy).unwrap();
+    let verifier = SelectedPolicy::built_in().unwrap();
+    let evidence =
+        workflow::export(&mut signed, &fixture.tool, &fixture.policy, &verifier).unwrap();
     let encoded = serde_json::to_string(&evidence).unwrap();
     assert!(!encoded.contains(poison));
     assert!(!encoded.contains("verify_stderr"));
     assert!(!encoded.contains("handle"));
     assert!(!encoded.contains(fixture.directory.path().to_str().unwrap()));
-    assert!(evidence.verification.signature_valid && evidence.verification.principal_trusted);
-    assert!(!evidence.verification.accepted && !evidence.verification.trusted_display);
+    assert_eq!(evidence.verification.grade(), Grade::Approved);
+    assert!(!evidence.verification.accepted());
     assert_eq!(evidence.operator_action, OperatorAction::Unknown);
     #[cfg(unix)]
     {
@@ -340,7 +316,7 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
     }
     let mut incomplete = fixture.request();
     assert_eq!(
-        workflow::export(&mut incomplete, &fixture.tool, &fixture.policy)
+        workflow::export(&mut incomplete, &fixture.tool, &fixture.policy, &verifier)
             .unwrap_err()
             .code,
         ErrorCode::Interrupted
@@ -674,58 +650,6 @@ fn interrupted_publication_reconciles_exact_intent_without_implicit_writes() {
 }
 
 #[test]
-#[trace("FR-002-AC-4")]
-fn replay_pruning_never_allows_clock_rollback_or_live_nonce_eviction() {
-    let fixture = Fixture::new();
-    let directory = fixture.directory.path().join("high-water");
-    let store = ReplayStore::new(&directory).unwrap();
-    let first = fixture.request().record().request.clone().unwrap();
-    store.consume(&first, "local", 150).unwrap();
-    let later = windowed(&fixture, 200, 400);
-    let later = ix_signet::statement::Request::new(later, Profile::FullV2).unwrap();
-    store.consume(&later, "local", 250).unwrap();
-    assert_eq!(
-        store.consume(&first, "local", 150).unwrap_err().code,
-        ErrorCode::Policy
-    );
-    let path = directory.join("nonces.json");
-    let persisted: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted["high_water"], 250);
-    assert_eq!(persisted["entries"].as_array().unwrap().len(), 1);
-    let mut malformed = persisted.clone();
-    malformed["version"] = 2.into();
-    session::atomic_write(
-        &path,
-        &serde_json::to_vec(&malformed).unwrap(),
-        ix_signet::ErrorLayer::Session,
-    )
-    .unwrap();
-    assert_eq!(
-        store.consume(&later, "local", 250).unwrap_err().code,
-        ErrorCode::Invalid
-    );
-    let entries = (0..8192).map(|i| serde_json::json!({"key":ix_signet::statement::digest(i.to_string().as_bytes()),"expires_at":400})).collect::<Vec<_>>();
-    let full = serde_json::json!({"version":1,"high_water":250,"entries":entries});
-    session::atomic_write(
-        &path,
-        &serde_json::to_vec(&full).unwrap(),
-        ix_signet::ErrorLayer::Session,
-    )
-    .unwrap();
-    let next = windowed(&fixture, 200, 400);
-    let next = ix_signet::statement::Request::new(next, Profile::FullV2).unwrap();
-    assert_eq!(
-        store.consume(&next, "local", 250).unwrap_err().code,
-        ErrorCode::Oversized
-    );
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        serde_json::to_vec(&full).unwrap()
-    );
-}
-
-#[test]
 #[trace("FR-005-AC-3", "FR-004-AC-8")]
 fn malformed_policy_and_changed_tool_version_refuse_before_an_attempt() {
     use ix_signet::identity::IdentityPolicy;
@@ -967,12 +891,4 @@ fn with_handle(enrollment: &Enrollment, handle: std::path::PathBuf) -> Enrollmen
 }
 fn digest_of(bytes: &[u8]) -> String {
     ix_signet::statement::digest(bytes)
-}
-fn windowed(fixture: &Fixture, issued_at: u64, expires_at: u64) -> Statement {
-    Statement::try_from(StatementFields {
-        issued_at,
-        expires_at: Some(expires_at),
-        ..fixture.fields()
-    })
-    .unwrap()
 }

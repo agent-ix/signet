@@ -5,20 +5,22 @@
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
+use crate::acceptance::{self, AcceptanceVerdict, SelectedPolicy, SystemClock};
 use crate::capability::TypeRecognition;
 use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, PublicKey};
+use crate::grading::Grade;
 use crate::identity::{
     check_identity, signer_line, IdentityPolicy, ImportedIdentity, KeyReferences, LocalPolicy,
-    NativeImport,
+    NativeImport, ReceiverEnrollment,
 };
 use crate::keys::{KeyChoice, KeyRole, KeyType, SignerMode};
-use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, Verification};
+use crate::openssh::{AuthenticatorClass, OpenSsh, PromptMode, Verification};
 use crate::session::{
-    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
-    Session, SessionRecord, Stage, Transition, SESSION_VERSION,
+    self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, Session,
+    SessionRecord, Stage, Transition, SESSION_VERSION,
 };
 use crate::statement::{
     digest, render, Profile, Request, Response, SignatureEntry, Statement, MAX_SIGNATURE,
@@ -524,94 +526,39 @@ pub fn sign(
     };
     ticket.complete(tool, policy, evidence)
 }
-/// Safe public observations shared by CLI responses and evidence exports.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublicVerification {
-    /// Cryptographic validity, independent of principal policy.
-    pub signature_valid: bool,
-    /// Exact expected fingerprint and local allowed principal matched.
-    pub principal_trusted: bool,
-    /// Exact observed successful fingerprint.
-    pub fingerprint: Option<String>,
-    /// Raw diagnostic flags; null differs from zero.
-    pub flags: Flags,
-    /// Observed presence; null means unknown.
-    pub user_present: Option<bool>,
-    /// Observed verification (PIN or biometric); null means unknown.
-    pub user_verified: Option<bool>,
-    /// Enrollment declaration associated only with a trusted fingerprint.
-    pub declared_class: Option<AuthenticatorClass>,
-    /// Recomputed renderer binding matched.
-    pub display_digest_bound: bool,
-    /// No helper is enrolled/qualified in this product block.
-    pub helper_enrollment_trusted: bool,
-    /// No current route proves trusted display.
-    pub trusted_display: bool,
-    /// Policy and replay consumption actually accepted this request.
-    pub accepted: bool,
-}
-#[implements("FR-003-AC-4", "FR-001-AC-5", "FR-003-AC-12")]
-fn inspect(
-    response: &Response,
-    tool: &OpenSsh,
-    policy: &dyn IdentityPolicy,
-) -> Result<(PublicVerification, Verification)> {
-    let snapshot = policy.snapshot()?;
-    let statement = response.request().statement();
-    let fields = statement.fields();
-    let key = &snapshot.enrollment.primary().public;
-    let [entry] = response.signatures() else {
-        return Err(Error::new(
-            ErrorCode::Unavailable,
-            ErrorLayer::Session,
-            "dual enrollment and signing are not available in this build",
-        ));
-    };
-    let observation = tool.verify_raw(
-        &response.request().signing_bytes()?,
-        entry.signature.as_bytes(),
-        fields.purpose.namespace(),
-        &fields.principal,
-        &key.fingerprint,
-        Some(key.key_type),
-        &snapshot.allowed_signers,
-    )?;
-    let trusted = observation.principal_trusted
-        && snapshot.enrollment.signers() == fields.signers
-        && snapshot.enrollment.principal() == fields.principal;
-    let report = PublicVerification {
-        signature_valid: observation.signature_valid,
-        principal_trusted: trusted,
-        fingerprint: observation.fingerprint.clone(),
-        flags: observation.flags,
-        user_present: observation.flags.user_present(),
-        user_verified: observation.flags.user_verified(),
-        declared_class: trusted.then_some(key.declared_class),
-        display_digest_bound: true,
-        helper_enrollment_trusted: false,
-        trusted_display: false,
-        accepted: false,
-    };
-    Ok((report, observation))
-}
-/// Verify and accept with independent audience/clock/local replay policy.
-#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-003-AC-4")]
-pub fn verify(
-    response: &Response,
-    tool: &OpenSsh,
-    policy: &dyn IdentityPolicy,
-    audience: &str,
-    now: u64,
-    replay: &ReplayStore,
-) -> Result<PublicVerification> {
-    response.request().statement().check_policy(audience, now)?;
-    let (mut report, _) = inspect(response, tool, policy)?;
-    if report.signature_valid && report.principal_trusted {
-        replay.consume(response.request(), audience, now)?;
-        report.accepted = true;
+/// Whether a signer's own signature counts as made: every identity fact holds.
+/// A receiver's strength rule does not turn a made signature into a failed one.
+#[implements("FR-003-AC-14", "FR-015-AC-9")]
+const fn signature_verified(grade: Grade) -> bool {
+    match grade {
+        Grade::Approved | Grade::WeakAlgorithm | Grade::BelowPolicy | Grade::PostQuantumMissing => {
+            true
+        }
+        Grade::InvalidSignature
+        | Grade::KeyTypeMismatch
+        | Grade::Untrusted
+        | Grade::PresenceMissing
+        | Grade::Incomplete => false,
     }
-    Ok(report)
+}
+/// Re-evaluate a signer's own response against its own policy. The audience is
+/// the one the signer put in the request.
+#[implements("FR-017-AC-6", "FR-003-AC-4")]
+fn evaluate_own(
+    response: &Response,
+    tool: &OpenSsh,
+    policy: &dyn IdentityPolicy,
+    verifier: &SelectedPolicy,
+) -> Result<acceptance::Observed> {
+    let receiver = ReceiverEnrollment::of_signer(&policy.snapshot()?)?;
+    acceptance::inspect(
+        response,
+        &receiver,
+        verifier,
+        &response.request().statement().fields().audience,
+        &SystemClock,
+        tool,
+    )
 }
 /// Reconcile existing artifacts only. No generation/signature command is run.
 #[implements(
@@ -634,7 +581,7 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
 
 struct SignObservation {
     signature_digest: String,
-    report: PublicVerification,
+    verified: bool,
     verification: Verification,
 }
 
@@ -664,13 +611,25 @@ fn inspect_sign_session(
         return Ok(None);
     }
     let response = response(session)?;
-    let (report, verification) = inspect(&response, tool, policy)?;
+    let observed = evaluate_own(&response, tool, policy, &SelectedPolicy::built_in()?)?;
+    let mut verification = observed.primary.ok_or_else(|| {
+        Error::new(
+            ErrorCode::Signature,
+            ErrorLayer::Session,
+            "the primary signature was not observed",
+        )
+    })?;
+    verification.principal_trusted = observed
+        .verdict
+        .signatures()
+        .iter()
+        .all(|signature| signature.principal_trusted);
     Ok(Some(SignObservation {
         signature_digest: digest(&session::read_private(
             &session.signature_path(),
             ErrorLayer::Session,
         )?),
-        report,
+        verified: signature_verified(observed.verdict.grade()),
         verification,
     }))
 }
@@ -688,7 +647,7 @@ fn apply_sign_observation(
 ) -> Result<()> {
     let Some(SignObservation {
         signature_digest,
-        report,
+        verified,
         verification,
     }) = observation
     else {
@@ -698,7 +657,7 @@ fn apply_sign_observation(
     };
     session.record_mut().signature_digest = Some(signature_digest);
     session.record_mut().verification = Some(verification);
-    session.transition(if report.signature_valid && report.principal_trusted {
+    session.transition(if verified {
         Transition::SignatureVerified
     } else {
         Transition::SignatureRejected
@@ -768,9 +727,10 @@ fn seal_owned(session: &Session) -> Result<()> {
     }
     Ok(())
 }
+/// Version of the evidence export.
+const EXPORT_VERSION: u32 = 2;
 /// Public evidence bundle built from a fixed schema, never a directory archive.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub struct EvidenceExport {
     /// Evidence protocol version.
     pub version: u32,
@@ -781,7 +741,7 @@ pub struct EvidenceExport {
     /// Exact request and opaque signature.
     pub response: Response,
     /// Sanitized independent observations with no raw logs or private references.
-    pub verification: PublicVerification,
+    pub verification: AcceptanceVerdict,
     /// Digest of exact signed request bytes.
     pub request_digest: String,
     /// Digest of exact signature bytes.
@@ -795,6 +755,7 @@ pub fn export(
     session: &mut Session,
     tool: &OpenSsh,
     policy: &dyn IdentityPolicy,
+    verifier: &SelectedPolicy,
 ) -> Result<EvidenceExport> {
     resume(session, tool, policy)?;
     if session.record().stage != Stage::Verified {
@@ -805,9 +766,9 @@ pub fn export(
         ));
     }
     let response = response(session)?;
-    let (verification, _) = inspect(&response, tool, policy)?;
+    let verification = evaluate_own(&response, tool, policy, verifier)?.verdict;
     Ok(EvidenceExport {
-        version: 1,
+        version: EXPORT_VERSION,
         session_id: session.record().session_id,
         operation_id: session.record().operation_id,
         request_digest: digest(&response.request().signing_bytes()?),
