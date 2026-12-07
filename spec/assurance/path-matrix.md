@@ -75,7 +75,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-196 | - primary generation fails or times out after the companion is recorded | observed_failure or unknown_interaction, step 2 | attempt_failed/device or timeout/tool | session, companion key | reconcile or archive and enroll again | - | FR-005-AC-16, FR-004-AC-25 | D |
 | PM-197 | + dual native enrollment: companion generated, then enrollment.identity_imported of the native primary; guard and save, the end-to-end success is MQ-9 | ready_to_publish | - | session | publish | ImportGuard | FR-015-AC-3, FR-005-AC-14 | D |
 | PM-198 | + publication of a dual enrollment | published, policy configured | - | two allowed-signers lines, Enrollment v2 | trust export | PublishGuard, PublishedGuard | FR-015-AC-6 | D |
-| PM-199 | - publish or trust export from partially_enrolled | unchanged | interrupted/session | unchanged | enroll the next key | offered | FR-004-AC-25, FR-012-AC-1 | D |
+| PM-199 | - publish from partially_enrolled, or trust export before that enrollment is published | unchanged | interrupted/session for publish; policy/policy for trust export | unchanged | enroll the next key | offered, offered_home | FR-004-AC-25, FR-012-AC-1 | D |
 | PM-238 | + setup and enrollment state each key's tier; the native route states classical_256 and its companion | no saved state | - | nothing | - | - | FR-005-AC-17 | U |
 
 ### Request creation
@@ -167,7 +167,8 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-105 | + response written again | unchanged | - | new output file | - | verified | FR-006-AC-8 | U |
 | PM-106 | - response or evidence for an unverified or enrollment session | unchanged | interrupted/session | no output | reconcile | verified | FR-008-AC-2 | U |
 | PM-107 | + evidence export | unchanged | - | new output file | - | allowlist | FR-008-AC-1 | U |
-| PM-108 | - disk full or unwritable output during response or export | unchanged | storage/output | no partial output | another path | output check | FR-006-AC-9 | F |
+| PM-108 | - disk full, unwritable output or a target that appeared after the check, during response or export | unchanged | storage/output | no partial output | another path | output check | FR-006-AC-9 | F |
+| PM-248 | - sign with an output path that cannot be created fresh | no session, no signature | invalid/output | nothing | another path | output check | FR-006-AC-9 | U |
 | PM-109 | + archive a finished or stuck session | archived | - | moved intact, claim kept | - | offered | FR-004-AC-22 | U |
 | PM-116 | + archive an enrollment stuck in publishing | archived; policy incomplete | - | moved intact, policy untouched | manual reset of the directory | offered | FR-004-AC-22 | U |
 | PM-247 | - archive of a published enrollment whose policy signs with keys inside the session | published | policy/policy | unchanged | reset the policy directory first | offered | FR-004-AC-22 | U |
@@ -232,13 +233,13 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 |---|---|---|---|---|---|---|---|---|
 | PM-180 | + trust export from a signer policy | unchanged | - | public file | send it | strict export | FR-014-AC-1 | U |
 | PM-181 | - export from an absent, incomplete, damaged or verifier policy, or to an unusable path | unchanged | policy/policy or invalid/output | no output | select a signer policy or path | offered_home | FR-014-AC-1, FR-006-AC-9 | U |
-| PM-182 | + trust import; policy.write_first_file, write_trust_record | verifier | - | verifier pair | verify responses | WriteGuard, TrustGuard | FR-014-AC-2, FR-014-AC-5 | U |
-| PM-183 | - expected fingerprint or mode, principal or key line mismatch | absent | identity/identity | nothing | obtain the right file or fingerprint | TrustGuard | FR-014-AC-2 | U |
-| PM-184 | - unknown field or oversize file | absent | invalid/request | nothing | obtain a valid file | strict decoder | FR-014-AC-2 | U |
+| PM-182 | + trust preview, then import with confirmation; policy.write_first_file, write_trust_record | verifier; preview alone leaves absent | - | verifier pair; preview writes nothing | verify responses | WriteGuard, TrustGuard | FR-014-AC-2, FR-014-AC-5 | U |
+| PM-183 | - expected fingerprint, mode or declared class, or the tool's reading of a key, differs | absent | identity/identity | nothing | obtain the right file or fingerprint | TrustGuard | FR-014-AC-2 | U |
+| PM-184 | - unknown field, a line that is not canonical or names another principal, or an oversize file | absent | invalid/request; oversized/request | nothing | obtain a valid file | strict decoder | FR-014-AC-2, FR-015-AC-6 | U |
 | PM-185 | - crash or disk full between the two files | incomplete | storage/policy | first file | repeat the import | TrustGuard | FR-014-AC-4 | F |
 | PM-186 | - existing content differs | damaged or unchanged | artifact/policy | unchanged | fresh directory | TrustGuard | FR-014-AC-4 | U |
 | PM-187 | - signing, enrollment or publication with a verifier policy | unchanged | policy/policy | unchanged | select a signer policy | offered_home | FR-014-AC-3 | U |
-| PM-188 | + trust import of a dual public enrollment with an expectation for each key | verifier | - | verifier pair | verify responses | TrustGuard | FR-014-AC-2, FR-015-AC-6 | U |
+| PM-188 | + trust import of a dual public enrollment with an expectation for each key | verifier | - | verifier pair | verify responses | TrustGuard | FR-014-AC-2, FR-015-AC-6 | D |
 | PM-189 | - expectation missing for a key, an extra expectation, or a never-sole primary without a companion | absent | identity/identity or invalid/request | nothing | obtain the right file or fingerprints | TrustGuard | FR-014-AC-2, FR-015-AC-2 | U |
 | PM-223 | - Request or Response of a version other than 2 | refused | invalid/request | unchanged | new request | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
 | PM-240 | - enrollment, public enrollment or shared metadata in a policy directory of a version other than 2 | refused | policy/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-005-AC-3 | U |
