@@ -35,7 +35,9 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
                   allowed: &[u8]| {
         fixture
             .tool
-            .verify_raw(payload, signature, namespace, principal, expected, allowed)
+            .verify_raw(
+                payload, signature, namespace, principal, expected, None, allowed,
+            )
             .unwrap()
     };
     let payload = response.request.signing_bytes().unwrap();

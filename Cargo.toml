@@ -36,6 +36,10 @@ name = "openssh_contract"
 required-features = ["runtime"]
 
 [[test]]
+name = "key_type_contract"
+required-features = ["runtime"]
+
+[[test]]
 name = "cli_contract"
 required-features = ["cli"]
 

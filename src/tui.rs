@@ -18,7 +18,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use uuid::Uuid;
 
 use crate::identity::{IdentityPolicy, LocalPolicy};
-use crate::openssh::{OpenSsh, PromptMode, SignerMode};
+use crate::openssh::{KeySupport, OpenSsh, PromptMode, SignerMode};
 use crate::session::{self, OperatorAction, ReplayStore, Session};
 use crate::statement::{Profile, Purpose, Statement};
 use crate::{workflow, Error, ErrorCode, Result};
@@ -386,9 +386,18 @@ fn observed_flag(label: &str, value: Option<bool>) -> Section {
         None => status(label, "not observed", Tone::Neutral),
     }
 }
-#[implements("FR-007-AC-5", "FR-007-AC-9")]
+#[implements("FR-005-AC-6", "FR-007-AC-5")]
+fn key_type_row(row: &workflow::KeyTypeSupport) -> Section {
+    let (value, tone) = match row.support {
+        KeySupport::Supported => ("Recognized", Tone::Neutral),
+        KeySupport::Unsupported => ("Not supported", Tone::Caution),
+        KeySupport::Undetermined => ("Not determined", Tone::Caution),
+    };
+    status(row.key_type.keygen_name(), value, tone)
+}
+#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-9")]
 fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
-    Screen::new(
+    let mut screen = Screen::new(
         ScreenKind::Setup,
         "Local capabilities",
         vec![
@@ -424,21 +433,28 @@ fn setup_screen(report: &workflow::SetupReport, next: usize) -> Screen {
                 },
                 Tone::Caution,
             ),
-            Section::Note(format!(
-                "OpenSSH  {}\nTool     {}",
-                report.openssh_version,
-                report.keygen.display()
-            )),
-            Section::Text(
-                match next {
-                    1 => "Enroll a signer.",
-                    2 => "Create a request.",
-                    _ => "Inspect local policy before continuing.",
-                }
-                .into(),
-            ),
+            Section::Heading("SSH-KEYGEN KEY TYPES".into()),
         ],
-    )
+    );
+    screen
+        .sections
+        .extend(report.key_types.iter().map(key_type_row));
+    screen.sections.extend([
+        Section::Note(format!(
+            "OpenSSH  {}\nTool     {}",
+            report.openssh_version,
+            report.keygen.display()
+        )),
+        Section::Text(
+            match next {
+                1 => "Enroll a signer.",
+                2 => "Create a request.",
+                _ => "Inspect local policy before continuing.",
+            }
+            .into(),
+        ),
+    ]);
+    screen
 }
 #[implements("FR-007-AC-5")]
 fn verification_screen(report: &workflow::PublicVerification) -> Screen {
@@ -811,7 +827,7 @@ fn action_flow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openssh::Flags;
+    use crate::openssh::{Flags, KeyType};
     use ix_trace_rs::trace;
 
     fn configured(home: &Path) -> LocalPolicy {
@@ -953,6 +969,13 @@ mod tests {
             keygen: "/preview/keygen".into(),
             openssh_version: "preview-version".into(),
             software: true,
+            key_types: [
+                (KeyType::Ed25519Sk, KeySupport::Supported),
+                (KeyType::Ecdsa384Sk, KeySupport::Unsupported),
+                (KeyType::Mldsa44Ed25519, KeySupport::Undetermined),
+            ]
+            .map(|(key_type, support)| workflow::KeyTypeSupport { key_type, support })
+            .to_vec(),
             yubikey: "long prerequisite prose",
             macos_native_existing_identity: true,
             trusted_display: false,
@@ -975,6 +998,13 @@ mod tests {
         assert!(screen
             .sections
             .contains(&status("Trusted display", "Unavailable", Tone::Caution)));
+        for (label, value, tone) in [
+            ("ed25519-sk", "Recognized", Tone::Neutral),
+            ("ecdsa384-sk", "Not supported", Tone::Caution),
+            ("mldsa44-ed25519", "Not determined", Tone::Caution),
+        ] {
+            assert!(screen.sections.contains(&status(label, value, tone)));
+        }
         assert!(!screen.sections.iter().any(|s| matches!(s, Section::Text(v) | Section::Note(v) if v.contains("long prerequisite prose"))));
     }
 
