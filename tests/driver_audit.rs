@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 
 use ix_trace_rs::trace;
 
-const DENIED: [&str; 14] = [
+/// Names a driver needs to read durable state or to make a refusal.
+const DENIED: [&str; 16] = [
     ".stage",
     ".stage()",
     ".record()",
     "Stage::",
     "Error::new",
+    "Error::io_at",
+    "Error {",
     ".kind",
     ".outcome",
     "ChildOutcome",
@@ -28,21 +31,62 @@ const DENIED: [&str; 14] = [
     ".inspect(",
 ];
 const ALSO_DENIED: [&str; 2] = ["SessionKind", ".observe("];
+/// The drivers' own refusal helpers: every call is listed.
+const HELPERS: [&str; 5] = [
+    "invalid(",
+    "oversized(",
+    "unencodable(",
+    "terminal_refusal(",
+    "terminal_error(",
+];
+/// State as text or as a display value: every use is listed, so none can be
+/// compared or matched on unseen.
+const STATE_TEXT: [&str; 4] = ["stage_name(", "kind_name(", "condition(", ".code.as_str("];
 
-/// One allowed use: the file, text the line holds, and why it decides nothing.
+/// One allowed use: the file, text the line holds, how many lines hold it, and
+/// why it decides nothing.
 struct Allowed {
     file: &'static str,
     line: &'static str,
+    times: usize,
     reason: &'static str,
 }
 const fn allowed(file: &'static str, line: &'static str, reason: &'static str) -> Allowed {
-    Allowed { file, line, reason }
+    Allowed {
+        file,
+        line,
+        times: 1,
+        reason,
+    }
+}
+const fn repeated(
+    file: &'static str,
+    line: &'static str,
+    times: usize,
+    reason: &'static str,
+) -> Allowed {
+    Allowed {
+        file,
+        line,
+        times,
+        reason,
+    }
 }
 const ALLOWED: &[Allowed] = &[
     allowed(
         "src/main.rs",
+        "fn invalid(message: &'static str) -> Error {",
+        "defines the refusal of the command line's own input",
+    ),
+    allowed(
+        "src/main.rs",
         "Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)",
         "refusal of the command line's own arguments or config file",
+    ),
+    allowed(
+        "src/main.rs",
+        "fn oversized(message: &'static str) -> Error {",
+        "defines the config file bound",
     ),
     allowed(
         "src/main.rs",
@@ -51,8 +95,64 @@ const ALLOWED: &[Allowed] = &[
     ),
     allowed(
         "src/main.rs",
+        "fn unencodable(message: &'static str) -> Error {",
+        "defines the result encoding failure",
+    ),
+    allowed(
+        "src/main.rs",
         "Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)",
         "its own result failed to encode",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"named config is missing\")",
+        "the config file named on the command line",
+    ),
+    allowed(
+        "src/main.rs",
+        "oversized(\"config exceeds input bound\")",
+        "the config file named on the command line",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"named JSON config is malformed\")",
+        "the config file named on the command line",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"invalid command arguments; run signet --help\")",
+        "the argument parser refused",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"JSON mode requires a command\")",
+        "an argument combination with no operation",
+    ),
+    allowed(
+        "src/main.rs",
+        "unencodable(\"result encoding failed\")",
+        "its own result failed to encode",
+    ),
+    repeated(
+        "src/main.rs",
+        ".map_err(Error::io_at(ErrorLayer::Output))?;",
+        2,
+        "writing the result failed",
+    ),
+    allowed(
+        "src/main.rs",
+        "let storage = Error::io_at(ErrorLayer::Output);",
+        "writing the help text failed",
+    ),
+    allowed(
+        "src/main.rs",
+        "refused.code.as_str(),",
+        "prints the refusal's code",
+    ),
+    allowed(
+        "src/main.rs",
+        "error.code.as_str(),",
+        "prints the refusal's code",
     ),
     allowed(
         "src/main.rs",
@@ -65,9 +165,40 @@ const ALLOWED: &[Allowed] = &[
         "the exit status a refusal maps to",
     ),
     allowed(
+        "src/tui/machine.rs",
+        "return Err(terminal_refusal(",
+        "the terminal's own state table refused a move",
+    ),
+    allowed(
+        "src/tui/owner.rs",
+        "fn terminal_refusal(message: &'static str) -> Error {",
+        "defines the terminal's own failure",
+    ),
+    allowed(
         "src/tui/owner.rs",
         "Error::new(ErrorCode::Terminal, ErrorLayer::Terminal, message)",
         "the terminal itself failed or refused a step",
+    ),
+    allowed(
+        "src/tui/owner.rs",
+        "fn terminal_error(_: io::Error) -> Error {",
+        "defines the terminal I/O failure",
+    ),
+    allowed(
+        "src/tui/owner.rs",
+        "terminal_refusal(\"terminal operation failed\")",
+        "terminal I/O failed",
+    ),
+    repeated(
+        "src/tui/owner.rs",
+        "terminal_error(error)",
+        3,
+        "terminal I/O failed",
+    ),
+    allowed(
+        "src/tui/owner.rs",
+        "terminal_refusal(\"worker ended without a result\")",
+        "the view lost its worker thread",
     ),
     allowed(
         "src/tui/owner.rs",
@@ -86,12 +217,38 @@ const ALLOWED: &[Allowed] = &[
     ),
     allowed(
         "src/tui/flows.rs",
+        "summary.kind_name(),",
+        "a session list's label",
+    ),
+    allowed(
+        "src/tui/flows.rs",
+        "summary.stage_name()",
+        "a session list's label",
+    ),
+    allowed(
+        "src/tui/flows.rs",
         "local.kind == ScreenKind::Error",
         "which view the overview built",
     ),
     allowed(
+        "src/tui/screens.rs",
+        "let tone = match summary.condition() {",
+        "the colour of the stage row",
+    ),
+    allowed(
+        "src/tui/screens.rs",
+        "field(\"Kind\", summary.kind_name()),",
+        "shows the kind",
+    ),
+    allowed(
+        "src/tui/screens.rs",
+        "status(\"Stage\", summary.stage_name(), tone),",
+        "shows the stage",
+    ),
+    repeated(
         "src/tui/view.rs",
         "app.screen.kind",
+        4,
         "layout and palette of the view shown",
     ),
 ];
@@ -130,6 +287,40 @@ fn drivers(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Report each line of one driver source that names a denied token without an
+/// allowance, and count the lines each allowance covers.
+fn scan(file: &str, source: &str, used: &mut [usize], violations: &mut Vec<String>) {
+    for (number, line) in source.lines().enumerate() {
+        // Unit tests build the states the driver must only be told about.
+        if line == "#[cfg(test)]" {
+            break;
+        }
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        let Some(token) = DENIED
+            .iter()
+            .chain(&ALSO_DENIED)
+            .chain(&HELPERS)
+            .chain(&STATE_TEXT)
+            .find(|token| names(line, token))
+        else {
+            continue;
+        };
+        match ALLOWED
+            .iter()
+            .position(|allow| allow.file == file && line.contains(allow.line))
+        {
+            Some(index) => used[index] += 1,
+            None => violations.push(format!(
+                "{file}:{} names {token}: {}",
+                number + 1,
+                line.trim()
+            )),
+        }
+    }
+}
+
 /// PM-160's class: no admission is decided in a driver.
 #[test]
 #[trace("FR-012-AC-2", "FR-007-AC-10", "FR-006-AC-10")]
@@ -137,7 +328,7 @@ fn no_driver_decides_what_the_core_admits() {
     let root = std::env::var_os("SIGNET_AUDIT_ROOT")
         .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
     let mut violations = Vec::new();
-    let mut used = vec![false; ALLOWED.len()];
+    let mut used = vec![0; ALLOWED.len()];
     let files = drivers(&root);
     assert!(files.len() >= 2);
     for path in files {
@@ -147,40 +338,43 @@ fn no_driver_decides_what_the_core_admits() {
             .to_string_lossy()
             .replace('\\', "/");
         let source = std::fs::read_to_string(&path).unwrap();
-        for (number, line) in source.lines().enumerate() {
-            // Unit tests build the states the driver must only be told about.
-            if line == "#[cfg(test)]" {
-                break;
-            }
-            if line.trim_start().starts_with("//") {
-                continue;
-            }
-            for token in DENIED.iter().chain(&ALSO_DENIED) {
-                if !names(line, token) {
-                    continue;
-                }
-                let found = ALLOWED
-                    .iter()
-                    .position(|allow| allow.file == file && line.contains(allow.line));
-                match found {
-                    Some(index) => used[index] = true,
-                    None => violations.push(format!(
-                        "{file}:{} names {token}: {}",
-                        number + 1,
-                        line.trim()
-                    )),
-                }
-            }
-        }
+        scan(&file, &source, &mut used, &mut violations);
     }
     assert!(violations.is_empty(), "\n{}", violations.join("\n"));
     for (allow, used) in ALLOWED.iter().zip(used) {
-        assert!(
-            used,
-            "stale allowance: {} `{}` ({})",
+        assert_eq!(
+            used, allow.times,
+            "allowance used another number of times: {} `{}` ({})",
             allow.file, allow.line, allow.reason
         );
     }
+}
+
+/// A refusal made through a helper, state read as text and a second copy of an
+/// allowed line are each caught.
+#[test]
+#[trace("FR-012-AC-2")]
+fn the_audit_sees_helpers_state_text_and_copies() {
+    let found = |file: &str, source: &str| {
+        let mut violations = Vec::new();
+        let mut used = vec![0; ALLOWED.len()];
+        scan(file, source, &mut used, &mut violations);
+        (violations.len(), used.into_iter().sum::<usize>())
+    };
+    for source in [
+        "return Err(invalid(\"this session cannot sign\").into());",
+        "return Err(terminal_refusal(\"nothing to sign\"));",
+        "if summary.stage_name() == \"verified\" {",
+        "match summary.kind_name() {",
+        "let condition = summary.condition();",
+        "if error.code.as_str() == \"locked\" {",
+        "return Err(Error { code, layer, message, context });",
+    ] {
+        assert_eq!(found("src/tui/flows/sign.rs", source), (1, 0), "{source}");
+    }
+    // Counted: the real test then fails on the allowance's number of uses.
+    let copied = "field(\"Kind\", summary.kind_name()),\n".repeat(2);
+    assert_eq!(found("src/tui/screens.rs", &copied), (0, 2));
 }
 
 #[test]
@@ -192,4 +386,5 @@ fn the_audit_matches_whole_names_only() {
     assert!(!names("summary.kind_name()", ".kind"));
     assert!(!names("SignStage::Verified", "Stage::"));
     assert!(!names("FlowError::new()", "Error::new"));
+    assert!(!names("is_invalid(path)", "invalid("));
 }
