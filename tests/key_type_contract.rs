@@ -226,7 +226,8 @@ impl IdentityPolicy for Selected {
     }
 }
 
-/// The preflight of an existing session refuses the same way and starts nothing.
+/// PM-064: the preflight of an existing session refuses the same way and starts
+/// nothing; begin runs the same preflight again.
 #[test]
 #[trace("FR-004-AC-13", "FR-005-AC-7")]
 fn the_signing_preflight_refuses_an_unavailable_capability_and_changes_nothing() {

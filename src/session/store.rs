@@ -801,3 +801,33 @@ pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     })?;
     Ok(FileLock(file))
 }
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    /// PM-246: a process that opened the directory before an archive moved it,
+    /// and locks it afterwards, is refused.
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-004-AC-22")]
+    fn a_lock_taken_after_an_archive_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let live = base.path().join("session");
+        fs::create_dir(&live).unwrap();
+        let opened = File::open(&live).unwrap();
+        fs::rename(&live, base.path().join("archived")).unwrap();
+        opened.try_lock().unwrap();
+        let lock = FileLock(opened);
+        let refused = check_still_named(&lock, &live).unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Interrupted, ErrorLayer::Session)
+        );
+        // Another directory at the old name is not the locked one.
+        fs::create_dir(&live).unwrap();
+        assert!(check_still_named(&lock, &live).is_err());
+    }
+}

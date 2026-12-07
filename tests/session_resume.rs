@@ -215,6 +215,7 @@ fn locks_exclude_parallel_resume_and_nonce_acceptance() {
     );
 }
 
+/// PM-107.
 #[test]
 #[trace(
     "FR-008-AC-1",
@@ -313,7 +314,7 @@ fn no_signing_command_follows_a_symlinked_signature_path() {
     assert_eq!(refused.code, ErrorCode::Artifact);
 }
 
-/// PM-086, PM-089: a verified session takes no further attempt or publication.
+/// A verified session takes no further attempt or publication.
 #[test]
 #[trace("FR-004-AC-7", "FR-012-AC-4")]
 fn operations_a_state_does_not_offer_change_nothing() {
@@ -340,6 +341,7 @@ fn operations_a_state_does_not_offer_change_nothing() {
     );
 }
 
+/// PM-063.
 #[test]
 #[trace("FR-004-AC-8", "FR-004-AC-6", "FR-004-AC-9", "FR-004-AC-19")]
 fn manifest_kind_identity_and_observed_artifacts_are_protected() {
@@ -442,7 +444,7 @@ fn a_malformed_signer_policy_is_a_policy_refusal() {
     }
 }
 
-/// PM-063: a session that does not own its request's claim never signs.
+/// PM-062: a session that does not own its request's claim never signs.
 #[test]
 #[trace("FR-004-AC-2", "FR-004-AC-12")]
 fn a_session_without_its_claim_cannot_sign() {

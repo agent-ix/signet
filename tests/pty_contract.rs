@@ -8,7 +8,9 @@ mod common;
 
 use common::Fixture;
 use ix_signet::attempt::FailureClass;
+use ix_signet::enrollment::{EnrollmentPlan, KeyRequest};
 use ix_signet::identity::{IdentityPolicy, LocalPolicy};
+use ix_signet::keys::SignerMode;
 use ix_signet::session::{EnrollStage, SessionView, SignStage, Stage};
 use ix_signet::statement::{Statement, StatementFields};
 use ix_signet::workflow;
@@ -420,6 +422,18 @@ fn an_expired_wait_limit_reaps_the_child_and_restores_the_terminal() {
             .unwrap()
             .with_wait_limit(Duration::from_secs(2));
         let policy = LocalPolicy::new(&Path::new(&directory).join("policy"));
+        // PM-065: a zero wait limit admits nothing.
+        let never = tool.clone().with_wait_limit(Duration::ZERO);
+        let refused = workflow::sign_step(
+            &mut session,
+            &never,
+            &policy,
+            ix_signet::session::OperatorAction::Unknown,
+        )
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(refused.code, ix_signet::ErrorCode::Terminal);
+        assert_eq!(session.stage(), Stage::Sign(SignStage::NotStarted));
         let attempt = workflow::sign_step(
             &mut session,
             &tool,
@@ -498,4 +512,68 @@ fn a_failed_publication_is_finished_without_another_key() {
         only_session(&home.path).record().stage(),
         Stage::Enroll(EnrollStage::Published)
     );
+}
+
+/// PM-244: terminal standard streams are not enough; a prompt needs a
+/// controlling terminal. The test runs itself in a session without one.
+#[test]
+#[trace("NFR-001-AC-2", "FR-005-AC-13", "FR-004-AC-16")]
+fn terminal_streams_without_a_controlling_terminal_admit_no_prompt() {
+    use std::io::IsTerminal;
+    const DIRECTORY: &str = "SIGNET_NO_CONTROLLING_TERMINAL";
+    if let Ok(directory) = std::env::var(DIRECTORY) {
+        let directory = Path::new(&directory);
+        rustix::process::setsid().expect("leave the controlling terminal");
+        assert!(std::io::stdin().is_terminal() && std::io::stderr().is_terminal());
+        let tool = ix_signet::openssh::OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
+        let plan =
+            EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::Software)]).unwrap();
+        let root = directory.join("sessions");
+        let refused = workflow::begin_enrollment(
+            &root,
+            &tool,
+            &plan,
+            &LocalPolicy::new(&directory.join("policy")),
+            None,
+        )
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(refused.code, ix_signet::ErrorCode::Terminal);
+        assert_eq!(refused.layer, ix_signet::ErrorLayer::Terminal);
+        assert!(!root.exists());
+        return;
+    }
+    let home = Home::new();
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+    let name = pair.master.tty_name().expect("the terminal has a path");
+    let stream = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap()
+    };
+    let (input, output, error) = (stream(), stream(), stream());
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = reader.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "terminal_streams_without_a_controlling_terminal_admit_no_prompt",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(DIRECTORY, &home.path)
+        .stdin(input)
+        .stdout(output)
+        .stderr(error)
+        .status()
+        .unwrap();
+    drop(pair);
+    let shown = drain.join().unwrap();
+    assert!(status.success(), "{shown}");
 }
