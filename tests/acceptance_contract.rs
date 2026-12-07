@@ -394,6 +394,7 @@ fn a_wrong_audience_or_closed_window_refuses_and_consumes_nothing() {
 
 #[test]
 #[trace(
+    "FR-001-AC-3",
     "FR-003-AC-1",
     "FR-003-AC-2",
     "FR-003-AC-12",
