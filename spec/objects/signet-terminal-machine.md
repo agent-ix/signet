@@ -125,6 +125,7 @@ Pre: DeferredQuitGuard
 | dashboard | choosing | select_action | OfferGuard | |
 | dashboard | entering | need_input | | |
 | dashboard | working | select_action | OfferGuard | |
+| choosing | choosing | need_input | | |
 | choosing | entering | need_input | | |
 | choosing | confirming | ask_confirmation | | |
 | choosing | working | submit | SubmitGuard | |
@@ -136,6 +137,8 @@ Pre: DeferredQuitGuard
 | confirming | handed_off | hand_off | HandOffGuard | |
 | working | confirming | ask_confirmation | | |
 | working | choosing | need_input | | |
+| working | entering | need_input | | |
+| working | handed_off | hand_off | HandOffGuard | |
 | working | dashboard | finish | | |
 | working | dashboard | fail | | |
 | handed_off | choosing | restore | RestoreGuard | |
@@ -158,6 +161,7 @@ stateDiagram-v2
   dashboard --> choosing: select_action [OfferGuard]
   dashboard --> entering: need_input
   dashboard --> working: select_action (setup)
+  choosing --> choosing: need_input
   choosing --> entering: need_input
   entering --> confirming: ask_confirmation
   choosing --> confirming: ask_confirmation
@@ -167,6 +171,8 @@ stateDiagram-v2
   entering --> working: submit
   working --> confirming: ask_confirmation
   working --> choosing: need_input
+  working --> entering: need_input
+  working --> handed_off: hand_off
   handed_off --> dashboard: fail [ChildGoneGuard]
   confirming --> working: confirm
   confirming --> handed_off: hand_off

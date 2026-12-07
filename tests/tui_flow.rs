@@ -70,9 +70,14 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("Choose your signer", "\x1b"),
         ("Not configured", "\r"),
         ("Choose your signer", "\r"),
+        ("Choose the primary key type", "\x1b"),
+        ("Not configured", "\r"),
+        ("Choose your signer", "\r"),
+        ("Choose the primary key type", "\r"),
         ("Principal to authorize", "\x1b"),
         ("Not configured", "\r"),
         ("Choose your signer", "\r"),
+        ("Choose the primary key type", "\r"),
         ("Principal to authorize", "\r"),
         ("key type ed25519, tier", "\x1b"),
         ("Not configured", "\r"),
@@ -99,7 +104,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                 output.extend(chunk);
             }
         }
-        if matches!(step, 0 | 3 | 4) {
+        if matches!(step, 0 | 3 | 8) {
             // Main proves color-only shimmer from complete RGB frames. Forms
             // and choices hide undersized art but keep the shared idle cadence.
             let deadline = Instant::now() + Duration::from_secs(3);

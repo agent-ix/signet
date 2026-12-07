@@ -16,7 +16,36 @@ struct Action {
     label: &'static str,
     verb: &'static str,
 }
-const ACTIONS: [Action; 8] = [
+/// The menu in display order; the dashboard's selection indexes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MenuAction {
+    Setup,
+    Enroll,
+    CreateRequest,
+    Sign,
+    Verify,
+    Status,
+    Export,
+    Trust,
+    Exit,
+}
+impl MenuAction {
+    pub(super) const ALL: [Self; 9] = [
+        Self::Setup,
+        Self::Enroll,
+        Self::CreateRequest,
+        Self::Sign,
+        Self::Verify,
+        Self::Status,
+        Self::Export,
+        Self::Trust,
+        Self::Exit,
+    ];
+    pub(super) const fn index(self) -> usize {
+        self as usize
+    }
+}
+const ACTIONS: [Action; 9] = [
     Action {
         label: "Setup & capabilities",
         verb: "Setup",
@@ -44,6 +73,10 @@ const ACTIONS: [Action; 8] = [
     Action {
         label: "Export evidence",
         verb: "Export",
+    },
+    Action {
+        label: "Trust hand-over",
+        verb: "Trust",
     },
     Action {
         label: "Exit",
@@ -286,7 +319,7 @@ impl Dashboard {
                 self.selected = (self.selected + ACTIONS.len() - 1) % ACTIONS.len()
             }
             KeyCode::Enter => return Some(self.selected),
-            KeyCode::Esc | KeyCode::Char('q') => return Some(7),
+            KeyCode::Esc | KeyCode::Char('q') => return Some(MenuAction::Exit.index()),
             _ => {}
         }
         None

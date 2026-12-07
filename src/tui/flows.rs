@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! One flow per menu action. A flow collects public input, asks the core what
+//! is offered and calls it; it decides no admission.
+mod enroll;
+mod request;
+mod session;
+mod sign;
+mod trust;
+mod verify;
+
+use std::path::{Path, PathBuf};
+
+use ix_trace_rs::implements;
+use uuid::Uuid;
+
+use super::owner::{FlowError, FlowResult, TerminalOwner};
+use super::screens;
+use super::view::{Dashboard, MenuAction, Screen, ScreenKind, Section};
+use crate::acceptance::PolicySources;
+use crate::identity::LocalPolicy;
+use crate::openssh::OpenSsh;
+use crate::session::{HomeOperation, Operation};
+use crate::statement::Response;
+use crate::workflow::{self, SessionEntry};
+use crate::{ErrorLayer, Result};
+
+/// What the command line selected for this view.
+pub(super) struct Selected<'a> {
+    pub(super) home: &'a Path,
+    pub(super) keygen: &'a Path,
+    pub(super) policy: LocalPolicy,
+    pub(super) verifier: &'a PolicySources,
+}
+impl Selected<'_> {
+    fn sessions(&self) -> PathBuf {
+        self.home.join("sessions")
+    }
+    /// Built only by an operation that runs it.
+    #[implements("FR-007-AC-12")]
+    fn tool(&self) -> Result<OpenSsh> {
+        OpenSsh::new(self.keygen)
+    }
+}
+
+/// The view, its owner and the selection every flow works with.
+pub(super) struct View<'v, 'a> {
+    pub(super) owner: &'v mut TerminalOwner,
+    pub(super) app: &'v mut Dashboard,
+    pub(super) selected: &'v Selected<'a>,
+}
+impl View<'_, '_> {
+    fn ask(&mut self, label: &str, default: &str) -> FlowResult<String> {
+        self.owner.ask(self.app, label, default)
+    }
+    /// Choose one of `options`, each a label and its value.
+    fn pick<T>(&mut self, title: &str, options: Vec<(String, T)>) -> FlowResult<T> {
+        self.pick_from(ScreenKind::Choice, title, Vec::new(), options)
+    }
+    fn pick_from<T>(
+        &mut self,
+        kind: ScreenKind,
+        title: &str,
+        sections: Vec<Section>,
+        options: Vec<(String, T)>,
+    ) -> FlowResult<T> {
+        let (labels, values): (Vec<String>, Vec<T>) = options.into_iter().unzip();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let screen = Screen::choice(kind, title, sections, &labels);
+        let index = self.owner.choose_screen(self.app, screen)?;
+        values.into_iter().nth(index).ok_or(FlowError::Back)
+    }
+    fn confirm(&mut self, screen: Screen) -> FlowResult<()> {
+        self.owner.confirm(self.app, screen)
+    }
+    fn progress<T: Send>(
+        &mut self,
+        label: &str,
+        operation: impl FnOnce() -> Result<T> + Send,
+    ) -> FlowResult<T> {
+        self.owner.progress(self.app, label, operation)
+    }
+    /// The core's refusal of an operation the selected policy does not offer.
+    #[implements("FR-007-AC-10")]
+    fn require(&self, operation: HomeOperation) -> Result<()> {
+        workflow::require_home(&self.selected.policy, operation)
+    }
+    /// The saved sessions that offer any of `operations`, with what each offers.
+    #[implements("FR-007-AC-10")]
+    fn offering(&self, operations: &[Operation]) -> Result<Vec<SessionEntry>> {
+        let root = self.selected.sessions();
+        Ok(workflow::list(&root)?
+            .into_iter()
+            .filter(|entry| {
+                admitted(&root, entry.session_id)
+                    .iter()
+                    .any(|operation| operations.contains(operation))
+            })
+            .collect())
+    }
+}
+/// The operations the core offers for a session now.
+fn admitted(root: &Path, id: Uuid) -> Vec<Operation> {
+    workflow::offered_operations(root, id)
+        .into_iter()
+        .filter_map(|(operation, admission)| admission.is_ok().then_some(operation))
+        .collect()
+}
+/// A list row: kind and stage first, so a narrow view keeps them.
+#[implements("FR-007-AC-10")]
+fn session_label(entry: &SessionEntry) -> String {
+    let id = entry.session_id.to_string();
+    let short = id.get(..8).unwrap_or(&id);
+    match &entry.summary {
+        Some(summary) => format!(
+            "{} · {} · {short}",
+            summary.kind_name(),
+            summary.stage_name()
+        ),
+        None => format!("unreadable · {short}"),
+    }
+}
+/// What each listed session can do next, or why it cannot be read.
+#[implements("FR-007-AC-10")]
+fn session_notes(entries: &[SessionEntry]) -> Vec<Section> {
+    entries
+        .iter()
+        .filter_map(|entry| match (&entry.summary, &entry.refusal) {
+            (Some(summary), _) => Some(Section::Note(format!(
+                "{}  {}",
+                entry.session_id, summary.next_action
+            ))),
+            (None, Some(refusal)) => Some(screens::refusal_section(
+                &entry.session_id.to_string(),
+                refusal,
+            )),
+            (None, None) => None,
+        })
+        .collect()
+}
+fn nothing_listed(text: &str) -> Screen {
+    screens::result("No sessions", Vec::new(), text)
+}
+fn read_response(path: &str) -> Result<Response> {
+    Response::decode(&crate::session::read_bounded(
+        Path::new(path),
+        ErrorLayer::Request,
+    )?)
+}
+
+/// Run the flow of one menu action.
+#[implements("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-10")]
+pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Screen> {
+    match action {
+        MenuAction::Setup => setup(view),
+        MenuAction::Enroll => enroll::run(view),
+        MenuAction::CreateRequest => request::run(view),
+        MenuAction::Sign => sign::run(view),
+        MenuAction::Verify => verify::run(view),
+        MenuAction::Status => session::status(view),
+        MenuAction::Export => session::export(view),
+        MenuAction::Trust => trust::run(view),
+        MenuAction::Exit => Err(FlowError::Back),
+    }
+}
+fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
+    view.require(HomeOperation::Setup)?;
+    let tool = view.selected.tool()?;
+    let report = view.progress("Inspecting OpenSSH and provider availability…", || {
+        workflow::setup(&tool)
+    })?;
+    let (local, next) = screens::overview(&view.selected.policy);
+    view.app.selected = next.index();
+    let mut screen = screens::setup_screen(&report, next);
+    if local.kind == ScreenKind::Error {
+        screen.sections.extend(local.sections);
+    }
+    Ok(screen)
+}

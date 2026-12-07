@@ -719,7 +719,12 @@ fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome
             && streams::stderr_is_terminal()
             && std::env::var("TERM").is_ok_and(|v| v != "dumb")
         {
-            ix_signet::tui::run(&settings.home, &settings.tool()?, &settings.verifier)?;
+            ix_signet::tui::run(
+                &settings.home,
+                &settings.keygen,
+                &settings.policy,
+                &settings.verifier,
+            )?;
             return Ok(Outcome::Ok);
         }
         let mut help = Vec::new();
