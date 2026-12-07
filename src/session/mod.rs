@@ -7,8 +7,8 @@ mod record;
 mod store;
 
 pub use lifecycle::{
-    enroll_next, next_action, offered, offered_home, sign_next, EnrollEvent, EnrollStage,
-    HomeOperation, Operation, OperationKind, SignEvent, SignStage, Stage,
+    enroll_next, next_action, offered, offered_home, sign_next, AttemptOutcome, EnrollEvent,
+    EnrollStage, HomeOperation, Operation, OperationKind, SignEvent, SignStage, Stage,
 };
 pub use record::{
     AttemptRecord, EnrollStep, EnrollWork, NativeReference, OperatorAction, Provenance,

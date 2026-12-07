@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::lifecycle::{
-    enroll_next, sign_next, EnrollEvent, EnrollStage, OperationKind, SignEvent, SignStage, Stage,
+    enroll_next, sign_next, AttemptOutcome, EnrollEvent, EnrollStage, OperationKind, SignEvent,
+    SignStage, Stage,
 };
 use crate::attempt::FailureClass;
 use crate::authenticator::AuthenticatorClass;
@@ -429,18 +430,15 @@ impl SessionRecord {
         class: Option<FailureClass>,
         known: bool,
     ) -> Result<()> {
-        let success = command_exit == Some(0);
+        let outcome = if known {
+            AttemptOutcome::Completed(command_exit)
+        } else {
+            AttemptOutcome::OutcomeUnknown
+        };
+        let ended = || stale("this outcome ends no attempt");
         match &self.work {
-            Work::Sign(_) => self.sign_event(match (known, success) {
-                (false, _) => SignEvent::Interrupted,
-                (true, true) => SignEvent::ChildSuccess,
-                (true, false) => SignEvent::ChildFailure,
-            })?,
-            Work::Enroll(_) => self.enroll_event(match (known, success) {
-                (false, _) => EnrollEvent::Interrupted,
-                (true, true) => EnrollEvent::ChildSuccess,
-                (true, false) => EnrollEvent::ChildFailure,
-            })?,
+            Work::Sign(_) => self.sign_event(outcome.sign_event().ok_or_else(ended)?)?,
+            Work::Enroll(_) => self.enroll_event(outcome.enroll_event().ok_or_else(ended)?)?,
         }
         let attempt = match &mut self.work {
             Work::Sign(work) => work.attempt.as_mut(),

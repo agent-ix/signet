@@ -59,7 +59,7 @@ pub fn begin_enrollment(
     policy: &LocalPolicy,
     native: Option<&NativeImport<'_>>,
 ) -> Result<Session> {
-    create(
+    create_enrollment(
         root,
         tool,
         plan,
@@ -70,7 +70,7 @@ pub fn begin_enrollment(
 }
 
 /// `terminal` is the last preflight fact: a person must be there for the keys.
-pub(super) fn create(
+pub(super) fn create_enrollment(
     root: &Path,
     tool: &OpenSsh,
     plan: &EnrollmentPlan,

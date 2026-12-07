@@ -647,8 +647,12 @@ fn a_request_naming_other_signers_than_the_enrollment_makes_no_claim_or_session(
         },
     ] {
         let statement = Statement::try_from(hostile).unwrap();
-        let Err(error) = workflow::begin_request(&root, &tool, &policy, statement, Profile::FullV2)
-        else {
+        let Err(error) = workflow::import_request(
+            &root,
+            &tool,
+            &policy,
+            Request::new(statement, Profile::FullV2).unwrap(),
+        ) else {
             panic!("a differing request began a session");
         };
         assert_eq!(kind(&error), (ErrorCode::Identity, ErrorLayer::Identity));
@@ -657,8 +661,12 @@ fn a_request_naming_other_signers_than_the_enrollment_makes_no_claim_or_session(
     // The matching set reaches the capability check, which this tool fails. The
     // one-step refusal of a dual set after it needs ML-DSA: see the harness.
     let statement = Statement::try_from(base).unwrap();
-    let Err(error) = workflow::begin_request(&root, &tool, &policy, statement, Profile::FullV2)
-    else {
+    let Err(error) = workflow::import_request(
+        &root,
+        &tool,
+        &policy,
+        Request::new(statement, Profile::FullV2).unwrap(),
+    ) else {
         panic!("a dual set began a one-step session");
     };
     assert_eq!(kind(&error), (ErrorCode::Unavailable, ErrorLayer::Tool));

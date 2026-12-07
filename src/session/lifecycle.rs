@@ -209,6 +209,39 @@ impl EnrollEvent {
     }
 }
 
+/// What is known about a native or device operation after it was asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttemptOutcome {
+    /// No native or device operation started.
+    NotStarted,
+    /// Work started but its result cannot be confirmed; never retry implicitly.
+    OutcomeUnknown,
+    /// A command completed with an observed exit.
+    Completed(Option<i32>),
+}
+impl AttemptOutcome {
+    /// The signing event of this outcome; no start has no child-result event.
+    #[implements("FR-003-AC-10", "FR-011-AC-2")]
+    pub const fn sign_event(self) -> Option<SignEvent> {
+        match self {
+            Self::NotStarted => None,
+            Self::OutcomeUnknown => Some(SignEvent::Interrupted),
+            Self::Completed(Some(0)) => Some(SignEvent::ChildSuccess),
+            Self::Completed(_) => Some(SignEvent::ChildFailure),
+        }
+    }
+    /// The enrollment event of this outcome.
+    #[implements("FR-003-AC-10")]
+    pub const fn enroll_event(self) -> Option<EnrollEvent> {
+        match self {
+            Self::NotStarted => None,
+            Self::OutcomeUnknown => Some(EnrollEvent::Interrupted),
+            Self::Completed(Some(0)) => Some(EnrollEvent::ChildSuccess),
+            Self::Completed(_) => Some(EnrollEvent::ChildFailure),
+        }
+    }
+}
+
 /// The one transition function of the signing machine.
 #[implements("FR-004-AC-7", "FR-004-AC-21", "FR-004-AC-24", "FR-013-AC-5")]
 pub fn sign_next(from: SignStage, event: SignEvent) -> Result<SignStage, UndeclaredTransition> {

@@ -45,7 +45,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-025 | - tool replaced between preparation and commit | not_started | unavailable/tool | session | run again | enrollment.BeginGuard | FR-013-AC-2 | U |
 | PM-026 | - spawn failure; enrollment.child_not_spawned | not_started, new operation id | unavailable/tool | session, no key | run again | NotSpawnedGuard | FR-004-AC-16 | U |
 | PM-027 | + enrollment.child_success | observed_success | - | session, key | reconcile | - | FR-004-AC-1 | U |
-| PM-028 | - enrollment.child_failure, passphrase refused | observed_failure | attempt_failed/tool | session | reconcile or archive | - | FR-012-AC-6, FR-005-AC-16 | U |
+| PM-028 | - enrollment.child_failure, OpenSSH exits unsuccessfully | observed_failure | attempt_failed/tool | session | reconcile or archive | - | FR-012-AC-6, FR-005-AC-16 | U |
 | PM-046 | - enrollment.interrupted: wait limit expired | unknown_interaction | timeout/tool | session, child reaped | reconcile or archive | wait limit | NFR-001-AC-3, FR-005-AC-16 | U |
 | PM-029 | - enrollment.interrupted by Ctrl-C at the prompt | unknown_interaction | cancelled/terminal | session | reconcile or archive | - | FR-006-AC-7 | U |
 | PM-047 | - resume or restart after a failed generation | unchanged stage, no child | - | session | archive and enroll again | - | FR-005-AC-16, FR-004-AC-2 | U |

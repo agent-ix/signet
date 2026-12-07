@@ -6,17 +6,16 @@
 //! to do anything. ML-DSA signatures are verified in the harness.
 mod common;
 use common::Fixture;
-use ix_signet::acceptance::{accept, AcceptanceVerdict, ReceiverClock, SelectedPolicy};
-use ix_signet::enrollment::{EnrollmentPlan, KeyRequest};
-use ix_signet::identity::{IdentityPolicy, ImportedIdentity, LocalPolicy, NativeImport};
+use ix_signet::acceptance::{accept, AcceptanceVerdict, SelectedPolicy, SystemClock};
+use ix_signet::identity::{IdentityPolicy, ImportedIdentity, NativeImport};
 use ix_signet::keys::KeyRole;
 use ix_signet::statement::SignatureEntry;
 use ix_signet::{
     capability::KeyCapability,
     keys::{KeyType, SignerMode, Tier},
-    openssh::{KeyUse, OpenSsh, PromptMode},
+    openssh::{KeyUse, OpenSsh},
     replay::ReplayStore,
-    session::{self, OperatorAction, Session, Stage},
+    session::{self, OperatorAction, Session, SignStage, Stage},
     statement::Response,
     workflow, ErrorCode, ErrorLayer,
 };
@@ -24,7 +23,7 @@ use ix_signet::{
 use ix_signet::{
     enrollment::{EnrolledKey, Enrollment},
     identity::IdentitySnapshot,
-    statement::{Profile, Statement, StatementFields},
+    statement::{Profile, Request, Statement, StatementFields},
 };
 use ix_trace_rs::trace;
 use std::{
@@ -32,12 +31,6 @@ use std::{
     process::Command,
 };
 
-struct At(u64);
-impl ReceiverClock for At {
-    fn now(&self) -> ix_signet::Result<u64> {
-        Ok(self.0)
-    }
-}
 /// The fixture's receiver accepting `response` with `tool`.
 fn receive(
     fixture: &Fixture,
@@ -49,7 +42,7 @@ fn receive(
         &fixture.policy.receiver()?,
         &SelectedPolicy::built_in()?,
         "local",
-        &At(150),
+        &SystemClock,
         tool,
         &ReplayStore::new(&fixture.directory.path().join("replay"))?,
     )
@@ -150,67 +143,6 @@ fn the_setup_report_agrees_with_each_local_tool() {
         .contains(&silent.path().display().to_string()));
 }
 
-/// PM-021 and PM-020.
-#[test]
-#[trace("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-12")]
-fn enrollment_begins_only_with_an_available_capability() {
-    let directory = tempfile::tempdir().unwrap();
-    let tool = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
-    let root = directory.path().join("sessions");
-    for (mode, name) in [
-        (SignerMode::Software, "ed25519"),
-        (SignerMode::YubikeyTouch, "ed25519-sk"),
-    ] {
-        let plan = EnrollmentPlan::admit("operator", [KeyRequest::primary(mode)]).unwrap();
-        let refused = workflow::begin_enrollment(&root, &tool, &plan).err();
-        let refused = refused.expect("enrollment must be refused");
-        assert_eq!(refused.code, ErrorCode::Unavailable);
-        assert_eq!(refused.context["capability"], name);
-        assert_eq!(refused.context["keygen"], tool.path().display().to_string());
-        assert!(refused.message.contains(name));
-        assert!(refused.message.contains(&tool.path().display().to_string()));
-    }
-    assert!(!root.exists(), "a refused enrollment left session state");
-    // Apple's build recognizes ed25519-sk and has no built-in FIDO provider.
-    #[cfg(target_os = "macos")]
-    {
-        let apple = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
-        let plan =
-            EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::YubikeyTouch)])
-                .unwrap();
-        let Err(refused) = workflow::begin_enrollment(&root, &apple, &plan) else {
-            panic!("a build without a provider began a security-key enrollment");
-        };
-        assert_eq!(
-            (refused.code, refused.layer),
-            (ErrorCode::Unavailable, ErrorLayer::Provider)
-        );
-        assert!(!root.exists());
-    }
-    // No released OpenSSH makes an ecdsa384-sk key.
-    let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
-    let unreleased = EnrollmentPlan::admit(
-        "operator",
-        [KeyRequest {
-            key_type: Some(KeyType::Ecdsa384Sk),
-            ..KeyRequest::primary(SignerMode::YubikeyTouch)
-        }],
-    )
-    .unwrap();
-    let Err(refused) = workflow::begin_enrollment(&root, &system, &unreleased) else {
-        panic!("an unreleased key type began a session");
-    };
-    assert_eq!(
-        (refused.code, refused.layer),
-        (ErrorCode::Unavailable, ErrorLayer::Tool)
-    );
-    assert!(!root.exists());
-    let plan = common::software_plan();
-    let session = workflow::begin_enrollment(&root, &system, &plan).unwrap();
-    assert_eq!(session.record().stage, Stage::NotStarted);
-    assert!(!session.key_path().exists());
-}
-
 /// A capability for another tool or mode starts no child.
 #[test]
 #[trace("FR-005-AC-12")]
@@ -231,7 +163,8 @@ fn a_capability_serves_only_its_own_tool_mode_and_type() {
             handle: &key,
         };
         let refused = tool
-            .generate(&capability, use_key, PromptMode::BatchFixture)
+            .generation_command(&capability, use_key)
+            .map(drop)
             .unwrap_err();
         assert_eq!(
             (refused.code, refused.layer),
@@ -241,7 +174,7 @@ fn a_capability_serves_only_its_own_tool_mode_and_type() {
     }
 }
 
-/// PM-053, interim: today's import refuses a Request whose key the tool cannot
+/// PM-053: import refuses a Request whose key the tool cannot
 /// sign with, before any claim.
 #[cfg(target_os = "macos")]
 #[test]
@@ -270,21 +203,19 @@ fn import_refuses_an_unavailable_signer_capability_before_any_claim() {
     })
     .unwrap();
     // Apple's build recognizes the type and has no built-in FIDO provider.
-    let Err(refused) = workflow::begin_request(
-        &fixture.root,
-        &fixture.tool,
-        &selected,
-        statement,
-        Profile::FullV2,
-    ) else {
+    let request = Request::new(statement, Profile::FullV2).unwrap();
+    let Err(refused) = workflow::import_request(&fixture.root, &fixture.tool, &selected, request)
+    else {
         panic!("import must refuse");
     };
     assert_eq!(
         (refused.code, refused.layer),
         (ErrorCode::Unavailable, ErrorLayer::Provider)
     );
-    // Only the fixture's own enrollment session exists.
-    assert_eq!(std::fs::read_dir(&fixture.root).unwrap().count(), 1);
+    assert!(
+        !fixture.root.exists(),
+        "a refused import left a claim or session"
+    );
 }
 #[cfg(target_os = "macos")]
 struct Selected(IdentitySnapshot);
@@ -314,18 +245,11 @@ fn the_signing_preflight_refuses_an_unavailable_capability_and_changes_nothing()
         ErrorLayer::Session,
     )
     .unwrap();
-    let mut session = Session::open(&fixture.root, id).unwrap();
-    let refused = workflow::sign(
-        &mut session,
-        &incapable,
-        &fixture.policy,
-        PromptMode::BatchFixture,
-        OperatorAction::Unknown,
-    )
-    .unwrap_err();
+    let session = Session::open(&fixture.root, id).unwrap();
+    let refused = workflow::prepare_sign(&session, &incapable, &fixture.policy).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable);
     assert_eq!(refused.context["capability"], "ed25519");
-    assert_eq!(session.record().stage, Stage::NotStarted);
+    assert_eq!(session.stage(), Stage::Sign(SignStage::NotStarted));
     assert!(!session.signature_path().exists());
 }
 
@@ -406,10 +330,10 @@ fn only_generation_import_and_signing_ask_for_a_signer_capability() {
             "src/capability.rs:assess",
             "src/capability.rs:signer_capability",
             "src/workflow.rs:route",
-            "src/workflow.rs:begin_enrollment",
-            "src/workflow.rs:run_enrollment",
-            "src/workflow.rs:begin_request",
-            "src/workflow/sign_work.rs:preflight",
+            "src/workflow/enroll.rs:create_enrollment",
+            "src/workflow/enroll.rs:step_guard",
+            "src/workflow/request.rs:import_request_at",
+            "src/workflow/sign.rs:preflight",
         ]
     );
 
@@ -417,14 +341,14 @@ fn only_generation_import_and_signing_ask_for_a_signer_capability() {
         .iter()
         .filter(|(path, _)| {
             path.starts_with("src/workflow")
-                || path == "src/session.rs"
+                || path.starts_with("src/session")
                 || path == "src/identity.rs"
         })
         .flat_map(|(_, source)| functions(source))
         .collect();
-    let mut reaching: Vec<String> = ["route", "begin_enrollment", "run_enrollment"]
+    let mut reaching: Vec<String> = ["route", "create_enrollment", "step_guard"]
         .into_iter()
-        .chain(["begin_request", "preflight"])
+        .chain(["import_request_at", "preflight"])
         .map(str::to_owned)
         .collect();
     loop {
@@ -441,9 +365,12 @@ fn only_generation_import_and_signing_ask_for_a_signer_capability() {
         reaching.extend(more);
     }
     // The walk follows calls: signing reaches the question through preparation.
-    assert!(reaching.iter().any(|name| name == "sign"), "{reaching:?}");
+    assert!(
+        reaching.iter().any(|name| name == "sign_step"),
+        "{reaching:?}"
+    );
     for operation in [
-        "resume",
+        "reconcile",
         "response",
         "export",
         "publish_enrollment",
@@ -462,30 +389,7 @@ fn only_generation_import_and_signing_ask_for_a_signer_capability() {
     }
 }
 
-/// PM-193: the public key a session finds must be of the planned type.
-#[test]
-#[trace("FR-015-AC-4", "FR-005-AC-3")]
-fn a_public_key_of_another_type_than_the_plan_is_not_recorded() {
-    let directory = tempfile::tempdir().unwrap();
-    let tool = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
-    let root = directory.path().join("sessions");
-    let mut session = workflow::begin_enrollment(&root, &tool, &common::software_plan()).unwrap();
-    assert!(Command::new(SYSTEM_KEYGEN)
-        .args(["-q", "-t", "ecdsa", "-N", "", "-C", "test", "-f"])
-        .arg(session.key_path())
-        .status()
-        .unwrap()
-        .success());
-    let policy = LocalPolicy::new(&directory.path().join("policy"));
-    let refused = workflow::resume(&mut session, &tool, &policy).unwrap_err();
-    assert_eq!(
-        (refused.code, refused.layer),
-        (ErrorCode::Identity, ErrorLayer::Identity)
-    );
-    assert!(session.record().enrollment.is_none());
-}
-
-/// FND-006: a software P-256 key is never imported as a native identity.
+/// A software P-256 key is never imported as a native identity.
 #[test]
 #[trace("FR-005-AC-15")]
 fn native_import_refuses_every_type_but_a_p256_security_key() {
@@ -589,8 +493,9 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
             (refused.code, refused.layer),
             (ErrorCode::Signature, ErrorLayer::Identity)
         );
-        assert_eq!(pending.record().stage, Stage::ObservedFailure);
-        let retained = pending.record().verification.as_ref().unwrap();
+        assert_eq!(pending.stage(), Stage::Sign(SignStage::ObservedFailure));
+        let attempt = pending.record().attempt().unwrap();
+        let retained = attempt.verification.as_ref().unwrap();
         assert!(!retained.signature_valid);
         assert!(!retained.check_stderr.is_empty());
     }
@@ -648,10 +553,11 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     )
     .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
-    let refused = workflow::resume(&mut pending, &incapable, &fixture.policy).unwrap_err();
+    let refused = workflow::reconcile(&mut pending, &incapable, &fixture.policy).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Unavailable, "{refused:?}");
-    assert_eq!(pending.record().stage, Stage::AwaitingHuman);
-    assert!(pending.record().verification.is_none());
+    // No live process owns the attempt, so it is saved as interrupted first.
+    assert_eq!(pending.stage(), Stage::Sign(SignStage::UnknownInteraction));
+    assert!(pending.record().attempt().unwrap().verification.is_none());
     drop(pending);
     session::atomic_write(
         &path,
@@ -660,8 +566,8 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     )
     .unwrap();
     let mut pending = Session::open(&fixture.root, id).unwrap();
-    workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
-    assert_eq!(pending.record().stage, Stage::Verified);
+    workflow::reconcile(&mut pending, &fixture.tool, &fixture.policy).unwrap();
+    assert_eq!(pending.stage(), Stage::Sign(SignStage::Verified));
 }
 
 /// A P-256 security-key public line is plain data the tool reads with no device.

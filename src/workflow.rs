@@ -28,8 +28,6 @@ mod publish;
 mod recover;
 mod request;
 mod sign;
-#[cfg(test)]
-mod tests;
 
 pub use crate::session::{archive, ArchivedSession};
 pub use enroll::{begin_enrollment, enroll_step};
@@ -477,3 +475,5 @@ pub fn signing_text(session: &Checkpoint) -> Result<String> {
         Profile::FullV2,
     )
 }
+#[cfg(test)]
+mod tests;

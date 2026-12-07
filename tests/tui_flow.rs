@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
+mod common;
 use ix_signet::{
     keys::{KeyType, SignerMode},
-    openssh::{KeyUse, OpenSsh, PromptMode},
+    openssh::{KeyUse, OpenSsh},
     tui::TerminalOwner,
 };
 use ix_trace_rs::trace;
@@ -14,7 +15,13 @@ use std::{
 };
 
 #[test]
-#[trace("FR-007-AC-1", "FR-007-AC-7", "FR-007-AC-8", "FR-007-AC-9")]
+#[trace(
+    "FR-007-AC-1",
+    "FR-007-AC-7",
+    "FR-007-AC-8",
+    "FR-007-AC-9",
+    "FR-005-AC-17"
+)]
 fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back() {
     let home = tempfile::tempdir().unwrap();
     let pair = portable_pty::native_pty_system()
@@ -25,6 +32,18 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             pixel_height: 0,
         })
         .unwrap();
+    // A saved session for the picker, made outside the wizard.
+    let fixture = common::Fixture::new();
+    let saved = ix_signet::workflow::import_request(
+        &home.path().join("sessions"),
+        &fixture.tool,
+        &fixture.policy,
+        ix_signet::statement::Request::new(fixture.live(), ix_signet::statement::Profile::FullV2)
+            .unwrap(),
+    )
+    .unwrap()
+    .record()
+    .session_id;
     let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
     command.arg("--home");
     command.arg(home.path());
@@ -44,8 +63,8 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         }
     });
     let mut output = Vec::new();
-    // These are actual wizard routes. The sole session is created before its
-    // OpenSSH confirmation, and Esc leaves it not_started without spawning a child.
+    // These are actual wizard routes. Confirmation states the tier before any
+    // session or key exists, and Esc there leaves nothing behind.
     for (step, (marker, keys)) in [
         ("Not configured", "\r"),
         ("Choose your signer", "\x1b"),
@@ -55,7 +74,11 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("Not configured", "\r"),
         ("Choose your signer", "\r"),
         ("Principal to authorize", "\r"),
-        ("Continue to OpenSSH", "\x1b"),
+        ("key type ed25519, tier", "\x1b"),
+        ("Not configured", "\r"),
+        ("Choose your signer", "jjjjj\r"),
+        ("Principal to authorize", "\r"),
+        ("this primary key is tier", "\x1b"),
         ("Not configured", "jjjj\r"),
         ("Choose a session", "\x1b"),
         ("Not configured", "\x1b"),
@@ -69,7 +92,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                 child.kill().unwrap();
                 panic!(
                     "wizard did not reach {marker}: {}",
-                    String::from_utf8_lossy(&output)
+                    complete_screen(&output).text
                 );
             }
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
@@ -148,20 +171,12 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         "Back produced an error view: {output}"
     );
     assert!(!output.contains("Operation needs attention"));
-    let ids = std::fs::read_dir(home.path().join("sessions"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect::<Vec<_>>();
+    let ids = ix_signet::workflow::list(&home.path().join("sessions")).unwrap();
+    assert_eq!(ids.len(), 1, "an abandoned confirmation created a session");
+    let session = ix_signet::session::Session::open(&home.path().join("sessions"), saved).unwrap();
     assert_eq!(
-        ids.len(),
-        1,
-        "only the confirmation route should create a checkpoint"
-    );
-    let id = ids[0].to_str().unwrap().parse().unwrap();
-    let session = ix_signet::session::Session::open(&home.path().join("sessions"), id).unwrap();
-    assert_eq!(
-        session.record().stage,
-        ix_signet::session::Stage::NotStarted
+        session.stage(),
+        ix_signet::session::Stage::Sign(ix_signet::session::SignStage::NotStarted)
     );
     assert!(!home.path().join("policy").exists());
 }
@@ -318,18 +333,20 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
                 key_type: KeyType::Ed25519,
                 handle: &key,
             };
+            let run = |command: ix_signet::Result<std::process::Command>| {
+                command.map(|mut command| command.status().expect("child starts").code())
+            };
             match mode.as_str() {
                 // The removed tool cannot be started at all.
                 "spawn_failure" => tool.fingerprint(&key).map(|_| None),
                 // No key exists, so the real signing child fails.
-                "failure" => tool.sign(
+                "failure" => run(tool.signing_command(
                     &software(),
                     use_key,
                     &Path::new(&directory).join("payload"),
                     "git",
-                    PromptMode::LocalTerminal,
-                ),
-                _ => tool.generate(&software(), use_key, PromptMode::LocalTerminal),
+                )),
+                _ => run(tool.generation_command(&software(), use_key)),
             }
         });
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());

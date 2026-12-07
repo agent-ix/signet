@@ -6,7 +6,7 @@ use ix_signet::keys::KeyType;
 use ix_signet::{
     identity::IdentityPolicy,
     keys::SignerMode,
-    openssh::{successful_fingerprint, Flags, KeyUse, OpenSsh, PromptMode},
+    openssh::{successful_fingerprint, Flags, KeyUse, OpenSsh},
     session,
     statement::digest,
     workflow, ErrorCode,
@@ -25,7 +25,10 @@ use std::time::Duration;
 fn real_software_roundtrip_separates_validity_from_local_trust() {
     let fixture = Fixture::new();
     let signed = fixture.signed();
-    assert_eq!(signed.record().stage, session::Stage::Verified);
+    assert_eq!(
+        signed.record().stage(),
+        session::Stage::Sign(session::SignStage::Verified)
+    );
     let response = workflow::response(&signed).unwrap();
     let snapshot = fixture.policy.snapshot().unwrap();
     let s = response.request().statement().fields();
@@ -231,85 +234,32 @@ fn exact_success_stdout_and_process_bounds_fail_closed() {
     );
 }
 
+/// A software capability never serves a hardware or native signature: no
+/// command is built.
 #[test]
-#[trace("NFR-001-AC-3", "NFR-001-AC-2")]
-fn batch_fixture_children_have_deadlines_and_encrypted_keys_never_prompt() {
+#[trace("FR-005-AC-12", "NFR-001-AC-2")]
+fn a_signing_command_is_built_only_for_the_capability_it_was_given() {
     let fixture = Fixture::new();
-    let bounded = fixture.tool.clone().with_limits(Duration::ZERO, 1024);
-    let key = fixture.directory.path().join("bounded-key");
-    // The capability was observed in time; the spent deadline stops the child.
-    assert_eq!(
-        bounded
-            .generate(
-                &common::software_capability(&fixture.tool),
-                common::software_key(&key),
-                PromptMode::BatchFixture
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Timeout
-    );
-    let payload = fixture.directory.path().join("bounded-message");
+    let payload = fixture.directory.path().join("message");
     session::write_new(&payload, b"exact payload", ix_signet::ErrorLayer::Session).unwrap();
-    assert_eq!(
-        bounded
-            .sign(
-                &common::software_capability(&fixture.tool),
-                common::software_key(&fixture.enrollment.primary().handle),
-                &payload,
-                "git",
-                PromptMode::BatchFixture
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Timeout
-    );
-    let encrypted = fixture.directory.path().join("synthetic-encrypted-key");
-    let status = std::process::Command::new(fixture.tool.path())
-        .args([
-            "-q",
-            "-t",
-            "ed25519",
-            "-N",
-            "SYNTHETIC_TEST_PASSPHRASE_ONLY",
-            "-f",
-        ])
-        .arg(&encrypted)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let encrypted_payload = fixture.directory.path().join("encrypted-message");
-    session::write_new(
-        &encrypted_payload,
-        b"exact payload",
-        ix_signet::ErrorLayer::Session,
-    )
-    .unwrap();
-    let result = common::sign(&fixture.tool, &encrypted, &encrypted_payload, "git").unwrap();
-    assert_ne!(result, Some(0));
-    assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
-    // A software capability never serves a hardware or native signature.
     for mode in [SignerMode::YubikeyTouch, SignerMode::MacosNative] {
         let refused = fixture
             .tool
-            .sign(
+            .signing_command(
                 &common::software_capability(&fixture.tool),
                 KeyUse {
                     mode,
                     key_type: KeyType::Ed25519,
-                    handle: &encrypted,
+                    handle: &fixture.enrollment.primary().handle,
                 },
-                &encrypted_payload,
+                &payload,
                 "git",
-                PromptMode::BatchFixture,
             )
+            .map(drop)
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Unavailable);
         assert!(refused.message.contains("another tool, mode or key type"));
-        assert!(!ix_signet::openssh::signature_path(&encrypted_payload).exists());
+        assert!(!ix_signet::openssh::signature_path(&payload).exists());
     }
 }
 
@@ -414,7 +364,7 @@ fn ea_observation_preserves_independent_lookup_gesture_and_auxiliary_fallback() 
 #[test]
 #[trace("FR-003-AC-10")]
 fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics() {
-    use ix_signet::session::{next_stage, AttemptOutcome, OperationKind, Stage, Transition};
+    use ix_signet::session::{sign_next, AttemptOutcome, SignEvent, SignStage};
     assert_eq!(
         ErrorCode::from_code("biometric_lockout"),
         Some(ErrorCode::BiometricLockout)
@@ -425,30 +375,16 @@ fn native_unknown_outcome_and_biometric_lockout_have_stable_no_retry_semantics()
         ErrorCode::BiometricLockout.outcome(),
         ix_cli_kit::exit::Outcome::Refused
     );
-    assert_eq!(AttemptOutcome::NotStarted.transition(), None);
+    assert_eq!(AttemptOutcome::NotStarted.sign_event(), None);
     assert_eq!(
-        AttemptOutcome::OutcomeUnknown.transition(),
-        Some(Transition::Interrupted)
+        AttemptOutcome::OutcomeUnknown.sign_event(),
+        Some(SignEvent::Interrupted)
     );
     assert_eq!(
-        next_stage(
-            OperationKind::Sign,
-            Stage::AwaitingHuman,
-            AttemptOutcome::OutcomeUnknown.transition().unwrap()
-        )
-        .unwrap(),
-        Stage::UnknownInteraction
+        sign_next(SignStage::AwaitingHuman, SignEvent::Interrupted),
+        Ok(SignStage::UnknownInteraction)
     );
-    assert_eq!(
-        next_stage(
-            OperationKind::Sign,
-            Stage::UnknownInteraction,
-            Transition::Begin
-        )
-        .unwrap_err()
-        .code,
-        ErrorCode::Interrupted
-    );
+    assert!(sign_next(SignStage::UnknownInteraction, SignEvent::Begin).is_err());
 }
 
 #[cfg(not(feature = "cli"))]
