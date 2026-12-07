@@ -6,7 +6,7 @@
 #[cfg(feature = "runtime")]
 use std::{
     fs::File,
-    io::{IsTerminal, Read, Seek},
+    io::{Read, Seek},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -26,15 +26,6 @@ use crate::statement::validate_atom;
 #[cfg(feature = "runtime")]
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
-/// How a command may interact with a local operator.
-#[cfg(feature = "runtime")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PromptMode {
-    /// Exclusive inherited local terminal; no transcript or secret collection.
-    LocalTerminal,
-    /// Explicit unencrypted software fixtures only; never a device prompt.
-    BatchFixture,
-}
 pub use crate::authenticator::AuthenticatorClass;
 /// The key one generation or signature uses.
 #[cfg(feature = "runtime")]
@@ -229,6 +220,7 @@ pub struct OpenSsh {
     timeout: Duration,
     output_limit: u64,
     deadline: Option<Instant>,
+    wait_limit: Duration,
 }
 #[cfg(feature = "runtime")]
 impl OpenSsh {
@@ -254,6 +246,7 @@ impl OpenSsh {
             timeout: Duration::from_secs(15),
             output_limit: 1_048_576,
             deadline: None,
+            wait_limit: Duration::from_secs(120),
         })
     }
     /// Constrain noninteractive children for an embedding consumer or deterministic test.
@@ -261,6 +254,29 @@ impl OpenSsh {
         self.timeout = timeout;
         self.output_limit = output_limit;
         self
+    }
+    /// How long a generation or signing child may take, 120 seconds unless set.
+    /// Zero refuses before any child.
+    #[implements("NFR-001-AC-3")]
+    pub fn with_wait_limit(mut self, wait_limit: Duration) -> Self {
+        self.wait_limit = wait_limit;
+        self
+    }
+    /// The instant an interactive child started now must have ended by, no later
+    /// than `window` from now and than the shared deadline.
+    #[implements("NFR-001-AC-3", "FR-004-AC-15")]
+    pub(crate) fn attempt_deadline(&self, window: Option<Duration>) -> Result<Instant> {
+        if self.wait_limit.is_zero() {
+            return Err(Error::new(
+                ErrorCode::Terminal,
+                ErrorLayer::Terminal,
+                "the wait limit is zero; no attempt can be made",
+            ));
+        }
+        let wait = window.map_or(self.wait_limit, |window| window.min(self.wait_limit));
+        let now = Instant::now();
+        let end = now.checked_add(wait).unwrap_or(now);
+        Ok(self.deadline.map_or(end, |deadline| deadline.min(end)))
     }
     /// Clamp bounded noninteractive commands to a shared operation deadline.
     #[implements("FR-011-AC-5")]
@@ -409,29 +425,26 @@ impl OpenSsh {
             .stdin(Stdio::null());
         command
     }
-    /// Generate exactly one new key; the caller checkpoints before invoking it.
-    #[implements("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-12", "NFR-001-AC-2")]
-    pub fn generate(
+    /// The one command that generates a new key. It is only built: Signet runs
+    /// it with the local terminal after saving its checkpoint.
+    #[implements("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-8", "FR-005-AC-12")]
+    pub fn generation_command(
         &self,
         capability: &SignerCapability,
         key: KeyUse<'_>,
-        prompt: PromptMode,
-    ) -> Result<Option<i32>> {
-        let KeyUse {
-            mode,
-            key_type,
-            handle: key,
-        } = key;
-        if mode == SignerMode::MacosNative {
+    ) -> Result<Command> {
+        if key.mode == SignerMode::MacosNative {
             return Err(Error::new(
                 ErrorCode::Unqualified,
                 ErrorLayer::Provider,
                 "native identity creation is unavailable; import an exact existing identity",
             ));
-        };
-        capability.check(self, mode, key_type)?;
-        if std::fs::symlink_metadata(key).is_ok()
-            || std::fs::symlink_metadata(key.with_extension("pub")).is_ok()
+        }
+        capability.check(self, key.mode, key.key_type)?;
+        let mut public = key.handle.as_os_str().to_owned();
+        public.push(".pub");
+        if std::fs::symlink_metadata(key.handle).is_ok()
+            || std::fs::symlink_metadata(public).is_ok()
         {
             return Err(Error::new(
                 ErrorCode::Artifact,
@@ -439,18 +452,11 @@ impl OpenSsh {
                 "key artifacts already exist; generation will not overwrite",
             ));
         }
-        let mut command = self.generation_command(mode, key_type, key, prompt);
+        let mut command = self.generation_arguments(key.mode, key.key_type, key.handle);
         capability.provide(&mut command);
-        self.run_signing(command, mode, prompt)
+        Ok(command)
     }
-    #[implements("FR-005-AC-2", "FR-005-AC-8")]
-    fn generation_command(
-        &self,
-        mode: SignerMode,
-        key_type: KeyType,
-        key: &Path,
-        prompt: PromptMode,
-    ) -> Command {
+    fn generation_arguments(&self, mode: SignerMode, key_type: KeyType, key: &Path) -> Command {
         let mut command = self.command();
         command.args(["-q", "-t", key_type.keygen_name(), "-C", "signet"]);
         match mode {
@@ -463,27 +469,18 @@ impl OpenSsh {
             SignerMode::Software | SignerMode::YubikeyTouch | SignerMode::MacosNative => {}
         }
         command.arg("-f").arg(key);
-        if prompt == PromptMode::BatchFixture {
-            command.args(["-N", ""]);
-        }
         command
     }
-    /// Sign immutable file bytes once. OpenSSH may only create a fresh .sig.
-    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12", "NFR-001-AC-2")]
-    pub fn sign(
+    /// The one command that signs immutable file bytes into a fresh `.sig`.
+    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12")]
+    pub fn signing_command(
         &self,
         capability: &SignerCapability,
         key: KeyUse<'_>,
         payload: &Path,
         namespace: &str,
-        prompt: PromptMode,
-    ) -> Result<Option<i32>> {
-        let KeyUse {
-            mode,
-            key_type,
-            handle: key,
-        } = key;
-        capability.check(self, mode, key_type)?;
+    ) -> Result<Command> {
+        capability.check(self, key.mode, key.key_type)?;
         validate_atom(namespace)?;
         if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
             return Err(Error::new(
@@ -495,86 +492,11 @@ impl OpenSsh {
         let mut command = self.command();
         command
             .args(["-Y", "sign", "-f"])
-            .arg(key)
+            .arg(key.handle)
             .args(["-n", namespace]);
         capability.provide(&mut command);
-        if prompt == PromptMode::BatchFixture {
-            command.args(["-P", ""]);
-        }
         command.arg(payload);
-        self.run_signing(command, mode, prompt)
-    }
-    #[implements("NFR-001-AC-2", "NFR-001-AC-3", "FR-011-AC-5")]
-    fn run_signing(
-        &self,
-        mut command: Command,
-        mode: SignerMode,
-        prompt: PromptMode,
-    ) -> Result<Option<i32>> {
-        if self.expired(Instant::now()) {
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                ErrorLayer::Tool,
-                "OpenSSH operation deadline expired before start",
-            ));
-        }
-        match prompt {
-            PromptMode::LocalTerminal => {
-                if !std::io::stdin().is_terminal()
-                    || !std::io::stdout().is_terminal()
-                    || !std::io::stderr().is_terminal()
-                {
-                    return Err(Error::new(
-                        ErrorCode::Terminal,
-                        ErrorLayer::Terminal,
-                        "secret prompts require a local terminal",
-                    ));
-                }
-                command
-                    .stdin(Stdio::inherit())
-                    .stdout(Stdio::inherit())
-                    .stderr(Stdio::inherit());
-            }
-            PromptMode::BatchFixture => {
-                if mode != SignerMode::Software {
-                    return Err(Error::new(
-                        ErrorCode::Unqualified,
-                        ErrorLayer::Terminal,
-                        "batch mode is limited to unencrypted software fixtures",
-                    ));
-                }
-                command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-            }
-        }
-        let mut child = ReapedChild(command.spawn().map_err(|_| {
-            Error::new(
-                ErrorCode::Unavailable,
-                ErrorLayer::Tool,
-                "OpenSSH signing command could not start",
-            )
-        })?);
-        let status = if prompt == PromptMode::BatchFixture {
-            let started = Instant::now();
-            loop {
-                if self.expired(started) {
-                    return Err(Error::new(
-                        ErrorCode::Timeout,
-                        ErrorLayer::Tool,
-                        "OpenSSH batch operation exceeded its deadline",
-                    ));
-                }
-                if let Some(status) = child.0.try_wait().map_err(Error::io_at(ErrorLayer::Tool))? {
-                    break status;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        } else {
-            child.0.wait().map_err(Error::io_at(ErrorLayer::Tool))?
-        };
-        Ok(status.code())
+        Ok(command)
     }
     /// Raw reusable EA migration seam; no SSH key/signature/certificate parser.
     ///
@@ -786,7 +708,7 @@ mod tests {
 
     use ix_trace_rs::trace;
 
-    use super::{KeyType, OpenSsh, PromptMode, SignerMode};
+    use super::{KeyType, OpenSsh, SignerMode};
     use crate::ErrorCode;
 
     #[test]
@@ -801,15 +723,12 @@ mod tests {
             (SignerMode::YubikeyNoTouch, KeyType::EcdsaSk),
         ] {
             let name = key_type.keygen_name();
-            for prompt in [PromptMode::LocalTerminal, PromptMode::BatchFixture] {
-                let command =
-                    tool.generation_command(mode, key_type, std::path::Path::new("key"), prompt);
-                let arguments: Vec<_> = command.get_args().collect();
-                assert!(
-                    arguments.windows(2).any(|pair| pair == ["-t", name]),
-                    "{mode:?} must select {name} explicitly: {arguments:?}"
-                );
-            }
+            let command = tool.generation_arguments(mode, key_type, std::path::Path::new("key"));
+            let arguments: Vec<_> = command.get_args().collect();
+            assert!(
+                arguments.windows(2).any(|pair| pair == ["-t", name]),
+                "{mode:?} must select {name} explicitly: {arguments:?}"
+            );
         }
     }
 
@@ -853,7 +772,7 @@ mod tests {
             let _ = control.read_exact(&mut release);
             return;
         }
-        for batch in [true, false] {
+        for interactive in [true, false] {
             let directory = tempfile::tempdir().unwrap();
             let socket = directory.path().join("started.sock");
             let listener = UnixListener::bind(&socket).unwrap();
@@ -872,10 +791,12 @@ mod tests {
                 ])
                 .env(SOCKET_ENV, &socket);
             let worker = std::thread::spawn(move || {
-                if batch {
-                    tool.run_signing(command, SignerMode::Software, PromptMode::BatchFixture)
+                if interactive {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    let outcome = crate::attempt::run(command, deadline, std::io::sink());
+                    outcome.refusal().code
                 } else {
-                    tool.capture(command).map(|(exit, _, _)| exit)
+                    tool.capture(command).unwrap_err().code
                 }
             });
             let handshake_deadline = Instant::now() + Duration::from_secs(2);
@@ -911,7 +832,7 @@ mod tests {
                 exists(),
                 "start handshake did not identify a live delayed child"
             );
-            assert_eq!(worker.join().unwrap().unwrap_err().code, ErrorCode::Timeout);
+            assert_eq!(worker.join().unwrap(), ErrorCode::Timeout);
             assert!(
                 !exists(),
                 "timed-out child is still running or remains an unreaped zombie"

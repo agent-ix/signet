@@ -622,6 +622,18 @@ pub struct SignatureObservation {
     pub declared_class: AuthenticatorClass,
 }
 impl SignatureObservation {
+    /// The facts of one role alone, as one signing step reads them. The
+    /// algorithm rule decides no fact here.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn of_step(input: &RoleInput) -> Self {
+        Self::new(
+            input,
+            VerifierPolicy::built_in()
+                .rule_in_force(None, 0)
+                .in_force
+                .rule(),
+        )
+    }
     fn new(input: &RoleInput, rule: &AlgorithmRule) -> Self {
         let enrolled = &input.enrolled;
         let observed = input.evidence.0.as_ref();

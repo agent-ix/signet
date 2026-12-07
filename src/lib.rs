@@ -12,6 +12,8 @@
 
 #[cfg(feature = "runtime")]
 pub mod acceptance;
+#[cfg(feature = "runtime")]
+pub mod attempt;
 pub mod authenticator;
 #[cfg(feature = "runtime")]
 pub mod capability;

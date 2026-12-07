@@ -671,7 +671,6 @@ mod tests {
     use super::{classify_type, Provider, SignerCapability, TypeRecognition};
     use crate::keys::{KeyType, SignerMode};
     use crate::openssh::OpenSsh;
-    use crate::openssh::{KeyUse, PromptMode};
     use crate::{ErrorCode, ErrorLayer};
 
     fn this_program() -> OpenSsh {
@@ -683,35 +682,6 @@ mod tests {
             .get_envs()
             .find(|(key, _)| *key == OsStr::new(name))
             .map(|(_, value)| value.map(PathBuf::from))
-    }
-
-    /// A hardware key is never used unprompted, even with its own capability:
-    /// no child starts.
-    #[test]
-    #[trace("FR-005-AC-12", "NFR-001-AC-2")]
-    fn a_batch_signature_with_a_hardware_mode_starts_no_child() {
-        let tool = this_program();
-        let capability = SignerCapability {
-            keygen: tool.path().to_owned(),
-            mode: SignerMode::YubikeyTouch,
-            key_type: KeyType::Ed25519Sk,
-            provider: Provider::NotNeeded,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let refused = tool
-            .sign(
-                &capability,
-                KeyUse {
-                    mode: SignerMode::YubikeyTouch,
-                    key_type: KeyType::Ed25519Sk,
-                    handle: &directory.path().join("absent"),
-                },
-                &directory.path().join("payload"),
-                "git",
-                PromptMode::BatchFixture,
-            )
-            .unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Unqualified);
     }
 
     #[test]

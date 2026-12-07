@@ -17,7 +17,7 @@ use crate::grading::{
 };
 use crate::identity::ReceiverEnrollment;
 use crate::keys::{required_flags, KeyList, KeyRole, SignerMode, Tier};
-use crate::openssh::{OpenSsh, Verification};
+use crate::openssh::{Flags, OpenSsh};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
@@ -252,48 +252,53 @@ impl AcceptanceVerdict {
         };
         Some(Error::new(code, layer, message))
     }
-    /// Name the enrolled mode, what it requires and what the primary's trust
-    /// run reported.
-    #[implements("FR-003-AC-14")]
+    /// The refusal of the primary's observed flags.
     fn presence_refusal(&self) -> Error {
-        let mode = self.primary_mode.as_str();
-        let required = required_flags(KeyRole::Primary, self.primary_mode);
-        let required = match (required.user_present, required.user_verified) {
-            (true, true) => "UP and UV",
-            (true, false) => "UP",
-            (false, true) => "UV",
-            (false, false) => "none",
-        };
         let flags = self
             .signatures
             .iter()
             .find(|signature| signature.role == KeyRole::Primary)
             .map(|signature| signature.flags)
             .unwrap_or_default();
-        let observed = match (flags.user_present(), flags.user_verified()) {
-            (Some(up), Some(uv)) => {
-                let flag = |set| if set { "set" } else { "clear" };
-                format!("UP {}, UV {}", flag(up), flag(uv))
-            }
-            _ => "unknown".to_owned(),
-        };
-        let mut refused = Error::new(
-            ErrorCode::Presence,
-            ErrorLayer::Device,
-            format!(
-                "a required presence flag is missing: mode {mode} requires {required}, \
-                 observed {observed}"
-            ),
-        );
-        for (key, value) in [
-            ("mode", mode),
-            ("required_flags", required),
-            ("observed_flags", observed.as_str()),
-        ] {
-            refused.context.insert(key.into(), value.into());
-        }
-        refused
+        presence_refusal(self.primary_mode, flags)
     }
+}
+
+/// Name the enrolled mode, what it requires and what the primary's trust run
+/// reported.
+#[implements("FR-003-AC-14")]
+pub(crate) fn presence_refusal(primary_mode: SignerMode, flags: Flags) -> Error {
+    let mode = primary_mode.as_str();
+    let required = required_flags(KeyRole::Primary, primary_mode);
+    let required = match (required.user_present, required.user_verified) {
+        (true, true) => "UP and UV",
+        (true, false) => "UP",
+        (false, true) => "UV",
+        (false, false) => "none",
+    };
+    let observed = match (flags.user_present(), flags.user_verified()) {
+        (Some(up), Some(uv)) => {
+            let flag = |set| if set { "set" } else { "clear" };
+            format!("UP {}, UV {}", flag(up), flag(uv))
+        }
+        _ => "unknown".to_owned(),
+    };
+    let mut refused = Error::new(
+        ErrorCode::Presence,
+        ErrorLayer::Device,
+        format!(
+            "a required presence flag is missing: mode {mode} requires {required}, \
+                 observed {observed}"
+        ),
+    );
+    for (key, value) in [
+        ("mode", mode),
+        ("required_flags", required),
+        ("observed_flags", observed.as_str()),
+    ] {
+        refused.context.insert(key.into(), value.into());
+    }
+    refused
 }
 
 /// A graded statement whose grade is approved: the authority to consume its
@@ -315,8 +320,6 @@ pub(crate) fn window_open(statement: &Statement, now: u64) -> bool {
 /// What the observation of a set produced.
 pub(crate) struct Observed {
     pub(crate) verdict: AcceptanceVerdict,
-    /// Raw output of the primary's runs, kept only in private session data.
-    pub(crate) primary: Option<Verification>,
 }
 
 struct Receiver<'a> {
@@ -395,7 +398,6 @@ fn observe_set(
     let payload = response.request().signing_bytes()?;
     let namespace = fields.purpose.namespace();
     let mut inputs = Vec::new();
-    let mut primary = None;
     for ((enrolled, entry), recognized) in paired.into_iter().zip(&recognized) {
         let evidence = match entry {
             None => RoleEvidence::ABSENT,
@@ -422,9 +424,6 @@ fn observe_set(
                     namespace,
                     &fields.principal,
                 );
-                if enrolled.role == KeyRole::Primary {
-                    primary = Some(raw);
-                }
                 evidence
             }
         };
@@ -463,7 +462,6 @@ fn observe_set(
             accepted: false,
             primary_mode: receiver.enrollment.primary_mode(),
         },
-        primary,
     })
 }
 
@@ -477,7 +475,7 @@ fn observe_role(
     entry: &SignatureEntry,
     namespace: &str,
     principal: &str,
-) -> Result<Verification> {
+) -> Result<crate::openssh::Verification> {
     if recognized.keygen() != receiver.tool.path() {
         return Err(Error::new(
             ErrorCode::Unavailable,
