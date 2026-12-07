@@ -9,6 +9,8 @@ relationships:
   - {target: 'ix://agent-ix/signet/signet_type_flags', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_keytype', type: references}
   - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_key_capability_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_acceptance_machine', type: references}
 ---
 # FR-003: OpenSSH evidence boundary
 
@@ -23,7 +25,7 @@ When verifying a signature, Signet SHALL delegate SSH formats and cryptography t
 | FR-003-AC-1 | A real software OpenSSH sign/verify roundtrip succeeds; modified message/signature and wrong namespace fail cryptography. | Test |
 | FR-003-AC-2 | Trusted principal and actual unique successful stdout fingerprint are checked against independently configured enrollment; mismatch refuses. | Test |
 | FR-003-AC-3 | Exact OpenSSH diagnostic records preserve flags unknown versus 00, UP 01, UV 05 and native 21; ambiguous/malformed records remain unknown. | Test |
-| FR-003-AC-4 | Declared authenticator class, signature validity, principal trust, UP, UV, renderer binding and helper/display trust remain separate; and_pin means UV by PIN or biometric. | Test |
+| FR-003-AC-4 | Declared authenticator class, signature validity, principal trust, UP, UV, renderer binding and helper/display trust remain separate observations; and_pin means UV by PIN or biometric. Product verification and acceptance additionally require the flags of FR-003-AC-14. | Test |
 | FR-003-AC-5 | Verification commands have a deadline and output bound; missing tool, timeout and oversized output return explicit failure without cryptographic success. | Test |
 | FR-003-AC-6 | Raw verification API accepts original payload and namespace for future EA extraction; no key/signature/certificate parser is added. | Test |
 | FR-003-AC-7 | Raw observation requires no expected fingerprint and preserves independent check/trust exits, stdout, stderr and flags. Successful trust verification remains successful if fingerprint lookup is missing/ambiguous; product statement acceptance separately requires its exact expected fingerprint. Raw principal input accepts existing EA literal principals, including spaces/Unicode, subject only to nonempty, NUL-free bounded process arguments. | Test |
@@ -32,6 +34,8 @@ When verifying a signature, Signet SHALL delegate SSH formats and cryptography t
 | FR-003-AC-10 | Shared error catalog includes biometric_lockout as a stable refusal. A native operation started without a confirmed result maps to OutcomeUnknown/unknown_interaction and has no automatic retry transition. This seam does not enable an unqualified helper or claim trusted display or exact-build attestation. | Test |
 | FR-003-AC-11 | A successful-verification record yields a fingerprint only for an exact, case-sensitive OpenSSH short key type name of the shared KeyType definition: RSA, DSA, ECDSA, ED25519, ED25519-SK, ECDSA-SK, ECDSA384-SK, MLDSA44-ED25519 and each name's -CERT form. Any other name, including MLDSA87-P384, yields none. Flags extraction does not depend on key type. | Test |
 | FR-003-AC-12 | Verification is refused as unavailable only from trusted input, before any verification command: the caller's expected key type is not observed as supported by the selected ssh-keygen, or, for an imported identity, the tool cannot read the enrolled public key file that is present. Product callers derive the expected type from the enrolled mode. The refusal names the tool path and missing capability. With a supported expected type, every failure, including a signature that names a key type the tool cannot handle or that imitates tool diagnostics, is a verification failure whose observation is retained. Signature-controlled output never selects an error code, and raw observation without an expected identity makes no availability claim. | Test |
+| FR-003-AC-13 | Verification and raw observation never ask for or require a FIDO provider: a security-key type is admitted once the tool recognizes it, including by a tool whose signer capability for that type is no_fido_provider. | Test |
+| FR-003-AC-14 | A signing session reaches verified, and a receiver accepts, only when the successful verification run reports every flag the enrolled mode requires: none for software and yubikey_no_touch, UP for yubikey_touch and macos_native, UP and UV for yubikey_uv. The mode comes from the verifying side's own enrollment, never from the Request or Response. Unknown flags satisfy no requirement; the refusal has code presence and names the mode, the required flags and the observed flags. | Test |
 
 ## Dependencies
 

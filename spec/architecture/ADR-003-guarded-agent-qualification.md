@@ -14,6 +14,8 @@ relationships:
 
 Accepted for the software-only qualification transport and common lifecycle extension. Native signing remains unqualified.
 
+Amended by ADR-004: a signing attempt that produced no signature may be retried on an explicit human request, as a new attempt with a new operation id. No resume or completion route signs again, and the ticket rules are unchanged.
+
 ## Context
 
 The common [workflow](../../src/workflow.rs) already checks the exact claimed Request, tool provenance, immutable artifacts and enrollment policy before persisting Begin and invoking OpenSSH. Its private session mutation and [transition table](../../src/session.rs) prevent resume from signing again. An agent callback must use that same checkpoint rather than introducing a helper journal or a second transition table.

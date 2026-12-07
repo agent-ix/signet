@@ -29,11 +29,32 @@ operations:
     inputs: [session]
     output: Session
     semantics: checkpoint, release terminal, exactly one inherited-stream child, restore terminal
+  - name: retry
+    inputs: [session]
+    output: Session
+    semantics: explicit human request; return a failed attempt without a signature to not_started with a new operation_id
+  - name: archive
+    inputs: [session_id]
+    output: Session
+    semantics: move the session out of the listing; keep its request claim; remove nothing
+  - name: offered
+    inputs: [session]
+    output: Session
+    semantics: the operations the current kind and stage admit, each admitted or with its typed refusal
+  - name: list
+    inputs: [session_id]
+    output: Session
+    semantics: one entry per session directory without exclusive locking; an unreadable or busy entry is reported and never hides the others
 invariants:
-  - session_id and operation_id never change
+  - session_id never changes; operation_id changes only with a return to not_started
   - selected request, identity and tool/provider references never change
   - observed public-key and signature digests never change
   - operator_action is never inferred from command exit, signature or flags
+  - begin, key generation and signing require a signer capability constructed only by the capability guard
+  - drivers hold no guard; every admission and refusal is decided by the core
+  - a refusal that needs no child process leaves durable state unchanged
+  - every guard fact is read again in the commit that uses it
+  - read operations change no durable byte
   - no secret material enters a serializable type, argv, environment or parent-owned pipe
 ```
 
@@ -87,7 +108,7 @@ File routing is `Request` in, `Response` out. Response cannot choose policy, exe
 
 Returns: Session[1..1]
 
-For interactive mode all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. No transcripts, secret pipes, credential environment or caches exist. Parent always regains/restores terminal ownership after success, failure, spawn error and Ctrl-C; child is reaped before return. Explicit batch software mode has null streams, empty fixture passphrase and a monotonic deadline. It cannot invoke devices or retry encrypted fixture prompts. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
+For interactive mode all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. For a signing child the parent passes the child's stderr through to the terminal unchanged as it arrives and matches whole lines against the failure classes of the signing machine; only the class is kept. No transcripts, secret pipes, credential environment or caches exist. Parent always regains/restores terminal ownership after success, failure, spawn error and Ctrl-C; child is reaped before return. Explicit batch software mode has null streams, empty fixture passphrase and a monotonic deadline. It cannot invoke devices or retry encrypted fixture prompts. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
 
 ## Features
 
@@ -97,3 +118,24 @@ For interactive mode all three streams must be local terminals. Parent stops inp
 | reconcile | operation |
 | accept | operation |
 | handoff | operation |
+
+## Offered Operations
+
+One core table answers this for every driver. Capability, window, policy, tool and flag guards of the lifecycle machines then decide admission. A dash means the operation is not offered. `status` and listing are offered for every session, including one that cannot be read.
+
+| Kind and stage | sign | generate or import | reconcile | publish | report | response | evidence | retry | archive |
+|---|---|---|---|---|---|---|---|---|---|
+| sign, not_started | offered | - | offered | - | - | - | - | - | offered |
+| sign, awaiting_human | - | - | offered | - | offered | - | - | - | - |
+| sign, observed_success | - | - | offered | - | offered | - | - | - | offered |
+| sign, observed_failure or unknown_interaction | - | - | offered | - | offered | - | - | offered | offered |
+| sign, verified | - | - | offered | - | offered | offered | offered | - | offered |
+| enroll, not_started | - | offered | - | - | - | - | - | - | offered |
+| enroll, awaiting_human | - | - | offered | - | offered | - | - | - | - |
+| enroll, observed or unknown | - | - | offered | - | offered | - | - | - | offered |
+| enroll, ready_to_publish | - | - | offered | offered | - | - | - | - | offered |
+| enroll, publishing | - | - | offered | offered | - | - | - | - | - |
+| enroll, published | - | - | offered | - | - | - | - | - | offered |
+| unreadable or inconsistent session | - | - | - | - | - | - | - | - | offered |
+
+`status`, `list`, `response`, `evidence` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.

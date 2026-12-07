@@ -20,6 +20,8 @@ relationships:
 
 Accepted. EA-175 independent design dispositions accepted the product design and the confined process amendment at 921da3c. The library owns these boundaries; platform qualification remains explicit.
 
+Amended by ADR-004: a signing attempt that produced no signature may be retried on an explicit human request, as a new attempt with a new operation id. No resume or completion route signs again, and the ticket rules are unchanged.
+
 ## Context
 
 EA, future relay/CLI consumers, the terminal product and later native helpers must agree on signed meaning, observation provenance and interrupted-operation behavior. Caller text, request-controlled trust and mutable stage assignments would permit those routes to disagree.
