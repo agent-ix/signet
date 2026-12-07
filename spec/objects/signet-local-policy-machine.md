@@ -10,7 +10,7 @@ relationships:
 ---
 # SignetLocalPolicy
 
-One policy directory holds at most one identity, in one of two forms. A signer policy is `allowed-signers` and the digest-bound `enrollment.json`, written by publication. A verifier policy is `allowed-signers` and the digest-bound `trusted-signer.json`, which holds the PublicEnrollment a receiver imported; it names no private path. The state is read from the files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
+One policy directory holds at most one enrollment: one principal and its one or two keys, in one of two forms. A signer policy is `allowed-signers`, one line per key in key order, and the digest-bound `enrollment.json`, an Enrollment version 2 written by publication. A verifier policy is `allowed-signers` and the digest-bound `trusted-signer.json`, which holds the PublicEnrollment version 2 a receiver imported; it names no private path. A file of any other version is `damaged`. The state is read from the files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
 
 Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
 

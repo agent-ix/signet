@@ -49,7 +49,8 @@ self.receiver_accepted implies self.response_verified
 | import_request | command | | | Signer imports the Request file, claims its exact digest once and creates the signing session |
 | sign | command | | | Show the exact text, run one OpenSSH child, observe it, reconcile |
 | return_response | command | | | Write the Response file for the requester |
-| verify | command | | | Receiver verifies and accepts once with its own audience, clock, policy and replay store |
+| verify | command | | | Receiver grades the signature set and accepts an approved one once with its own audience, clock, enrollment, verifier policy and replay store |
+| reevaluate | command | | | Receiver grades a Response again under its current enrollment, verifier policy and clock; consumes nothing |
 | export | command | | | Write public evidence after reverification |
 | recover | decision | | | After a crash, cancel, timeout or refusal, list sessions and run the operation the core offers, including an explicit retry or archive |
 | reset | compensation | | | Manual removal of a damaged policy directory; Signet never removes hardware identities |
@@ -64,6 +65,8 @@ self.receiver_accepted implies self.response_verified
 | Signing: signature refused, including a missing flag | observed_failure | archive; ask for a new request |
 | Enrollment: failed or interrupted generation | observed_failure or unknown_interaction | reconcile; archive and enroll again |
 | Process death during a child | awaiting_human | reconcile |
+| Dual signing: stopped after the first signature verified | partially_signed | sign the next step while the request is unexpired; else archive and ask for a new request |
+| Dual enrollment: stopped after the first key was recorded | partially_enrolled | generate or import the next key, or archive and enroll again |
 | Process death during publication | publishing | publish continuation |
 | Process death during request creation | no output file, or the whole Request | create it again to a fresh path |
 | Process death during request import | no listed session, possibly a claim naming none | import the request again |
@@ -73,7 +76,7 @@ self.receiver_accepted implies self.response_verified
 
 ## Algorithm
 
-1. Inspect capability, enroll and publish one identity per policy directory.
+1. Inspect capability, enroll and publish one enrollment, of one or two keys, per policy directory.
 2. Hand the public enrollment to the receiver; the requester creates a Request file; the signer imports and signs it once.
 3. Return the Response; the receiver verifies and accepts it once.
 4. Recover by reconciliation; a child command runs again only on an explicit human retry.

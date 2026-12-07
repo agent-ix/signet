@@ -6,12 +6,13 @@ object: enumeration
 ---
 # AuthenticatorClass
 
+The approver's declaration about a key. A class is never observed, never raises a tier and is never chosen by a default. A primary key declared `macos_se_biometric` or `windows_hello_tpm` is never the sole key of an enrollment: it needs a companion.
+
 ## Values
 
 | Value | Description |
 |---|---|
 | software | Operator-declared software |
 | yubikey_fido2 | Operator-declared FIDO2 |
-| macos_se_biometric | Operator-declared native Mac route; no attestation assertion |
-| windows_hello_tpm | Operator-declared Windows Hello TPM; platform support remains unqualified |
-
+| macos_se_biometric | Operator-declared native Mac route; no attestation assertion; Secure Enclave keys are P-256, tier classical_256; never sole |
+| windows_hello_tpm | Operator-declared Windows Hello TPM; platform support remains unqualified; normally P-256 or RSA-2048, graded by the observed key type; never sole |

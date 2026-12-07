@@ -55,7 +55,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-033 | + enrollment.identity_observed after interruption | ready_to_publish | - | session, key | publish | IdentityGuard | FR-004-AC-2 | U |
 | PM-034 | - key present but changed, unreadable or symlinked | unchanged | identity/identity | unchanged | archive | IdentityGuard | FR-004-AC-3, FR-004-AC-6 | U |
 | PM-035 | - enrollment.identity_absent after an attempt | unknown_interaction | interrupted/session | session | archive | - | FR-004-AC-9 | U |
-| PM-036 | + enrollment.identity_imported exact native key | ready_to_publish | - | session | publish | ImportGuard | FR-005-AC-14 | U |
+| PM-036 | + enrollment.identity_imported exact native key after the companion step | ready_to_publish | - | session | publish | ImportGuard | FR-005-AC-14 | U |
 | PM-037 | - import of any other key type, symlink or fingerprint mismatch | no session | identity/identity | nothing | select the exact identity | ImportGuard | FR-005-AC-15, FR-005-AC-13 | U |
 | PM-048 | - import while the native capability is unavailable | no session | unavailable/provider | nothing | none on this host | ImportGuard | FR-005-AC-7 | U |
 | PM-038 | + enrollment.begin_publish and policy.write_first_file, write_second_file, enrollment.publish_complete | published, policy configured | - | policy pair | - | PublishGuard, WriteGuard, BindGuard, PublishedGuard | FR-004-AC-10, FR-005-AC-5 | U |
@@ -66,6 +66,17 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-043 | - second file differs from the intent | publishing, policy damaged | artifact/policy | both files | manual reset of the directory | BindGuard, PublishedGuard | FR-004-AC-10 | U |
 | PM-044 | - policy.observe_damage: edited, truncated or missing file later | policy damaged | artifact/policy | unchanged | manual reset | BindGuard | FR-005-AC-3 | U |
 | PM-045 | - disk full while writing a policy file | publishing | storage/policy | no partial file | free space, continue | WriteGuard | FR-004-AC-17 | F |
+| PM-190 | + dual enrollment: enrollment.begin and step_identity_observed for the companion, begin and identity_observed for the yubikey primary | partially_enrolled, then ready_to_publish | - | session, two keys | publish | BeginGuard, StepIdentityGuard, IdentityGuard | FR-015-AC-3, FR-004-AC-25 | D |
+| PM-191 | - key type the mode does not admit, undeclared class, rejected type, second key of a role, companion beside a software primary or of a classical type | no session | invalid/request | nothing | correct the route | plan_admitted | FR-015-AC-1 | U |
+| PM-192 | - macos_native primary, or a macos_se_biometric or windows_hello_tpm declaration, without a companion | no session | invalid/request | nothing | add a companion | plan_admitted | FR-015-AC-2 | U |
+| PM-193 | - generated or imported public key of another type than the plan | unchanged stage | identity/identity | session | archive and enroll again | StepIdentityGuard, IdentityGuard, ImportGuard | FR-015-AC-4 | U |
+| PM-194 | - companion key opens with an empty passphrase | unchanged stage | identity/identity | session, key | archive and enroll again | StepIdentityGuard | FR-015-AC-5 | U |
+| PM-195 | - process dies after the companion identity is recorded | partially_enrolled | - | session, companion key | generate or import the primary, or archive | - | FR-004-AC-25 | F |
+| PM-196 | - primary generation fails or times out after the companion is recorded | observed_failure or unknown_interaction, step 2 | attempt_failed/device or timeout/tool | session, companion key | reconcile or archive and enroll again | - | FR-005-AC-16, FR-004-AC-25 | D |
+| PM-197 | + dual native enrollment: companion generated, then enrollment.identity_imported of the native primary | ready_to_publish | - | session | publish | ImportGuard | FR-015-AC-3, FR-005-AC-14 | U |
+| PM-198 | + publication of a dual enrollment | published, policy configured | - | two allowed-signers lines, Enrollment v2 | trust export | PublishGuard, PublishedGuard | FR-015-AC-6 | U |
+| PM-199 | - publish or trust export from partially_enrolled | unchanged | interrupted/session | unchanged | enroll the next key | offered | FR-004-AC-25, FR-012-AC-1 | U |
+| PM-238 | + setup and enrollment state each key's tier; the native route states classical_256 and its companion | no saved state | - | nothing | - | - | FR-005-AC-17 | U |
 
 ### Request creation
 
@@ -130,6 +141,16 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-089 | - orphaned child of an earlier attempt writes after a retry | current attempt unaffected | - | file under the earlier operation id | - | per-attempt paths | FR-004-AC-21, FR-004-AC-8 | U |
 | PM-090 | - stale ticket completes after a retry | unchanged | interrupted/session | unchanged | - | operation id | FR-011-AC-2 | U |
 | PM-091 | - reconcile of an attempt whose child did start never returns it to not_started | unchanged | - | record | reconcile, retry | NotSpawnedGuard | FR-004-AC-16 | U |
+| PM-200 | + dual signing: signing.begin and step_verified for the companion, begin and signature_verified for the primary | partially_signed, then verified | - | two signatures, record | write response | BeginGuard, StepVerifiedGuard, VerificationGuard | FR-015-AC-8, FR-015-AC-10 | D |
+| PM-201 | - request whose signers differ from the enrollment: missing companion, other order, type or fingerprint | no session | identity/identity | nothing | new request | request_signers_match_enrollment | FR-015-AC-7, FR-004-AC-13 | U |
+| PM-202 | - partial dual signing: process dies after the companion signature verified | partially_signed | - | companion signature, record | sign the primary step, or archive | - | FR-004-AC-24 | F |
+| PM-203 | - partial dual signing: response or evidence asked for in partially_signed | unchanged | interrupted/session | no output | sign the next step | verified | FR-015-AC-10, FR-008-AC-2 | U |
+| PM-204 | - window closes while partially_signed, then begin of the primary step | partially_signed | policy/request | unchanged | archive; new request | signing.BeginGuard | FR-004-AC-15 | U |
+| PM-205 | - primary step fails without a signature; signing.retry | partially_signed, new operation id, companion kept | - | record | sign | LaterRetryGuard | FR-004-AC-21 | D |
+| PM-206 | - companion step: wrong file passphrase | observed_failure, step 1 | attempt_failed/identity | record | retry | failure classes | FR-012-AC-6 | U |
+| PM-207 | - a step's signature made by the other enrolled key, or with another observed key type | observed_failure | identity/identity | signature kept | archive; new request | StepVerifiedGuard, VerificationGuard | FR-015-AC-9 | U |
+| PM-208 | - earlier step's signature changed or removed before the next step | unchanged | artifact/session | unchanged | archive | signing.BeginGuard | FR-004-AC-8 | U |
+| PM-209 | - signing.child_not_spawned at the primary step | partially_signed, new operation id | unavailable/tool | unchanged | sign again | LaterNotSpawnedGuard | FR-004-AC-16 | U |
 
 ### Reconcile, report, response, evidence, archive, status
 
@@ -158,16 +179,16 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
-| PM-120 | + acceptance.admit, check_signature, check_principal, check_presence, accept; nonce.consume | accepted, consumed | - | nonce, high-water | - | AdmitGuard, CryptographyGuard, TrustGuard, PresenceGuard, acceptance.ConsumeGuard | FR-002-AC-2 | U |
+| PM-120 | + acceptance.admit, open_set, observe_signature, grade, accept; nonce.consume | accepted, consumed | - | nonce, high-water | - | AdmitGuard, SetShapeGuard, NextRoleGuard, GradeGuard, acceptance.ConsumeGuard | FR-002-AC-2, FR-017-AC-1 | U |
 | PM-121 | - acceptance.refuse: wrong audience, not yet valid, expired, missing nonce, changed binding | refused | policy/request | no change | new request | AdmitGuard | FR-002-AC-1 | U |
 | PM-122 | - hostile response: oversize, unknown field, non-ASCII signature | refused | invalid/request | no change | resend | AdmitGuard | FR-006-AC-5 | U |
-| PM-123 | - key type the tool cannot handle | refused | unavailable/tool | no change | capable tool | CryptographyGuard | FR-003-AC-12 | U |
-| PM-124 | - bad signature, wrong namespace, tool-imitating signature text | accepted false | signature/request | no change | resend | CryptographyGuard | FR-003-AC-1, FR-003-AC-12 | U |
-| PM-125 | - tool missing, hangs or floods during verification | refused | timeout/tool or unavailable/tool | no change | verify again | CryptographyGuard | FR-003-AC-5 | U |
-| PM-126 | - signer not enrolled, wrong fingerprint or principal | accepted false | identity/policy | no change | correct policy | TrustGuard | FR-003-AC-2 | U |
-| PM-127 | - receiver policy absent, damaged or not private | refused | policy/policy | no change | repair | TrustGuard | FR-005-AC-3 | U |
-| PM-128 | - missing or unknown UP or UV for the enrolled mode, whatever the request claims | refused | presence/device | no change | new signature | PresenceGuard | FR-003-AC-14 | U |
-| PM-129 | - silent signature from an emulated authenticator under a touch enrollment | refused | presence/device | no change | - | PresenceGuard | FR-003-AC-14 | D |
+| PM-123 | - key type the tool cannot handle | refused | unavailable/tool | no change | capable tool | SetShapeGuard | FR-003-AC-12 | U |
+| PM-124 | - bad signature, wrong namespace, tool-imitating signature text | accepted false | signature/request | no change | resend | grade invalid_signature | FR-003-AC-1, FR-003-AC-12 | U |
+| PM-125 | - tool missing, hangs or floods during verification | refused | timeout/tool or unavailable/tool | no change | verify again | NextRoleGuard | FR-003-AC-5 | U |
+| PM-126 | - signer not enrolled, wrong fingerprint or principal | accepted false | identity/policy | no change | correct policy | grade untrusted | FR-003-AC-2 | U |
+| PM-127 | - receiver policy absent, damaged or not private | refused | policy/policy | no change | repair | SetShapeGuard | FR-005-AC-3 | U |
+| PM-128 | - missing or unknown UP or UV for the enrolled mode, whatever the request claims | refused | presence/device | no change | new signature | grade presence_missing | FR-003-AC-14 | U |
+| PM-129 | - silent signature from an emulated authenticator under a touch enrollment | refused | presence/device | no change | - | grade presence_missing | FR-003-AC-14 | D |
 | PM-130 | - window closes between admission and consume | refused | policy/request | no change | new request | acceptance.ConsumeGuard | FR-002-AC-5 | U |
 | PM-131 | - replay, or a concurrent second acceptance | refused | replay/replay | unchanged | new request | nonce.ConsumeGuard | FR-002-AC-2 | U |
 | PM-132 | - receiver clock behind high-water, or store full | refused | policy/replay or oversized/replay | unchanged | correct clock; wait | nonce.ConsumeGuard | FR-002-AC-4 | U |
@@ -176,6 +197,26 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-135 | - replay store corrupt, unknown version or unwritable | refused, not accepted | storage/replay | unchanged | manual repair | strict store | FR-002-AC-4 | F |
 | PM-136 | - crash before and after the nonce commit | unseen or consumed | - | whole store | verify again; replay refused | atomic commit | FR-002-AC-4 | F |
 | PM-137 | + verification with a build that has no FIDO provider or an undetermined capability | accepted | - | nonce | - | TypeRecognition | FR-003-AC-13 | U |
+
+### Signature sets, verifier policy and grading
+
+Grading vectors GV and policy vectors PV are listed in the [golden vectors](golden-vectors.md).
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-210 | + dual set with both signatures valid and UP (GV-05) | accepted | - | nonce, high-water | - | GradeGuard, acceptance.ConsumeGuard | FR-017-AC-9 | D |
+| PM-211 | - partial dual set: companion signature only, or primary only (GV-07) | accepted false, incomplete | signature/request | no change | complete signing; new request | grade incomplete | FR-017-AC-9 | U |
+| PM-212 | - one bad signature in a dual set, companion or primary (GV-08, GV-09, GV-23) | accepted false, invalid_signature | signature/request | no change | new request | grade invalid_signature | FR-017-AC-9, FR-017-AC-4 | D |
+| PM-213 | - below-policy keys: below the minimum tier, outside the accepted list or missing post-quantum (GV-02, GV-03, GV-14, GV-16) | accepted false, below_policy, weak_algorithm or post_quantum_missing | algorithm/policy | no change | enroll a stronger key or a companion | grade | FR-016-AC-6 | U |
+| PM-214 | - observed key type differs from the enrolled type (GV-11, GV-12) | accepted false, key_type_mismatch | identity/identity | no change | correct enrollment | grade key_type_mismatch | FR-017-AC-3, FR-015-AC-9 | U |
+| PM-215 | + re-evaluation of an accepted Response, including after the window closed and under a stricter rule (GV-19, GV-20) | graded, accepted false | - | no change, replay store untouched | - | reevaluate path | FR-017-AC-6, FR-017-AC-7 | U |
+| PM-216 | + grading before and at a cut-over (GV-17, GV-18) | graded | - | no change | - | rule in force | FR-016-AC-7, FR-016-AC-8 | U |
+| PM-217 | - Response with an unenrolled or repeated role (GV-24) | refused | invalid/request | no change | resend | SetShapeGuard | FR-017-AC-2 | U |
+| PM-218 | - invalid verifier policy (PV-01 to PV-08) | refused before verification | invalid/policy | no change | correct the policy | AdmitGuard | FR-016-AC-2 | U |
+| PM-219 | + verifier policy from flag, environment, config or built-in default; a Request, Response or enrollment cannot select it | graded under the selected rule | - | no change | - | policy selection | FR-016-AC-3, FR-016-AC-4 | U |
+| PM-220 | - an enrolled role's key type the tool does not recognize | refused | unavailable/tool | no change | capable tool | SetShapeGuard | FR-017-AC-8 | U |
+| PM-221 | + purpose rule replaces the default rule (GV-21, GV-22) | graded | - | no change | - | rule in force | FR-016-AC-5 | U |
+| PM-222 | + tier of each key type and certificate form; pure grading with default features off | - | - | nothing | - | tier function | FR-016-AC-1, FR-016-AC-9, FR-010-AC-5 | U |
 
 ### Trust hand-over
 
@@ -189,6 +230,9 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-185 | - crash or disk full between the two files | incomplete | storage/policy | first file | repeat the import | TrustGuard | FR-014-AC-4 | F |
 | PM-186 | - existing content differs | damaged or unchanged | artifact/policy | unchanged | fresh directory | TrustGuard | FR-014-AC-4 | U |
 | PM-187 | - signing, enrollment or publication with a verifier policy | unchanged | policy/policy | unchanged | select a signer policy | offered_home | FR-014-AC-3 | U |
+| PM-188 | + trust import of a dual public enrollment with an expectation for each key | verifier | - | verifier pair | verify responses | TrustGuard | FR-014-AC-2, FR-015-AC-6 | U |
+| PM-189 | - expectation missing for a key, an extra expectation, or a never-sole primary without a companion | absent | identity/identity or invalid/request | nothing | obtain the right file or fingerprints | TrustGuard | FR-014-AC-2, FR-015-AC-2 | U |
+| PM-223 | - Request, Response, enrollment, public enrollment, session record or shared metadata of a version other than 2 | refused | invalid/request or artifact/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
 
 ### Terminal view and command line
 
@@ -233,3 +277,5 @@ Run by a person on real hardware only to attest a qualification, and recorded as
 | MQ-5 | Import a Secure Enclave identity | accepted only for `sk-ecdsa-sha2-nistp256@openssh.com` |
 | MQ-6 | Sign with it using Touch ID, then decline once | UP observed and accepted; the declined attempt is reported with its failure class and can be retried |
 | MQ-7 | Let a touch go unanswered, then remove the authenticator during another attempt | each attempt ends, is reported with its failure class and can be retried |
+| MQ-8 | Dual signing on macOS with a build that has a built-in provider: companion passphrase, then YubiKey touch | two prompts in order; the receiver grades approved with tier post_quantum_dual |
+| MQ-9 | Dual Secure Enclave enrollment and signing: companion generated, native identity imported, then Touch ID | the native route is shown as classical_256 with a companion; approved with tier post_quantum_dual |

@@ -186,10 +186,10 @@ stateDiagram-v2
 | Menu action | Steps | Core operation |
 |---|---|---|
 | Setup | working | capability report |
-| Enroll | choose route, enter principal and any import fields, confirm | enrollment preflight and create, then generate or import, then publish |
+| Enroll | choose route, key type and whether to add a companion, with each key's Tier shown; enter principal and any import fields, confirm | enrollment preflight and create, then generate or import each key in order, then publish |
 | Create request | choose purpose, enter fields and an output path | create a request file |
-| Sign | choose an offered session or enter a request file path, confirm exact text, hand off, report | import the request if given, sign, then report |
-| Verify | enter response path and audience | verify and accept |
+| Sign | choose an offered session or enter a request file path, confirm exact text, hand off once per step, report | import the request if given, sign each step in order, then report |
+| Verify | enter response path and audience; choose accept or re-evaluate | verify and accept, or reevaluate; the grade and one row per enrolled role are shown |
 | Status and resume | choose a listed session, working, optionally confirm publication, retry or archive | list, reconcile, publish, retry, archive |
 | Export | choose an offered session, choose response or evidence, enter output path | response or evidence export |
-| Trust | choose export or import; enter the output path, or the file, expected fingerprint and mode, and confirm | trust export or trust import |
+| Trust | choose export or import; enter the output path, or the file and the expected fingerprint and mode of each key, and confirm | trust export or trust import |

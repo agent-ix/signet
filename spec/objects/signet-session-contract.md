@@ -27,9 +27,13 @@ operations:
     output: Session
     semantics: inspect fixed artifacts only; no child generation or signing; no replay consumption
   - name: accept
-    inputs: [response, audience, now]
-    output: PublicVerification
-    semantics: independently selected local trust and replay store; consume only after verification
+    inputs: [response, audience, now, verifier_policy]
+    output: AcceptanceVerdict
+    semantics: independently selected local trust, verifier policy and replay store; grade every enrolled role; consume only for an approved grade
+  - name: reevaluate
+    inputs: [response, audience, now, verifier_policy]
+    output: AcceptanceVerdict
+    semantics: grade the signature set under the current enrollment, rule and clock; no window requirement, no replay store, no lock, no write
   - name: handoff
     inputs: [session]
     output: Session
@@ -67,9 +71,9 @@ operations:
     output: PublicEnrollment
     semantics: write the public form of a signer policy
   - name: import_trust
-    inputs: [public_enrollment, expected_fingerprint, expected_mode, policy_directory]
+    inputs: [public_enrollment, expected_keys, policy_directory]
     output: PolicyState
-    semantics: create a verifier policy after the receiver's own expectations match
+    semantics: create a verifier policy after the receiver's own expected fingerprint and mode for every key match
 invariants:
   - session_id never changes; operation_id changes only with a return to not_started
   - selected request, identity and tool/provider references never change
@@ -81,6 +85,7 @@ invariants:
   - every guard fact is read again in the commit that uses it
   - read operations change no durable byte
   - no secret material enters a serializable type, argv, environment or parent-owned pipe
+  - no output carries a signature set before every step of its session verified
 ```
 
 ## Associated Types
@@ -89,7 +94,7 @@ invariants:
 |---|---|
 | Session | 1..1 |
 | Response | 1..1 |
-| PublicVerification | 1..1 |
+| AcceptanceVerdict | 1..1 |
 
 ## Operations
 
@@ -103,7 +108,7 @@ Returns: Session[1..1]
 
 An `OfferedOperations` answer lists each operation of the tables below with either admission or the typed refusal. A `SessionEntry` is a session id with either its summary (kind, stage, next action) or the typed refusal that made it unreadable or busy. `archive` returns an `ArchivedSession`: the archived session id and location. `PolicyState` is the state of the local policy machine.
 
-`SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare the request and signature of one attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
+`SessionRecord` version 2 persists operation kind, stage, exact UUIDs, tool/provider provenance, the ordered step list and `ArtifactManifest`; no other version is read. Enrollment manifests declare `keys/<role>/key` and `keys/<role>/key.pub` for each generated key of the plan. Signing manifests declare, for each attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`, and the step list records which attempt's signature verified each step. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths and the recorded verified attempts of earlier steps are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity, request and the step list already selected; a Request whose signers differ from the enrollment creates no session. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
 ### reconcile
 
@@ -122,10 +127,24 @@ Reconciliation uses only fixed owned artifacts or explicitly enrolled exact exte
 | response | Response | 1..1 | |
 | audience | String | 1..1 | nonEmpty |
 | now | Integer | 1..1 | min: 0 |
+| verifier_policy | VerifierPolicy | 1..1 | |
 
-Returns: PublicVerification[1..1]
+Returns: AcceptanceVerdict[1..1]
 
-File routing is `Request` in, `Response` out. Response cannot choose policy, executable, verifier clock or audience. Strict purpose namespace, canonical statement/render binding, expiry and audience precede acceptance. Relay/CLI requests require a nonce and expiry. Replay entries are independently receiver-owned, locked, bounded and keyed by namespace/audience/principal/nonce; no signature counter is a replay policy. The receiver-clock high-water and consumed nonce persist together before returning accepted; any later supplied time below high-water refuses, including after pruning expired entries. Resume/export inspect without consuming. Public export is a named allowlist, never a directory archive.
+File routing is `Request` in, `Response` out. Response cannot choose policy, verifier policy, executable, verifier clock or audience. Every role of the receiver's enrollment is observed and the set is graded as FR-017 states; only an approved grade is consumed. `reevaluate` runs the same grading in the mode that stops at `graded`. Strict purpose namespace, canonical statement/render binding, expiry and audience precede acceptance. Relay/CLI requests require a nonce and expiry. Replay entries are independently receiver-owned, locked, bounded and keyed by namespace/audience/principal/nonce; no signature counter is a replay policy. The receiver-clock high-water and consumed nonce persist together before returning accepted; any later supplied time below high-water refuses, including after pruning expired entries. Resume/export inspect without consuming, through `reevaluate`. Public export is a named allowlist, never a directory archive.
+
+### reevaluate
+
+| Param | Type | Multiplicity | Constraints |
+|---|---|---|---|
+| response | Response | 1..1 | |
+| audience | String | 1..1 | nonEmpty |
+| now | Integer | 1..1 | min: 0 |
+| verifier_policy | VerifierPolicy | 1..1 | |
+
+Returns: AcceptanceVerdict[1..1]
+
+Grades a Response as `accept` does, under the receiver's current enrollment, the rule in force at `now` and the selected tool, and stops at `graded`. It needs no open window and reports whether the window is open, never reads or writes the replay store, takes no session lock and writes no byte. Its verdict has accepted false. Reconciliation and export inspect through it.
 
 ### handoff
 
@@ -144,6 +163,7 @@ For generation and signing all three streams must be local terminals. Parent sto
 | open | operation |
 | reconcile | operation |
 | accept | operation |
+| reevaluate | operation |
 | handoff | operation |
 
 ## Offered Operations
@@ -153,11 +173,13 @@ Two core tables answer this for every driver: one for saved sessions and one, be
 | Kind and stage | sign | generate or import | reconcile | publish | report | response | evidence | retry | archive |
 |---|---|---|---|---|---|---|---|---|---|
 | sign, not_started | offered | - | offered | - | - | - | - | - | offered |
+| sign, partially_signed | offered | - | offered | - | - | - | - | - | offered |
 | sign, awaiting_human | - | - | offered | - | offered | - | - | - | - |
 | sign, observed_success | - | - | offered | - | offered | - | - | - | offered |
 | sign, observed_failure or unknown_interaction | - | - | offered | - | offered | - | - | offered | offered |
 | sign, verified | - | - | offered | - | offered | offered | offered | - | offered |
 | enroll, not_started | - | offered | - | - | - | - | - | - | offered |
+| enroll, partially_enrolled | - | offered | offered | - | - | - | - | - | offered |
 | enroll, awaiting_human | - | - | offered | - | offered | - | - | - | - |
 | enroll, observed or unknown | - | - | offered | - | offered | - | - | - | offered |
 | enroll, ready_to_publish | - | - | offered | offered | - | - | - | - | offered |
@@ -165,14 +187,14 @@ Two core tables answer this for every driver: one for saved sessions and one, be
 | enroll, published | - | - | offered | - | - | - | - | - | offered |
 | unreadable or inconsistent session | - | - | - | - | - | - | - | - | offered |
 
-`status`, `list`, `response`, `evidence` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.
+`status`, `list`, `response`, `evidence`, `reevaluate` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.
 
 Operations that need no session are keyed by the state of the selected policy directory:
 
-| Policy state | setup | enroll | create request | import request | verify | trust export | trust import |
-|---|---|---|---|---|---|---|---|
-| absent | offered | offered | offered | - | - | - | offered |
-| incomplete | offered | - | offered | - | - | - | offered |
-| configured | offered | - | offered | offered | offered | offered | - |
-| verifier | offered | - | offered | - | offered | - | - |
-| damaged | offered | - | offered | - | - | - | - |
+| Policy state | setup | enroll | create request | import request | verify | reevaluate | trust export | trust import |
+|---|---|---|---|---|---|---|---|---|
+| absent | offered | offered | offered | - | - | - | - | offered |
+| incomplete | offered | - | offered | - | - | - | - | offered |
+| configured | offered | - | offered | offered | offered | offered | offered | - |
+| verifier | offered | - | offered | - | offered | offered | - | - |
+| damaged | offered | - | offered | - | - | - | - | - |

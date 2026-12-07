@@ -20,12 +20,12 @@ relationships:
 
 ## Context
 
-Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --policy`; the terminal trust flow for both.
+Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --policy`, with `--companion-fingerprint` for a dual enrollment; the terminal trust flow for both.
 
 ## Acceptance Examples (Illustrative)
 
-- US-010-EX-1: The exported file names my principal, fingerprint, mode and public key line and no local path (FR-014-AC-1).
-- US-010-EX-2: The receiver imports it only when the fingerprint and mode it expects match, and then verifies with a policy it selected itself (FR-014-AC-2, FR-006-AC-5).
+- US-010-EX-1: The exported file names my principal and, for each key, its role, mode, key type, fingerprint and public key line, and no local path (FR-014-AC-1, FR-015-AC-6).
+- US-010-EX-2: The receiver imports it only when the fingerprint and mode it expects for every key match, and then verifies with a policy it selected itself (FR-014-AC-2, FR-006-AC-5).
 - US-010-EX-3: A tampered or mismatched file writes nothing (FR-014-AC-2).
 - US-010-EX-4: The receiver's policy can verify and accept but never sign (FR-014-AC-3).
 - US-010-EX-5: An interrupted import is finished by repeating it (FR-014-AC-4).

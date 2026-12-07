@@ -10,8 +10,7 @@ object: enumeration
 
 | Value | Description |
 |---|---|
-| full_v1 | Every semantic and policy field |
-| summary64_v1 | Complete action/target plus request code at most 64 characters |
+| full_v2 | Every semantic and policy field, one Signer line per signer key |
+| summary64_v2 | Complete action/target plus request code at most 64 characters |
 | macos_prompt | Unavailable until qualified |
 | windows_prompt | Unavailable until qualified |
-

@@ -5,60 +5,68 @@ type: state_machine
 object: state_machine
 relationships:
   - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_acceptanceverdict', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_grade', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_verifierpolicy', type: references}
+  - {target: 'ix://agent-ix/signet/signet_nonce_machine', type: references}
 ---
 # SignetResponseAcceptance
 
-One verification of one Response by a receiver. Audience, clock, policy, tool and replay store belong to the receiver. Signature validity, principal trust, presence flags, declared class and display binding are separate facts. The presence flags required for acceptance come from the mode in the receiver's own enrollment, never from the Request or Response. The window is checked at admission and again in the commit that consumes the nonce, with the receiver's clock read at that commit. Inspection by reconciliation and export stops before `accept` and consumes nothing. Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
+One verification of one Response by a receiver, in one of two modes. `accept` grades the signature set and consumes a single-use nonce for an approved set. `reevaluate` grades the set and stops at `graded`: it needs no open window, reads no replay store and consumes nothing, so an old approval can be graded again under today's rule. Inspection by reconciliation and export runs the `reevaluate` path. Audience, clock, enrollment, verifier policy, tool and replay store belong to the receiver. Signature validity, principal trust, observed key type, presence flags, declared class and display binding are separate facts of each signature. The presence flags required of the primary come from the mode in the receiver's own enrollment, never from the Request or Response; the companion requires none. Every enrolled role is observed in signing order, and a failing signature does not stop the observation of the next. In `accept` mode the window is checked at admission and again in the commit that consumes the nonce, with the receiver's clock read at that commit. Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
 
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
+| consuming | Boolean | 1..1 | |
 | statement_valid | Boolean | 1..1 | |
 | audience_matches | Boolean | 1..1 | |
 | inside_window | Boolean | 1..1 | |
 | render_binding_matches | Boolean | 1..1 | |
-| key_type_recognized | Boolean | 1..1 | |
-| signature_valid | Boolean | 1..1 | |
-| principal_trusted | Boolean | 1..1 | |
-| mode_requires_presence | Boolean | 1..1 | |
-| mode_requires_verification | Boolean | 1..1 | |
-| presence_observed | Boolean | 1..1 | |
-| verification_observed | Boolean | 1..1 | |
+| policy_valid | Boolean | 1..1 | |
+| roles_enrolled_and_unique | Boolean | 1..1 | |
+| enrolled_types_recognized | Boolean | 1..1 | |
+| roles_remaining | Boolean | 1..1 | |
+| grade_approved | Boolean | 1..1 | |
 | single_use | Boolean | 1..1 | |
 | nonce_unseen | Boolean | 1..1 | |
 | clock_at_or_after_high_water | Boolean | 1..1 | |
+
+## Field Rules
+
+- `consuming`: true for accept, false for reevaluate
+- `roles_remaining`: an enrolled role is not yet observed
 
 ## Invariants
 
 ### AdmitGuard
 
 ```quire
-self.statement_valid and self.audience_matches and self.inside_window and self.render_binding_matches
+self.statement_valid and self.audience_matches and self.render_binding_matches and self.policy_valid and (self.consuming implies self.inside_window)
 ```
 
-### CryptographyGuard
+### SetShapeGuard
 
 ```quire
-self.key_type_recognized and self.signature_valid
+self.roles_enrolled_and_unique and self.enrolled_types_recognized
 ```
 
-### TrustGuard
+### NextRoleGuard
 
 ```quire
-self.principal_trusted
+self.roles_remaining
 ```
 
-### PresenceGuard
+### GradeGuard
 
 ```quire
-(self.mode_requires_presence implies self.presence_observed) and (self.mode_requires_verification implies self.verification_observed)
+not self.roles_remaining
 ```
 
 ### ConsumeGuard
 
 ```quire
-self.inside_window and (self.single_use implies (self.nonce_unseen and self.clock_at_or_after_high_water))
+self.consuming and self.grade_approved and self.inside_window and (self.single_use implies (self.nonce_unseen and self.clock_at_or_after_high_water))
 ```
 
 ## Operations
@@ -67,17 +75,17 @@ self.inside_window and (self.single_use implies (self.nonce_unseen and self.cloc
 
 Pre: AdmitGuard
 
-### check_signature
+### open_set
 
-Pre: CryptographyGuard
+Pre: SetShapeGuard
 
-### check_principal
+### observe_signature
 
-Pre: TrustGuard
+Pre: NextRoleGuard
 
-### check_presence
+### grade
 
-Pre: PresenceGuard
+Pre: GradeGuard
 
 ### accept
 
@@ -89,32 +97,46 @@ Pre: ConsumeGuard
 
 | State | Description |
 |---|---|
-| received | Strict bounded Response decoded |
-| admitted | Statement, audience, window and rendering binding hold |
-| valid | OpenSSH confirms the signature over the exact bytes and namespace |
-| trusted | The enrolled principal and exact fingerprint match local policy |
-| attested | The flags OpenSSH observed satisfy the enrolled mode |
-| accepted | Acceptance recorded; a single-use nonce is durably consumed |
-| refused | A typed refusal or a report with accepted false; nothing is consumed |
+| received | Strict bounded Response v2 decoded |
+| admitted | Statement, audience, rendering binding and verifier policy hold; in accept mode the window is open |
+| observing | The set's roles are enrolled and unique and the tool recognizes every enrolled key type; roles are being observed in signing order |
+| graded | One observation per enrolled role and one Grade under the rule in force; the end of reevaluate, which consumes nothing |
+| accepted | Grade approved; a single-use nonce is durably consumed |
+| refused | A typed refusal, or a verdict with accepted false; nothing is consumed |
 
 ## Transitions
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
 | received | admitted | admit | AdmitGuard | |
-| admitted | valid | check_signature | CryptographyGuard | |
-| valid | trusted | check_principal | TrustGuard | |
-| trusted | attested | check_presence | PresenceGuard | |
-| attested | accepted | accept | ConsumeGuard | |
+| admitted | observing | open_set | SetShapeGuard | |
+| observing | observing | observe_signature | NextRoleGuard | |
+| observing | graded | grade | GradeGuard | |
+| graded | accepted | accept | ConsumeGuard | |
 | received | refused | refuse | | |
 | admitted | refused | refuse | | |
-| valid | refused | refuse | | |
-| trusted | refused | refuse | | |
-| attested | refused | refuse | | |
+| observing | refused | refuse | | |
+| graded | refused | refuse | | |
+
+## Observation Steps
+
+Each `observe_signature` takes the next enrolled role and records one SignatureObservation:
+
+1. Absent: the set has no entry for the role; the observation is `present` false and every observed field is empty.
+2. Cryptography: OpenSSH checks the entry's signature over the exact Request bytes in the purpose namespace.
+3. Trust: OpenSSH verifies against the receiver's allowed-signers; the observed fingerprint must be the one enrolled for this role.
+4. Key type: the key type name of the successful verification record is the observed key type; it must equal the enrolled key type of this role, and its tier and accepted-list membership are recorded.
+5. Flags: for the primary, the flags of the successful verification run are compared with the enrolled mode's requirement.
+
+A tool timeout, missing tool or oversized output in any step refuses the whole verification as FR-003-AC-5 states; it is never an observation.
+
+## Grading
+
+`grade` applies the Grade order to the observations and the rule in force (FR-016), and computes the set's tier as the highest tier among valid signatures. Before a set cut-over the built-in default rule grades and the configured rule's grade is reported beside it. In accept mode, a grade other than approved leaves `graded` by `refuse`, returning the verdict with accepted false and the Grade's ErrorCode.
 
 ## Required Flags
 
-The flags are those OpenSSH reports for the successful verification run. Absent, malformed or repeated flag records are unknown, and unknown satisfies no requirement. UP is user presence (`0x01`), UV is user verification (`0x04`).
+The flags are those OpenSSH reports for the successful verification run of the primary signature. Absent, malformed or repeated flag records are unknown, and unknown satisfies no requirement. UP is user presence (`0x01`), UV is user verification (`0x04`). A companion requires no flag and promises possession of its passphrase-protected key file.
 
 | Enrolled mode | Required | What acceptance promises | What it does not promise |
 |---|---|---|---|
@@ -129,14 +151,14 @@ The flags are those OpenSSH reports for the successful verification run. Absent,
 ```mermaid
 stateDiagram-v2
   [*] --> received
-  received --> admitted: admit
-  admitted --> valid: check_signature
-  valid --> trusted: check_principal
-  trusted --> attested: check_presence
-  attested --> accepted: accept [ConsumeGuard]
+  received --> admitted: admit [AdmitGuard]
+  admitted --> observing: open_set [SetShapeGuard]
+  observing --> observing: observe_signature [NextRoleGuard]
+  observing --> graded: grade [GradeGuard]
+  graded --> accepted: accept [ConsumeGuard]
   received --> refused: refuse
   admitted --> refused: refuse
-  valid --> refused: refuse
-  trusted --> refused: refuse
-  attested --> refused: refuse
+  observing --> refused: refuse
+  graded --> refused: refuse
+  graded --> [*]: reevaluate ends
 ```

@@ -17,7 +17,8 @@ The one list of refusal codes, spelled as written here in the library, in CLI JS
 |---|---|
 | invalid | Input or record fails its strict form |
 | unqualified | The route or profile is not qualified here |
-| signature | A signature does not verify |
+| signature | A signature does not verify, or a signature set lacks a role the enrollment holds |
+| algorithm | A signature set does not meet the receiver's algorithm policy: weak key type, below the minimum tier or missing post-quantum |
 | identity | Key, principal, fingerprint or policy does not match |
 | policy | A receiver's expectation refuses |
 | replay | The nonce or request was already consumed or the clock moved back |

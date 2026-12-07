@@ -7,6 +7,8 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-003', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/FR-006', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/FR-007', type: satisfied_by}
+  - {target: 'ix://agent-ix/signet/FR-016', type: satisfied_by}
+  - {target: 'ix://agent-ix/signet/FR-017', type: satisfied_by}
   - {target: 'ix://agent-ix/signet/signet_acceptance_machine', type: exercises}
   - {target: 'ix://agent-ix/signet/signet_nonce_machine', type: exercises}
   - {target: 'ix://agent-ix/signet/signet_local_policy_machine', type: exercises}
@@ -21,7 +23,7 @@ relationships:
 
 ## Context
 
-Actions: `verify --response --audience`, `--policy`; the terminal verify flow.
+Actions: `verify --response --audience`, `--policy`, `--verifier-policy`; `reevaluate` with the same inputs; the terminal verify flow.
 
 ## Acceptance Examples (Illustrative)
 
@@ -33,7 +35,10 @@ Actions: `verify --response --audience`, `--policy`; the terminal verify flow.
 - US-007-EX-6: Back from the path or audience field reads and consumes nothing (FR-007-AC-7).
 - US-007-EX-7: A valid, trusted signature without the flags my enrolled mode requires is refused and consumes nothing (FR-003-AC-14).
 - US-007-EX-8: A window that closes while the signature is being checked refuses (FR-002-AC-5).
+- US-007-EX-9: I get a named grade with one observation per enrolled key: a missing or bad companion, a key type other than the enrolled one or a key below my policy is never approved and consumes nothing (FR-017-AC-1, FR-017-AC-9, FR-016-AC-6).
+- US-007-EX-10: I choose my own verifier policy; with none, any non-rejected key type at classical-256 or above is approved (FR-016-AC-3, FR-016-AC-4).
+- US-007-EX-11: I can grade an old response again under today's policy and clock without consuming anything; nothing keeps an old grade (FR-017-AC-6, FR-016-AC-8).
 
 ## Traceability (Informative)
 
-Transitions: acceptance `admit`, `check_signature`, `check_principal`, `check_presence`, `accept`, `refuse`; nonce `consume`, `prune`.
+Transitions: acceptance `admit`, `open_set`, `observe_signature`, `grade`, `accept`, `refuse`; nonce `consume`, `prune`.
