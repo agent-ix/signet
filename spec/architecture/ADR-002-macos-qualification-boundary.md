@@ -28,7 +28,7 @@ The [separate bridge manifest](../../helpers/macos/bridge/Cargo.toml) imports th
 
 [build.rs](../../helpers/macos/bridge/build.rs) generates the C header and Swift module map from the Rust ABI declarations. The [Swift client](../../helpers/macos/swift/Qualification.swift) imports that generated module; it owns an opaque operation identifier and caller buffers, not a Swift Statement/Request schema. The existing [helper figure](../../helpers/macos/README.md) depicts this preparation boundary.
 
-[Registry::prepare](../../helpers/macos/bridge/src/registry.rs) calls the common strict decoder, Request validation, renderer, canonicalizer and signing-bytes method. It compares the Request fingerprint with the separately supplied expected fingerprint before admitting an operation. Equality establishes that preparation selected the expected public identity; neither that argument nor a successful comparison asserts enrollment trust or native key possession. The file protocol remains Request/Response v1.
+[Registry::prepare](../../helpers/macos/bridge/src/registry.rs) calls the common strict decoder, Request validation, renderer, canonicalizer and signing-bytes method. It compares the primary signer fingerprint of the Request with the separately supplied expected fingerprint before admitting an operation. Equality establishes that preparation selected the expected public identity; neither that argument nor a successful comparison asserts enrollment trust or native key possession. The file protocol is Request and Response version 2.
 
 ### Memory and operation ownership
 

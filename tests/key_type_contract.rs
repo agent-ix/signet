@@ -171,6 +171,22 @@ fn enrollment_begins_only_with_an_available_capability() {
         assert!(refused.message.contains(&tool.path().display().to_string()));
     }
     assert!(!root.exists(), "a refused enrollment left session state");
+    // Apple's build recognizes ed25519-sk and has no built-in FIDO provider.
+    #[cfg(target_os = "macos")]
+    {
+        let apple = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+        let plan =
+            EnrollmentPlan::admit("operator", [KeyRequest::primary(SignerMode::YubikeyTouch)])
+                .unwrap();
+        let Err(refused) = workflow::begin_enrollment(&root, &apple, &plan) else {
+            panic!("a build without a provider began a security-key enrollment");
+        };
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Unavailable, ErrorLayer::Provider)
+        );
+        assert!(!root.exists());
+    }
     // No released OpenSSH makes an ecdsa384-sk key.
     let system = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
     let unreleased = EnrollmentPlan::admit(

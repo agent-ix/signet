@@ -215,6 +215,38 @@ fn a_build_with_a_builtin_provider_makes_security_keys_and_ml_dsa_available() {
     );
 }
 
+/// Native import is refused before any session where the native provider is
+/// absent, as it is on every host but macOS.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-005-AC-7", "FR-005-AC-11", "FR-005-AC-12")]
+fn a_native_plan_is_refused_where_the_native_provider_is_absent() {
+    let installation = Installation::new();
+    let tool = OpenSsh::new(&installation.keygen()).unwrap();
+    let plan = EnrollmentPlan::admit(
+        "operator",
+        [
+            KeyRequest {
+                role: KeyRole::Companion,
+                mode: SignerMode::Software,
+                declared_class: default_class(SignerMode::Software),
+                key_type: Some(KeyType::Mldsa44Ed25519),
+            },
+            KeyRequest::primary(SignerMode::MacosNative),
+        ],
+    )
+    .unwrap();
+    let root = installation.path("sessions");
+    let Err(refused) = workflow::begin_enrollment(&root, &tool, &plan) else {
+        panic!("a native plan began without its provider");
+    };
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Unavailable, ErrorLayer::Provider)
+    );
+    assert!(!root.exists());
+}
+
 /// Every key of a dual plan is capable here, so the one-step refusal is what
 /// stops it.
 #[test]

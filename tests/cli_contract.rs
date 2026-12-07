@@ -247,3 +247,100 @@ fn status_refuses_a_verified_label_without_terminal_evidence() {
     let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(diagnostic["kind"], "invalid");
 }
+
+/// The command line takes the verifier policy from the flag, then the
+/// environment variable's file, then the named config, and a named file that
+/// refuses stops verification.
+#[test]
+#[trace("FR-016-AC-3", "FR-016-AC-10", "FR-006-AC-3")]
+fn verify_takes_the_receivers_selected_policy_and_never_falls_back() {
+    let fixture = common::Fixture::new();
+    let directory = fixture.directory.path();
+    // A manual attestation is not single use, so one response verifies often.
+    // It is issued now and has no expiry.
+    let statement =
+        ix_signet::statement::Statement::try_from(ix_signet::statement::StatementFields {
+            purpose: ix_signet::statement::Purpose::ManualAttestation {
+                criterion: "FR-016-AC-3".into(),
+                record_id: "record".into(),
+            },
+            nonce: None,
+            issued_at: 0,
+            expires_at: None,
+            ..fixture.fields()
+        })
+        .unwrap();
+    let mut session = ix_signet::workflow::begin_request(
+        &fixture.root,
+        &fixture.tool,
+        &fixture.policy,
+        statement,
+        ix_signet::statement::Profile::FullV2,
+    )
+    .unwrap();
+    ix_signet::workflow::sign(
+        &mut session,
+        &fixture.tool,
+        &fixture.policy,
+        ix_signet::openssh::PromptMode::BatchFixture,
+        ix_signet::session::OperatorAction::Unknown,
+    )
+    .unwrap();
+    let response = directory.join("response.json");
+    std::fs::write(
+        &response,
+        serde_json::to_vec(&ix_signet::workflow::response(&session).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let rule = r#"{"version":1,"default_rule":{"accepted_key_types":["ed25519"],"minimum_tier":"classical_256","require_post_quantum":false}}"#;
+    let good = directory.join("good.json");
+    std::fs::write(&good, rule).unwrap();
+    let missing = directory.join("missing.json");
+    let config = directory.join("config.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({"verifier_policy": good}).to_string(),
+    )
+    .unwrap();
+    let verify = |flag: Option<&Path>, environment: Option<&Path>| {
+        let mut cmd = command(directory);
+        cmd.env_remove("SIGNET_VERIFIER_POLICY");
+        cmd.args(["--json", "--config", config.to_str().unwrap()]);
+        if let Some(flag) = flag {
+            cmd.args(["--verifier-policy", flag.to_str().unwrap()]);
+        }
+        if let Some(environment) = environment {
+            cmd.env("SIGNET_VERIFIER_POLICY", environment);
+        }
+        cmd.args([
+            "verify",
+            "--policy",
+            fixture.policy.directory().to_str().unwrap(),
+            "--response",
+            response.to_str().unwrap(),
+            "--audience",
+            "local",
+        ])
+        .output()
+        .unwrap()
+    };
+    for (output, source) in [
+        (verify(None, None), "config_file"),
+        (verify(None, Some(&good)), "environment"),
+        (verify(Some(&good), Some(&missing)), "flag"),
+    ] {
+        assert!(output.status.success(), "{source}");
+        let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(verdict["policy"]["source"], source);
+        assert_eq!(verdict["accepted"], true);
+    }
+    for output in [
+        verify(None, Some(&missing)),
+        verify(Some(&missing), Some(&good)),
+    ] {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["kind"], "invalid");
+    }
+}
