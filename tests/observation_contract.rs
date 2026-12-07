@@ -367,3 +367,46 @@ fn a_check_record_states_the_key_whether_or_not_it_is_trusted() {
         );
     }
 }
+
+#[test]
+#[trace("FR-003-AC-15", "FR-003-AC-11")]
+fn a_verify_record_states_the_key_of_its_one_principal_bound_success() {
+    use ix_signet::keys::KeyType;
+    use ix_signet::openssh::VerifyRecord;
+
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    let principal = "operator name";
+    let line = |name: &str| {
+        format!("Good \"git\" signature for {principal} with {name} key {fingerprint}\n")
+    };
+    let read = |stdout: &str| VerifyRecord::parse(stdout.as_bytes(), principal, "git");
+    for &key_type in KeyType::ALL {
+        for name in key_type.verify_names() {
+            // A tag's verify run, then a commit's `%GG` with git's added diagnostics.
+            let commit = format!(
+                "{}debug2: sig_verify: signature details: counter = 1, flags = 0x01\n",
+                line(name)
+            );
+            for stdout in [line(name), commit] {
+                let record = read(&stdout).unwrap();
+                assert_eq!(*record.key_type().get(), key_type, "{name}");
+                assert_eq!(record.fingerprint().get(), &fingerprint);
+            }
+        }
+    }
+    let check = format!("Good \"git\" signature with ED25519 key {fingerprint}\n");
+    for refused in [
+        String::new(),
+        "Could not verify signature.\n".to_owned(),
+        format!("{}{}", line("ED25519"), line("ED25519")),
+        format!("{}{check}", line("ED25519")),
+        // What git reports when no principal matches the key.
+        format!("{check}No principal matched.\n"),
+        line("MLDSA87-P384"),
+        format!("Good \"git\" signature for other with ED25519 key {fingerprint}\n"),
+        format!("Good \"ns\" signature for {principal} with ED25519 key {fingerprint}\n"),
+        format!("Good \"git\" signature for {principal} with ED25519 key SHA256:short\n"),
+    ] {
+        assert_eq!(read(&refused), None, "{refused}");
+    }
+}

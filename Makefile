@@ -42,7 +42,7 @@ lint:
 .PHONY: test
 test:
 	$(CARGO) test
-	$(CARGO) test --no-default-features --lib --test grading_vectors
+	$(CARGO) test --no-default-features --lib --test grading_vectors --test observation_contract
 	$(CARGO) test --no-default-features --features policy --test policy_contract
 
 .PHONY: build

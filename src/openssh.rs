@@ -930,9 +930,35 @@ pub fn signature_path(payload: &Path) -> PathBuf {
 /// Unique successful stdout fingerprint, generalized from EA's git-only observer.
 #[implements("FR-003-AC-2", "FR-003-AC-11")]
 pub fn successful_fingerprint(stdout: &[u8], principal: &str, namespace: &str) -> Option<String> {
-    let prefix = format!("Good \"{namespace}\" signature for {principal} with ");
-    let (_, fingerprint) = signing_key(stdout, &prefix)?;
-    Some(fingerprint.to_owned())
+    VerifyRecord::parse(stdout, principal, namespace).map(|record| record.fingerprint.get().clone())
+}
+/// The key a successful principal-bound `-Y verify` run names, whether that is
+/// the run itself or the record git reports for a commit signature (`%GG`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifyRecord {
+    key_type: Observed<KeyType>,
+    fingerprint: Observed<String>,
+}
+impl VerifyRecord {
+    /// Read the standard output of a verify run that succeeded; the caller
+    /// establishes success from the exit status (for `%GG`, git's `%G?`).
+    #[implements("FR-003-AC-11", "FR-003-AC-15")]
+    pub fn parse(stdout: &[u8], principal: &str, namespace: &str) -> Option<Self> {
+        let prefix = format!("Good \"{namespace}\" signature for {principal} with ");
+        let (key_type, fingerprint) = signing_key(stdout, &prefix)?;
+        Some(Self {
+            key_type: Observed::new(key_type),
+            fingerprint: Observed::new(fingerprint.to_owned()),
+        })
+    }
+    /// Observed key type.
+    pub const fn key_type(&self) -> Observed<KeyType> {
+        self.key_type
+    }
+    /// Observed key fingerprint.
+    pub const fn fingerprint(&self) -> &Observed<String> {
+        &self.fingerprint
+    }
 }
 /// The key of the one successful record that starts with `prefix`; a second
 /// success line of any form makes the output ambiguous.
