@@ -87,6 +87,8 @@ fido-harness:
 	$(HARNESS_RUN) $(HARNESS_IMAGE)
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib \
 		workflow::tests::image:: -- --ignored --test-threads=4
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
+		--manifest-path helpers/macos/bridge/Cargo.toml --test abi_contract -- --test-threads=4
 
 .PHONY: fido-harness-check
 fido-harness-check:

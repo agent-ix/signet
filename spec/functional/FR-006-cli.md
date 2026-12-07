@@ -28,7 +28,9 @@ When a command runs, Signet SHALL use ix-cli-kit exits, streams, config preceden
 | FR-006-AC-6 | Status lists every session directory; a locked, unreadable or inconsistent one appears as its own typed entry and the others are still listed. | Test |
 | FR-006-AC-7 | While an interactive child owns the terminal, an interrupt reaches the child and the parent survives to reap it and record the outcome, in the command line as in the terminal view. | Test |
 | FR-006-AC-8 | `response --session --output` writes the Response of a verified session again to a fresh file without signing. | Test |
-| FR-006-AC-9 | An output path that cannot be created fresh refuses before any session, claim, signature or other effect. | Test |
+| FR-006-AC-9 | An output path that cannot be created fresh refuses `invalid/output` before any session, claim, signature or other effect. The check requires the target to be absent, symbolic links not followed, and a temporary file to be creatable in its parent, and leaves nothing at the target. An output appears whole or not at all and never replaces a file; a target that appears after the check is `storage/output`, and nothing already saved is lost. | Test |
+| FR-006-AC-10 | A refusal is reported on stderr with its code and failing layer: in JSON as the kit diagnostic with `code` and `layer` fields, a failed attempt adding the session id, stage, child outcome and failure class; for people as `code/layer: message`. An argument error is `invalid/request`. A command that exits 1 writes its payload on stdout and its refusal on stderr. `reevaluate` exits 0 when the grade is approved and 1 otherwise. | Test |
+| FR-006-AC-11 | `--policy` selects the policy directory of every command that uses one, else `<home>/policy`; no environment variable or config key selects it. `enroll --key-type` names the primary key type among those FR-015 admits for the mode. | Test |
 
 ## Dependencies
 

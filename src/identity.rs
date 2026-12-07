@@ -17,10 +17,13 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 const ALLOWED_SIGNERS: &str = "allowed-signers";
 const SIGNER_RECORD: &str = "enrollment.json";
 const VERIFIER_RECORD: &str = "trusted-signer.json";
+/// The file the directory's writers lock.
+const LOCK: &str = "lock";
 /// The only public key record a native identity may hold.
 const NATIVE_KEY_NAME: &[u8] = b"sk-ecdsa-sha2-nistp256@openssh.com";
 
-/// The allowed-signers line of one public key file, without its line end.
+/// The canonical allowed-signers line of one public key file, without its line
+/// end. The file's comment is not part of it.
 #[implements("FR-005-AC-3", "FR-015-AC-6")]
 pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> {
     let refused = |message| Error::new(ErrorCode::Identity, ErrorLayer::Identity, message);
@@ -29,15 +32,23 @@ pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> 
         .map_err(|_| refused("public identity cannot be read"))?;
     let public = String::from_utf8(public).map_err(|_| refused("public identity is not text"))?;
     let public = public.trim_end_matches(['\r', '\n']);
+    let one_record = || refused("public identity must contain one ASCII OpenSSH record");
     if public.contains(['\r', '\n']) || public.len() > 16384 || !public.is_ascii() {
-        return Err(refused(
-            "public identity must contain one ASCII OpenSSH record",
-        ));
+        return Err(one_record());
     }
-    Ok(format!(
-        "{principal} namespaces=\"{}\" {public}",
+    let mut fields = public.split_ascii_whitespace();
+    let (Some(name), Some(key)) = (fields.next(), fields.next()) else {
+        return Err(one_record());
+    };
+    Ok(canonical_line(principal, name, key))
+}
+/// The one form of an allowed-signers line Signet writes and accepts.
+#[implements("FR-015-AC-6")]
+pub(crate) fn canonical_line(principal: &str, type_name: &str, key: &str) -> String {
+    format!(
+        "{principal} namespaces=\"{}\" {type_name} {key}",
         NAMESPACES.join(",")
-    ))
+    )
 }
 
 /// Check each enrolled key against the files it names.
@@ -89,6 +100,36 @@ pub struct NativeImport<'a> {
     pub identity_reference: &'a str,
     /// Independently selected fingerprint expected from the public file.
     pub expected_fingerprint: &'a str,
+}
+impl<'a> NativeImport<'a> {
+    /// The four fields of an import, all of them or none.
+    #[implements("FR-005-AC-15", "FR-012-AC-2")]
+    pub fn from_fields(
+        handle: Option<&'a Path>,
+        public_key: Option<&'a Path>,
+        identity_reference: Option<&'a str>,
+        expected_fingerprint: Option<&'a str>,
+    ) -> Result<Option<Self>> {
+        match (handle, public_key, identity_reference, expected_fingerprint) {
+            (
+                Some(handle),
+                Some(public_key),
+                Some(identity_reference),
+                Some(expected_fingerprint),
+            ) => Ok(Some(Self {
+                handle,
+                public_key,
+                identity_reference,
+                expected_fingerprint,
+            })),
+            (None, None, None, None) => Ok(None),
+            _ => Err(Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "native import requires all exact identity fields",
+            )),
+        }
+    }
 }
 /// The local references of one key.
 #[derive(Debug)]
@@ -256,24 +297,93 @@ impl LocalPolicy {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
-    /// Whether every intended policy file exists with exactly its bytes. With
+    /// Whether every file of a publication exists with exactly its bytes. With
     /// `write_missing`, absent ones are created, allowed signers first; nothing
     /// is ever overwritten. The caller holds the directory's lock to write.
-    #[implements("FR-004-AC-10", "FR-004-AC-17", "FR-005-AC-3", "FR-005-AC-5")]
+    #[implements(
+        "FR-004-AC-10",
+        "FR-004-AC-17",
+        "FR-005-AC-3",
+        "FR-005-AC-5",
+        "FR-014-AC-3"
+    )]
     pub(crate) fn intended_files(
         &self,
         enrollment: &Enrollment,
         write_missing: bool,
     ) -> Result<bool> {
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        // A trust import may have finished the same directory as a verifier.
+        if std::fs::symlink_metadata(self.directory.join(VERIFIER_RECORD)).is_ok() {
+            return Err(policy_refusal());
+        }
         let metadata =
             serde_json::to_vec_pretty(enrollment).map_err(Error::json_at(ErrorLayer::Policy))?;
-        let allowed = enrollment.allowed_signers();
+        self.pair(
+            &enrollment.allowed_signers(),
+            (SIGNER_RECORD, &metadata),
+            write_missing,
+        )
+    }
+    /// The same for a trust import's verifier pair. Without `write_missing` a
+    /// directory that does not exist holds nothing that could differ.
+    #[implements("FR-014-AC-4", "FR-004-AC-17")]
+    pub(crate) fn trusted_files(
+        &self,
+        public: &PublicEnrollment,
+        write_missing: bool,
+    ) -> Result<bool> {
+        if !write_missing
+            && matches!(
+                std::fs::symlink_metadata(&self.directory),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            return Ok(false);
+        }
+        crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        self.only_import_files()?;
+        let record =
+            serde_json::to_vec_pretty(public).map_err(Error::json_at(ErrorLayer::Policy))?;
+        self.pair(
+            &public.allowed_signers(),
+            (VERIFIER_RECORD, &record),
+            write_missing,
+        )
+    }
+    /// A trust import takes a fresh directory, or one holding only what an
+    /// import leaves: the two files, whose bytes [`Self::pair`] compares, the
+    /// lock, and a staged file of a stopped write.
+    #[implements("FR-014-AC-2", "FR-014-AC-4")]
+    fn only_import_files(&self) -> Result<()> {
+        let storage = Error::io_at(ErrorLayer::Policy);
+        for entry in std::fs::read_dir(&self.directory).map_err(&storage)? {
+            let entry = entry.map_err(&storage)?;
+            let name = entry.file_name();
+            let staged = name
+                .to_str()
+                .is_some_and(|name| name.starts_with(crate::session::STAGED_PREFIX));
+            let ours = staged
+                || [ALLOWED_SIGNERS, VERIFIER_RECORD, LOCK]
+                    .iter()
+                    .any(|expected| name == *expected);
+            if !ours || !entry.file_type().map_err(&storage)?.is_file() {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    ErrorLayer::Policy,
+                    "the directory holds other files; import into a new or empty one",
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// The lock under which the directory's files are written.
+    pub(crate) fn exclusive(&self) -> Result<crate::session::FileLock> {
+        crate::session::lock_file(&self.directory.join(LOCK), ErrorLayer::Policy)
+    }
+    fn pair(&self, allowed: &[u8], record: (&str, &[u8]), write_missing: bool) -> Result<bool> {
         let mut missing = Vec::new();
-        for (name, expected) in [
-            (ALLOWED_SIGNERS, allowed.as_slice()),
-            (SIGNER_RECORD, metadata.as_slice()),
-        ] {
+        for (name, expected) in [(ALLOWED_SIGNERS, allowed), record] {
             let path = self.directory.join(name);
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {
@@ -281,7 +391,7 @@ impl LocalPolicy {
                         return Err(Error::new(
                             ErrorCode::Artifact,
                             ErrorLayer::Policy,
-                            "publication artifact differs; reset the policy directory by hand",
+                            "a policy file differs; use a fresh directory or reset it by hand",
                         ));
                     }
                 }
@@ -308,18 +418,6 @@ fn policy_refusal() -> Error {
     )
 }
 impl LocalPolicy {
-    /// Advisory metadata only: no directory creation, lock, tool or key access.
-    /// Authorizing operations must still use IdentityPolicy::snapshot.
-    #[cfg(feature = "cli")]
-    #[implements("FR-007-AC-9")]
-    pub(crate) fn inspect(&self) -> Result<Option<IdentitySnapshot>> {
-        match self.observe() {
-            PolicyState::Absent => Ok(None),
-            PolicyState::Configured(snapshot) => Ok(Some(snapshot)),
-            PolicyState::Incomplete | PolicyState::Verifier(_) => Err(policy_refusal()),
-            PolicyState::Damaged(error) => Err(error),
-        }
-    }
     /// Read the directory's state from its files. Takes no lock and writes
     /// nothing.
     #[implements("FR-005-AC-3", "FR-007-AC-9")]

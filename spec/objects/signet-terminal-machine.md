@@ -125,6 +125,7 @@ Pre: DeferredQuitGuard
 | dashboard | choosing | select_action | OfferGuard | |
 | dashboard | entering | need_input | | |
 | dashboard | working | select_action | OfferGuard | |
+| choosing | choosing | need_input | | |
 | choosing | entering | need_input | | |
 | choosing | confirming | ask_confirmation | | |
 | choosing | working | submit | SubmitGuard | |
@@ -135,6 +136,9 @@ Pre: DeferredQuitGuard
 | confirming | working | confirm | ConfirmGuard | |
 | confirming | handed_off | hand_off | HandOffGuard | |
 | working | confirming | ask_confirmation | | |
+| working | choosing | need_input | | |
+| working | entering | need_input | | |
+| working | handed_off | hand_off | HandOffGuard | |
 | working | dashboard | finish | | |
 | working | dashboard | fail | | |
 | handed_off | choosing | restore | RestoreGuard | |
@@ -157,6 +161,7 @@ stateDiagram-v2
   dashboard --> choosing: select_action [OfferGuard]
   dashboard --> entering: need_input
   dashboard --> working: select_action (setup)
+  choosing --> choosing: need_input
   choosing --> entering: need_input
   entering --> confirming: ask_confirmation
   choosing --> confirming: ask_confirmation
@@ -165,6 +170,9 @@ stateDiagram-v2
   entering --> choosing: submit
   entering --> working: submit
   working --> confirming: ask_confirmation
+  working --> choosing: need_input
+  working --> entering: need_input
+  working --> handed_off: hand_off
   handed_off --> dashboard: fail [ChildGoneGuard]
   confirming --> working: confirm
   confirming --> handed_off: hand_off
@@ -187,9 +195,9 @@ stateDiagram-v2
 |---|---|---|
 | Setup | working | capability report |
 | Enroll | choose route, key type and whether to add a companion, with each key's Tier shown; enter principal and any import fields, confirm | enrollment preflight and create, then generate or import each key in order, then publish |
-| Create request | choose purpose, enter fields and an output path | create a request file |
-| Sign | choose an offered session or enter a request file path, confirm exact text, hand off once per step, report | import the request if given, sign each step in order, then report |
+| Create request | choose purpose and where the signer comes from (selected policy or public enrollment file), enter fields, lifetime (300 seconds unless changed) and an output path | create a request file |
+| Sign | choose an offered session or enter a request file path, confirm exact text, hand off once per step, report (Back records unknown and continues), then an optional output path for the Response | import the request if given, sign each step in order, report, then write the response if asked |
 | Verify | enter response path and audience; choose accept or re-evaluate | verify and accept, or reevaluate; the grade and one row per enrolled role are shown |
 | Status and resume | choose a listed session, working, optionally confirm publication, retry or archive | list, reconcile, publish, retry, archive |
 | Export | choose an offered session, choose response or evidence, enter output path | response or evidence export |
-| Trust | choose export or import; enter the output path, or the file and the expected fingerprint and mode of each key, and confirm | trust export or trust import |
+| Trust | choose export or import; enter the output path, or the file, the expected fingerprint of each key and the primary's expected mode and declared class, then confirm on the preview | trust export, or trust preview then import |

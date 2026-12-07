@@ -20,7 +20,7 @@ relationships:
 
 ## Context
 
-Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --policy`, with `--companion-fingerprint` for a dual enrollment; the terminal trust flow for both.
+Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --class --policy`, with `--companion-fingerprint` for a dual enrollment, previewing without `--confirm` and writing the previewed bytes with `--confirm <digest>`; the terminal trust flow for both.
 
 ## Acceptance Examples (Illustrative)
 

@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 /// Scenario file name, in the installation directory beside `bin`.
 pub const SCENARIO_FILE: &str = "scenario.json";
+/// Milliseconds the stand-in waits before it runs the tool; absent for no wait.
+pub const DELAY_FILE: &str = "delay-ms";
 /// Journal file name, beside the scenario.
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 /// Variable the stand-in uses to tell the provider where the scenario is.

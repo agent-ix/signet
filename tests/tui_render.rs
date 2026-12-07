@@ -247,7 +247,7 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
     app.key(KeyCode::Char('k'));
     assert_eq!(app.selected, 0);
     assert_eq!(app.key(KeyCode::Enter), Some(0));
-    assert_eq!(app.key(KeyCode::Esc), Some(7));
+    assert_eq!(app.key(KeyCode::Esc), Some(8));
 }
 
 #[test]

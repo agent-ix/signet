@@ -459,7 +459,7 @@ pub const fn offered_home(policy: &PolicyState) -> &'static [HomeOperation] {
             Reevaluate,
             TrustExport,
         ],
-        PolicyState::Verifier(_) => &[Setup, CreateRequest, Verify, Reevaluate],
+        PolicyState::Verifier(_) => &[Setup, CreateRequest, Verify, Reevaluate, TrustImport],
         PolicyState::Damaged(_) => &[Setup, CreateRequest],
     }
 }

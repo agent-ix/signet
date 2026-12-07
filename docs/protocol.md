@@ -48,11 +48,25 @@ The verdict is `{grade, tier, policy, grade_after_cut_over, signatures, display_
 
 `signet request --statement <file> --output <file>` writes a Request and saves nothing else. `signet sign --request <file>` imports it once and signs one step per enrolled key, companion first, each at the local terminal. A request whose window has closed is neither imported nor signed.
 
-`signet enroll --principal <name>` takes `--mode`, `--class` and `--companion`, and states each key's tier before any key exists. `signet enroll --session <id>` continues a saved enrollment without generating a recorded key again.
+`signet sign` takes `--output <file>` for the Response, and `signet response --session <id> --output <file>` writes the Response of a verified session again without signing. An output path is checked before anything is claimed or signed, and no file is replaced. `signet evidence export --session <id>` writes the public evidence.
+
+`signet enroll --principal <name>` takes `--mode`, `--class`, `--key-type` and `--companion`, and states each key's tier before any key exists. `signet enroll --session <id>` continues a saved enrollment without generating a recorded key again.
 
 `signet status` lists every session with its state. `signet resume --session <id>` inspects what an interrupted operation left and never signs or generates. `signet retry --session <id>` admits one more attempt of a failed or unknown signing step that left no signature. `signet archive --session <id>` moves a session out of the listing and changes nothing inside it.
 
 Saved session records and the evidence export carry version 2; no other version is read. The export lists one entry per signature with its role, digest and operator report.
+
+## Verification and trust
+
+`signet verify --response <file> --audience <name>` accepts a Response; `signet reevaluate` takes the same inputs and accepts and consumes nothing.
+
+`signet trust export --output <file>` writes the public form of a signer policy, with no local path. `signet trust import --file <file> --fingerprint <sha256> --mode <mode> --class <class>`, with `--companion-fingerprint` for a companion, shows what the file would trust, with the file's digest, and writes nothing; `--confirm <digest>` writes the verifier policy from exactly those bytes, into a new or empty directory. Obtain the expected values apart from the file. A verifier policy verifies and never signs.
+
+## Command line and terminal view
+
+`--policy <directory>` selects the policy directory of every command and of the terminal view; without it, it is `<home>/policy`. No environment variable or config key selects it. `signet` with no command on a terminal opens the view, which does every step above. Ctrl-C leaves it; during an operation it leaves after the operation returns.
+
+Every refusal names a code and the failing layer: `code/layer: message`, or with `--json` an object with `code`, `layer` and `message`, and for a failed attempt `session_id`, `stage`, `child_outcome`, `failure_class` and `next_action`. A verification or reconciliation that falls short writes its result on stdout, its refusal on stderr and exits 1.
 
 ## Verifier policy
 

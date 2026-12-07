@@ -3,10 +3,19 @@
 
 //! Both transition tables against their machine documents, and the offered
 //! operations against the session contract's table.
+#[cfg(unix)]
+mod common;
+
+#[cfg(unix)]
+use common::Fixture;
+use ix_signet::enrollment::PublicEnrollment;
+use ix_signet::identity::LocalPolicy;
 use ix_signet::session::{
-    enroll_next, next_action, offered, sign_next, EnrollEvent, EnrollStage, Operation, SignEvent,
-    SignStage, Stage,
+    self, enroll_next, next_action, offered, sign_next, EnrollEvent, EnrollStage, HomeOperation,
+    Operation, SignEvent, SignStage, Stage,
 };
+use ix_signet::statement::{Profile, Request};
+use ix_signet::{workflow, ErrorCode, ErrorLayer};
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
 
@@ -173,4 +182,95 @@ fn offered_operations_are_the_session_contracts() {
         assert!(!next_action(Some(stage)).is_empty());
     }
     assert_eq!(offered(None), [Operation::Archive]);
+}
+
+/// PM-162: the operations that need no session, for each policy state, are the
+/// session contract's, and the operations refuse as the answer does.
+#[cfg(unix)]
+#[test]
+#[trace("FR-012-AC-1", "FR-012-AC-4", "FR-007-AC-10", "FR-014-AC-3")]
+fn home_offers_match_each_policy_state_and_the_operations_refuse_alike() {
+    use HomeOperation::{
+        CreateRequest, Enroll, ImportRequest, Reevaluate, Setup, TrustExport, TrustImport, Verify,
+    };
+    let columns = [
+        Setup,
+        Enroll,
+        CreateRequest,
+        ImportRequest,
+        Verify,
+        Reevaluate,
+        TrustExport,
+        TrustImport,
+    ];
+    let fixture = Fixture::new();
+    let base = std::fs::canonicalize(fixture.directory.path()).unwrap();
+    let private = |name: &str, files: &[(&str, Vec<u8>)]| {
+        let directory = base.join(name);
+        session::private_dir(&directory, ErrorLayer::Policy).unwrap();
+        for (file, bytes) in files {
+            session::write_new(&directory.join(file), bytes, ErrorLayer::Policy).unwrap();
+        }
+        LocalPolicy::new(&directory)
+    };
+    let signers = fixture.enrollment.allowed_signers();
+    let public = PublicEnrollment::new(
+        "operator",
+        vec![fixture.enrollment.primary().public.clone()],
+    )
+    .unwrap();
+    let states = [
+        ("absent", LocalPolicy::new(&base.join("none"))),
+        (
+            "incomplete",
+            private("half", &[("allowed-signers", signers.clone())]),
+        ),
+        ("configured", fixture.policy.clone()),
+        (
+            "verifier",
+            private(
+                "verifier",
+                &[
+                    ("allowed-signers", signers.clone()),
+                    ("trusted-signer.json", serde_json::to_vec(&public).unwrap()),
+                ],
+            ),
+        ),
+        (
+            "damaged",
+            private("damaged", &[("enrollment.json", b"{}".to_vec())]),
+        ),
+    ];
+    let rows = table(CONTRACT, "Operations that need no session are keyed");
+    let policy_refused = (ErrorCode::Policy, ErrorLayer::Policy);
+    for (name, policy) in &states {
+        let row = rows
+            .iter()
+            .find(|row| row[0] == *name)
+            .unwrap_or_else(|| panic!("no row for {name}"));
+        let offers = workflow::home_offers(policy);
+        for (column, operation) in columns.iter().enumerate() {
+            let (_, admission) = offers
+                .iter()
+                .find(|(offered, _)| offered == operation)
+                .unwrap();
+            let expected = row[column + 1] == "offered";
+            assert_eq!(admission.is_ok(), expected, "{name} {}", operation.as_str());
+            if let Err(error) = admission {
+                assert_eq!((error.code, error.layer), policy_refused);
+            }
+        }
+        // The operations themselves answer the same way.
+        let receives = row[5] == "offered";
+        assert_eq!(policy.receiver().is_ok(), receives, "{name}");
+        if let Err(error) = policy.receiver() {
+            assert_eq!((error.code, error.layer), policy_refused, "{name}");
+        }
+        let request = Request::new(fixture.live(), Profile::FullV2).unwrap();
+        let imported = workflow::import_request(&fixture.root, &fixture.tool, policy, request);
+        assert_eq!(imported.is_ok(), row[4] == "offered", "{name}");
+        if let Err(error) = imported {
+            assert_eq!((error.code, error.layer), policy_refused, "{name}");
+        }
+    }
 }

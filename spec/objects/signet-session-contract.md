@@ -70,10 +70,14 @@ operations:
     inputs: [policy_directory, output_path]
     output: PublicEnrollment
     semantics: write the public form of a signer policy
-  - name: import_trust
+  - name: preview_trust
     inputs: [public_enrollment, expected_keys, policy_directory]
+    output: TrustPreview
+    semantics: run every check of an import and report what would be trusted, with the digest of the file's bytes; write nothing
+  - name: import_trust
+    inputs: [public_enrollment, expected_keys, policy_directory, previewed_digest]
     output: PolicyState
-    semantics: create a verifier policy after the receiver's own expected fingerprint and mode for every key match
+    semantics: create a verifier policy from the previewed bytes, in a fresh or partly imported directory, after the receiver's own expected fingerprint for every key and expected mode and declared class of the primary match
 invariants:
   - session_id never changes; operation_id changes only when a step ends without or after its attempt, by child_not_spawned, retry or a verified or observed step
   - selected request, identity and tool/provider references never change
@@ -196,5 +200,7 @@ Operations that need no session are keyed by the state of the selected policy di
 | absent | offered | offered | offered | - | - | - | - | offered |
 | incomplete | offered | - | offered | - | - | - | - | offered |
 | configured | offered | - | offered | offered | offered | offered | offered | - |
-| verifier | offered | - | offered | - | offered | offered | - | - |
+| verifier | offered | - | offered | - | offered | offered | - | offered |
 | damaged | offered | - | offered | - | - | - | - | - |
+
+`trust import` is offered on a verifier policy only to repeat the import that made it: identical content succeeds and writes nothing, and different content is `artifact/policy`. A directory that offers `trust import` and holds an entry an import does not leave refuses it `artifact/policy` (FR-014-AC-2). `create request` writes a file and uses no state of the policy directory.

@@ -14,6 +14,7 @@ use crate::openssh::Flags;
 
 /// OpenSSH key types Signet knows, and the one definition of their names.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum KeyType {
     /// RSA.
@@ -62,6 +63,26 @@ impl KeyType {
             Self::Ecdsa384Sk => "ecdsa384-sk",
             Self::Mldsa44Ed25519 => "mldsa44-ed25519",
             Self::Mldsa87P384 => "mldsa87-p384",
+        }
+    }
+    /// Names a public key record of this type begins with. Empty for a type no
+    /// release implements.
+    #[implements("FR-015-AC-6")]
+    pub const fn public_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Rsa => &["ssh-rsa"],
+            Self::Dsa => &["ssh-dss"],
+            Self::Ecdsa => &[
+                "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+            ],
+            Self::Ed25519 => &["ssh-ed25519"],
+            Self::EcdsaSk => &["sk-ecdsa-sha2-nistp256@openssh.com"],
+            Self::Ed25519Sk => &["sk-ssh-ed25519@openssh.com"],
+            Self::Ecdsa384Sk => &["sk-ecdsa-sha2-nistp384@openssh.com"],
+            Self::Mldsa44Ed25519 => &["ssh-mldsa44-ed25519"],
+            Self::Mldsa87P384 => &[],
         }
     }
     /// Exact plain and certificate names accepted from a successful
@@ -309,6 +330,19 @@ pub fn admit(
         role,
         key_type,
     })
+}
+
+/// The key types a primary of this mode and class may have, the default first.
+/// Empty when the mode does not declare the class.
+#[implements("FR-015-AC-1")]
+pub fn primary_key_types(
+    mode: SignerMode,
+    declared_class: AuthenticatorClass,
+) -> &'static [KeyType] {
+    MODE_ROWS
+        .iter()
+        .find(|row| row.class == declared_class && row.modes.contains(&mode))
+        .map_or(&[], |row| row.primary)
 }
 
 /// Whether a primary key may, must or must not have a companion.

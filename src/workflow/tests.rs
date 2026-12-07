@@ -22,13 +22,13 @@ use super::sign::{admit, finish_step, retry_at, WorkTicket};
 use super::*;
 use crate::acceptance::ReceiverClock;
 use crate::attempt::{Classifier, FailureClass};
-use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest};
+use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicEnrollment};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport, PolicyState};
 use crate::keys::default_class;
 use crate::openssh::KeyUse;
 use crate::session::Checkpoint;
 use crate::session::{fault, EnrollStage, Session};
-use crate::statement::{Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION};
+use crate::statement::{Purpose, Request, Response, Statement, StatementFields, PROTOCOL_VERSION};
 
 struct At(u64);
 impl ReceiverClock for At {
@@ -902,6 +902,150 @@ fn a_failed_request_write_leaves_no_file() {
     assert_eq!(refused(result), (ErrorCode::Storage, ErrorLayer::Output));
     assert!(!output.exists());
     create_request(signer.statement(), Profile::FullV2, &output).unwrap();
+}
+
+/// PM-108: a response or export is written whole or not at all, and a file
+/// that appeared after the path was checked is never replaced.
+#[test]
+#[trace("FR-006-AC-9", "FR-006-AC-8", "FR-004-AC-17")]
+fn a_failed_output_write_leaves_no_partial_response_or_export() {
+    let signer = Signer::new();
+    let mut session = signer.session();
+    signer.sign(&mut session).unwrap();
+    let signed = response(&session).unwrap();
+    let failed = (ErrorCode::Storage, ErrorLayer::Output);
+
+    let path = signer.bench.base.join("response.json");
+    let output = FreshOutput::reserve(&path).unwrap();
+    assert!(!path.exists(), "a reservation leaves nothing at the path");
+    fault::fail_from(0);
+    let result = output.write(&signed);
+    fault::clear();
+    assert_eq!(refused(result), failed);
+    assert!(!path.exists());
+
+    std::fs::write(&path, b"somebody else's file").unwrap();
+    assert_eq!(refused(output.write(&signed)), failed);
+    assert_eq!(std::fs::read(&path).unwrap(), b"somebody else's file");
+    // The signature is kept: the same Response is written elsewhere.
+    let other = signer.bench.base.join("again.json");
+    FreshOutput::reserve(&other)
+        .unwrap()
+        .write(&response(&session).unwrap())
+        .unwrap();
+    assert_eq!(
+        Response::decode(&std::fs::read(&other).unwrap()).unwrap(),
+        signed
+    );
+}
+
+/// The file an approver would hand over for this bench's published signer, and
+/// the receiver's expectation of it.
+fn handed_over(bench: &Bench) -> (PathBuf, String) {
+    let file = bench.base.join("public.json");
+    export_trust(&bench.policy, &file).unwrap();
+    let fingerprint = bench
+        .policy
+        .snapshot()
+        .unwrap()
+        .enrollment
+        .primary()
+        .public
+        .fingerprint
+        .clone();
+    (file, fingerprint)
+}
+fn expecting(fingerprint: &str) -> Expectation<'_> {
+    Expectation {
+        fingerprint,
+        mode: SignerMode::Software,
+        declared_class: default_class(SignerMode::Software),
+        companion_fingerprint: None,
+    }
+}
+
+/// PM-185: an import stopped at any durable write is completed by repeating it.
+#[test]
+#[trace("FR-014-AC-4", "FR-004-AC-17", "FR-013-AC-3")]
+fn trust_import_stopped_at_any_write_is_completed_by_repeating_it() {
+    let (approver, _) = Bench::signer();
+    let (file, fingerprint) = handed_over(&approver);
+    let mut incomplete = 0;
+    for write in 0.. {
+        let receiver = LocalPolicy::new(&approver.base.join(format!("receiver-{write}")));
+        let previewed = crate::statement::digest(&std::fs::read(&file).unwrap());
+        let import = || {
+            let expected = expecting(&fingerprint);
+            import_trust(&receiver, &approver.tool, &file, &expected, &previewed)
+        };
+        fault::fail_from(write);
+        let result = import();
+        fault::clear();
+        let Err(error) = result else {
+            break;
+        };
+        assert_eq!(kind(&error), (ErrorCode::Storage, ErrorLayer::Policy));
+        match receiver.observe() {
+            PolicyState::Absent => {}
+            PolicyState::Incomplete => incomplete += 1,
+            state => panic!("write {write} left {state:?}"),
+        }
+        import().unwrap();
+        assert!(
+            matches!(receiver.observe(), PolicyState::Verifier(_)),
+            "write {write}"
+        );
+    }
+    assert!(incomplete > 0, "no failure fell between the two files");
+}
+
+/// An interrupted publication whose directory a trust import then finished as a
+/// verifier is not completed into a directory that is both.
+#[test]
+#[trace("FR-014-AC-3", "FR-004-AC-10")]
+fn publication_never_completes_a_directory_that_became_a_verifier() {
+    let (approver, _) = Bench::signer();
+    let (file, _) = handed_over(&approver);
+    let public = PublicEnrollment::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let bench = Bench::new();
+    let mut session = bench.ready();
+    for write in 0.. {
+        fault::fail_from(write);
+        let result = bench.publish(&mut session);
+        fault::clear();
+        assert!(result.is_err(), "publication never stopped halfway");
+        if matches!(bench.policy.observe(), PolicyState::Incomplete) {
+            break;
+        }
+    }
+    // A verifier record beside the unfinished allowed signers, as an import of
+    // the same public keys would leave.
+    let enrollment = session.record().enrolling().unwrap().enrollment();
+    let own = PublicEnrollment::new(
+        "operator",
+        enrollment
+            .unwrap()
+            .unwrap()
+            .keys()
+            .iter()
+            .map(|key| key.public.clone())
+            .collect(),
+    )
+    .unwrap();
+    assert_ne!(own, public);
+    crate::session::write_new(
+        &bench.policy.directory().join("trusted-signer.json"),
+        &serde_json::to_vec_pretty(&own).unwrap(),
+        ErrorLayer::Policy,
+    )
+    .unwrap();
+    assert!(matches!(bench.policy.observe(), PolicyState::Verifier(_)));
+    let before = contents(bench.policy.directory());
+    assert_eq!(
+        refused(bench.publish(&mut session)),
+        (ErrorCode::Policy, ErrorLayer::Policy)
+    );
+    assert_eq!(contents(bench.policy.directory()), before);
 }
 
 /// PM-055, PM-057, PM-068, PM-078 and PM-079: a signing session stopped at any

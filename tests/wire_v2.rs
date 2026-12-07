@@ -407,6 +407,15 @@ fn a_signer_list_needs_one_primary_last_distinct_keys_and_no_rejected_type() {
     }
 }
 
+/// A canonical line for a key of `key_type` whose bytes are only `letter`.
+fn line(key_type: KeyType, letter: &str) -> String {
+    format!(
+        "operator namespaces=\"{}\" {} {}",
+        statement::NAMESPACES.join(","),
+        key_type.public_names()[0],
+        letter.repeat(4)
+    )
+}
 fn public_key(role: KeyRole, mode: SignerMode, key_type: KeyType, letter: &str) -> PublicKey {
     PublicKey {
         role,
@@ -414,7 +423,7 @@ fn public_key(role: KeyRole, mode: SignerMode, key_type: KeyType, letter: &str) 
         key_type,
         declared_class: ix_signet::keys::default_class(mode),
         fingerprint: format!("SHA256:{}A", letter.repeat(42)),
-        allowed_signers_line: format!("operator key-{letter}"),
+        allowed_signers_line: line(key_type, letter),
     }
 }
 fn dual_keys() -> Vec<PublicKey> {
@@ -447,13 +456,18 @@ fn dual_enrollment() -> Enrollment {
 }
 
 #[test]
-#[trace("FR-003-AC-9", "FR-015-AC-1", "FR-015-AC-6")]
+#[trace("FR-003-AC-9", "FR-015-AC-1", "FR-015-AC-6", "FR-014-AC-2")]
 fn enrollment_records_are_strict_version_two_and_bound_to_their_signer_lines() {
     let enrollment = dual_enrollment();
     let public = PublicEnrollment::new("operator", dual_keys()).unwrap();
     assert_eq!(
         enrollment.allowed_signers(),
-        b"operator key-A\noperator key-B\n"
+        format!(
+            "{}\n{}\n",
+            line(KeyType::Mldsa44Ed25519, "A"),
+            line(KeyType::Ed25519Sk, "B")
+        )
+        .into_bytes()
     );
     assert_eq!(public.allowed_signers(), enrollment.allowed_signers());
     assert_eq!(public.signers(), enrollment.signers());
@@ -493,16 +507,38 @@ fn enrollment_records_are_strict_version_two_and_bound_to_their_signer_lines() {
         "/allowed_signers_digest",
         json!(statement::digest(b"other"))
     )));
+    let primary = line(KeyType::Ed25519Sk, "B");
+    let namespaces = format!("namespaces=\"{}\"", statement::NAMESPACES.join(","));
+    // Another principal, a second line, an added option, a comment, another
+    // type name and base64 that does not encode back to itself.
+    let lines = [
+        primary.replacen("operator", "other", 1),
+        format!("{primary}\n{primary}"),
+        primary.replacen(&namespaces, &format!("{namespaces},cert-authority"), 1),
+        primary.replacen(&namespaces, &format!("{namespaces} no-touch-required"), 1),
+        primary.replacen(&namespaces, "namespaces=\"git\"", 1),
+        format!("{primary} comment"),
+        format!("{primary} "),
+        primary.replacen("sk-ssh-ed25519@openssh.com", "ssh-ed25519", 1),
+        primary.replacen("BBBB", "BB==", 1),
+        primary.replacen("BBBB", "BBB", 1),
+        "operator key-B".to_owned(),
+    ];
+    for refused in lines {
+        assert!(
+            decode_public(&changed(
+                &published,
+                "/keys/1/allowed_signers_line",
+                json!(refused)
+            )),
+            "{refused}"
+        );
+    }
     for (pointer, value) in [
         ("/keys/0/key_type", json!("ed25519")),
         ("/keys/1/key_type", json!("rsa")),
         ("/keys/1/declared_class", json!("software")),
         ("/keys/1/fingerprint", json!("SHA256:x")),
-        ("/keys/1/allowed_signers_line", json!("other key-B")),
-        (
-            "/keys/1/allowed_signers_line",
-            json!("operator a\noperator b"),
-        ),
         ("/principal", json!("two words")),
         ("/keys", json!([])),
     ] {

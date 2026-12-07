@@ -200,6 +200,14 @@ impl AcceptanceVerdict {
     pub fn signatures(&self) -> &[SignatureObservation] {
         &self.signatures
     }
+    /// The display digest the signatures cover matched the request.
+    pub const fn display_digest_bound(&self) -> bool {
+        self.display_digest_bound
+    }
+    /// The signer's display was a qualified trusted display.
+    pub const fn trusted_display(&self) -> bool {
+        self.trusted_display
+    }
     /// The request window was open by the receiver clock.
     pub const fn window_open(&self) -> bool {
         self.window_open

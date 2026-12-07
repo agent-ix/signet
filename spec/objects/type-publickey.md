@@ -30,5 +30,5 @@ The public facts of one enrolled key. Key type and mode are separate fields. The
 - `mode`: admits key_type and declared_class per FR-015
 - `key_type`: not a rejected tier
 - `fingerprint`: canonical OpenSSH SHA256 fingerprint
-- `allowed_signers_line`: exactly one line naming the enrollment principal and this key
+- `allowed_signers_line`: the canonical line of FR-015-AC-6 for the enrollment principal and this key; no other option and no comment
 
