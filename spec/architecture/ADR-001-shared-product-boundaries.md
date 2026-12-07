@@ -37,7 +37,7 @@ The discrete process, state machines and session contract under `spec/objects` d
 
 ## Consequences
 
-The observation/enrollment model is the always-available library baseline. Optional `runtime` enables statement/process/storage/workflow APIs; optional `cli` implies runtime and adds the CLI/TUI, argument parsing and shared CLI kit. Defaults select cli. Build provenance uses the kit only with cli; runtime-only provenance is explicitly unknown. This allows EA's own process host to consume shared pure observations without changing its Clap feature graph (FR-010).
+The observation/enrollment model is the always-available library baseline. Optional `policy` adds the verifier-policy byte decoder and digest with their JSON, canonicalization and hash libraries. Optional `runtime` implies policy and enables statement/process/storage/workflow APIs; optional `cli` implies runtime and adds the CLI/TUI, argument parsing and shared CLI kit. Defaults select cli. Build provenance uses the kit only with cli; runtime-only provenance is explicitly unknown. This allows EA's own process host to consume shared pure observations without changing its Clap feature graph (FR-010).
 
 No resume route generates/signs again. Publication interruption retains one exact target and reconciles without writes; an explicit continuation creates only absent matching files. A lost native result remains OutcomeUnknown. Diagnostic gesture, declared class, bound renderer and trusted display remain independent; unqualified helper/display capabilities refuse.
 

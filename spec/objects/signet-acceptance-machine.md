@@ -123,10 +123,10 @@ Pre: ConsumeGuard
 Each `observe_signature` takes the next enrolled role and records one SignatureObservation:
 
 1. Absent: the set has no entry for the role; the observation is `present` false and every observed field is empty.
-2. Cryptography: OpenSSH checks the entry's signature over the exact Request bytes in the purpose namespace.
-3. Trust: OpenSSH verifies against the receiver's allowed-signers; the observed fingerprint must be the one enrolled for this role.
-4. Key type: the key type name of the successful verification record is the observed key type; it must equal the enrolled key type of this role, and its tier and accepted-list membership are recorded.
-5. Flags: for the primary, the flags of the successful verification run are compared with the enrolled mode's requirement.
+2. Cryptography: `-Y check-novalidate` checks the entry's signature over the exact Request bytes in the purpose namespace; its success record gives the observed fingerprint and key type name.
+3. Trust: `-Y verify` against the receiver's allowed-signers must exit zero with a record naming that observed fingerprint, which must be the one enrolled for this role.
+4. Key type: the observed key type must equal the enrolled key type of this role, and its tier and accepted-list membership are recorded.
+5. Flags: for the primary, the flags of the successful `-Y verify` run are compared with the enrolled mode's requirement.
 
 A tool timeout, missing tool or oversized output in any step refuses the whole verification as FR-003-AC-5 states; it is never an observation.
 
@@ -136,7 +136,7 @@ A tool timeout, missing tool or oversized output in any step refuses the whole v
 
 ## Required Flags
 
-The flags are those OpenSSH reports for the successful verification run of the primary signature. Absent, malformed or repeated flag records are unknown, and unknown satisfies no requirement. UP is user presence (`0x01`), UV is user verification (`0x04`). A companion requires no flag and promises possession of its passphrase-protected key file.
+The flags are those OpenSSH reports for the successful `-Y verify` run of the primary signature. Absent, malformed or repeated flag records are unknown, and unknown satisfies no requirement. UP is user presence (`0x01`), UV is user verification (`0x04`). A companion requires no flag and promises possession of its passphrase-protected key file.
 
 | Enrolled mode | Required | What acceptance promises | What it does not promise |
 |---|---|---|---|
