@@ -28,7 +28,9 @@ fn run() -> std::io::Error {
     let mut keygen = Command::new(image::KEYGEN);
     keygen
         .args(std::env::args_os().skip(1))
-        // Always replaced: no other provider can be selected through here.
+        // Replaces any inherited value. A caller's `-w` still wins over it, as
+        // in OpenSSH; Signet passes one only in its key type probe, which names
+        // no file. What keeps a real authenticator out is the container.
         .env("SSH_SK_PROVIDER", image::PROVIDER)
         .env(SCENARIO_ENV, installation.join(SCENARIO_FILE));
     if std::env::var_os("SSH_SK_HELPER").is_none() {

@@ -32,7 +32,6 @@ const MODES: [(&str, u8); 3] = [
 const NO_DEVICE: &str = "failed: device not found";
 const PIN_REFUSED: &str = "failed: incorrect passphrase supplied to decrypt private key";
 const GENERAL: &str = "failed: invalid format";
-const UNSUPPORTED: &str = "failed: requested feature not supported";
 
 fn enroll(installation: &Installation, mode: &str, pin: &str) -> Finished {
     Terminal::spawn(&installation.signet(&[
@@ -369,7 +368,7 @@ fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
             PIN_REFUSED,
         ),
         ("yubikey-uv", blocked, PIN, Failure::PinBlocked, GENERAL),
-        ("yubikey-uv", unset, PIN, Failure::PinNotSet, UNSUPPORTED),
+        ("yubikey-uv", unset, PIN, Failure::PinNotSet, GENERAL),
         (
             "yubikey-uv",
             other,
@@ -505,5 +504,28 @@ fn an_authenticator_that_never_answers_holds_signet_until_interrupted() {
     eventually("the helper to end", || {
         std::fs::read_to_string(&status).map_or(true, |text| text.contains("State:\tZ"))
     });
+    assert!(!signature_exists(&installation, &session));
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("NFR-002-AC-7")]
+fn an_authenticator_without_a_pin_enrolls_a_verification_key_it_cannot_sign_with() {
+    let installation = Installation::new();
+    installation.script(&Scenario {
+        pin: Pin::NotSet,
+        ..Scenario::default()
+    });
+    let enrollment = enrolled(&installation, "yubikey-uv");
+    let session = request(&installation, &enrollment);
+    let finished = sign(&installation, &session, PIN);
+    assert_ne!(finished.exit, 0, "{}", finished.transcript);
+    assert!(
+        finished
+            .transcript
+            .contains("Couldn't sign message: invalid format"),
+        "{}",
+        finished.transcript
+    );
     assert!(!signature_exists(&installation, &session));
 }

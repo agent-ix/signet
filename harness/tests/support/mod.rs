@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -21,11 +21,16 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The PIN of the default scenario.
 pub const PIN: &str = "123456";
 
-/// Refuse to run anything unless this process cannot reach a device.
+/// Refuse to run anything unless this process cannot reach a device. The
+/// file system walk is made once per test process.
 pub fn assert_contained() {
-    let observation = Observation::of_this_process()
-        .expect("scenarios run only in the harness image: make fido-harness");
-    assert_eq!(observation.violations(), Vec::<String>::new());
+    static VIOLATIONS: OnceLock<Vec<String>> = OnceLock::new();
+    let violations = VIOLATIONS.get_or_init(|| {
+        Observation::of_this_process()
+            .expect("scenarios run only in the harness image: make fido-harness")
+            .violations()
+    });
+    assert_eq!(violations, &Vec::<String>::new());
 }
 
 /// A private directory laid out as an OpenSSH installation whose

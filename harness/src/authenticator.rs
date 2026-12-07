@@ -90,8 +90,9 @@ fn reachable(scenario: &Scenario) -> Result<(), Refusal> {
 
 fn check_pin(scenario: &Scenario, pin: Option<&[u8]>) -> Result<(), Refusal> {
     match (&scenario.pin, pin) {
-        (Pin::NotSet, _) => Err(refusal(Failure::PinNotSet, ERR_UNSUPPORTED)),
         (_, None) => Err(refusal(Failure::PinMissing, ERR_PIN_REQUIRED)),
+        // libfido2's "PIN not set" has no provider code of its own.
+        (Pin::NotSet, Some(_)) => Err(refusal(Failure::PinNotSet, ERR_GENERAL)),
         (Pin::Blocked, Some(_)) => Err(refusal(Failure::PinBlocked, ERR_GENERAL)),
         (Pin::Set(expected), Some(given)) if expected.as_bytes() == given => Ok(()),
         (Pin::Set(_), Some(_)) => Err(refusal(Failure::PinWrong, ERR_PIN_REQUIRED)),
@@ -114,18 +115,18 @@ fn user_action(scenario: &Scenario, touch_needed: bool) -> Result<(), Refusal> {
     }
 }
 
-/// Create a credential. An authenticator with a PIN asks for it, and creation
-/// always needs a touch, whatever the key's own options are.
+/// Create a credential. An authenticator with a PIN asks for it; one without
+/// creates even a verification-required key. Creation always needs a touch,
+/// whatever the key's own options are.
 #[implements("NFR-002-AC-7")]
 pub fn enroll(
     scenario: &Scenario,
     algorithm: u32,
     challenge: &[u8],
-    flags: u8,
     pin: Option<&[u8]>,
 ) -> Result<Enrolled, Refusal> {
     reachable(scenario)?;
-    if flags & USER_VERIFICATION != 0 || scenario.pin != Pin::NotSet {
+    if scenario.pin != Pin::NotSet || pin.is_some() {
         check_pin(scenario, pin)?;
     }
     user_action(scenario, true)?;
@@ -143,7 +144,7 @@ pub fn enroll(
             .to_encoded_point(false)
             .as_bytes()
             .to_vec(),
-        _ => return Err(refusal(Failure::Unsupported, ERR_UNSUPPORTED)),
+        _ => return Err(refusal(Failure::Unsupported, ERR_GENERAL)),
     };
     let key_handle = [HANDLE_MAGIC.as_slice(), &tag, &nonce].concat();
     Ok(Enrolled {
@@ -174,6 +175,10 @@ pub struct Assertion<'a> {
 pub fn sign(scenario: &Scenario, assertion: Assertion<'_>) -> Result<Signed, Refusal> {
     reachable(scenario)?;
     let verify = assertion.flags & USER_VERIFICATION != 0;
+    // OpenSSH asks for the PIN before it asks the authenticator for anything.
+    if verify && assertion.pin.is_none() {
+        return Err(refusal(Failure::PinMissing, ERR_PIN_REQUIRED));
+    }
     let handle = assertion.key_handle;
     let tag = hash(&[scenario.authenticator.as_bytes()]);
     if handle.len() != HANDLE_LENGTH || !handle.starts_with(HANDLE_MAGIC) || handle[4..36] != tag {
@@ -222,7 +227,7 @@ pub fn sign(scenario: &Scenario, assertion: Assertion<'_>) -> Result<Signed, Ref
             let (r, s) = signature.split_bytes();
             (r.to_vec(), s.to_vec())
         }
-        _ => return Err(refusal(Failure::Unsupported, ERR_UNSUPPORTED)),
+        _ => return Err(refusal(Failure::Unsupported, ERR_GENERAL)),
     };
     Ok(Signed {
         flags,
@@ -261,7 +266,6 @@ mod tests {
             &Scenario::default(),
             algorithm,
             b"challenge",
-            0,
             Some(b"123456"),
         )
         .unwrap()
@@ -353,7 +357,28 @@ mod tests {
                 BOTH,
                 pin,
                 Failure::PinNotSet,
-                ERR_UNSUPPORTED,
+                ERR_GENERAL,
+            ),
+            // Without a PIN, none of the authenticator's state is reached.
+            (
+                Scenario {
+                    pin: Pin::NotSet,
+                    ..base()
+                },
+                BOTH,
+                None,
+                Failure::PinMissing,
+                ERR_PIN_REQUIRED,
+            ),
+            (
+                Scenario {
+                    authenticator: "other".into(),
+                    ..base()
+                },
+                BOTH,
+                None,
+                Failure::PinMissing,
+                ERR_PIN_REQUIRED,
             ),
             (
                 Scenario {
@@ -415,7 +440,7 @@ mod tests {
     #[trace("NFR-002-AC-7")]
     fn creation_needs_the_pin_of_a_protected_authenticator_and_a_touch() {
         let create =
-            |scenario: &Scenario, pin| enroll(scenario, ALG_ED25519, b"c", 0, pin).map(|_| ());
+            |scenario: &Scenario, pin| enroll(scenario, ALG_ED25519, b"c", pin).map(|_| ());
         let failure = |scenario: &Scenario, pin| create(scenario, pin).unwrap_err().failure;
         let base = Scenario::default();
         assert_eq!(failure(&base, None), Failure::PinMissing);
@@ -432,10 +457,21 @@ mod tests {
             pin: Pin::NotSet,
             ..base
         };
+        // Whatever the key's options, no PIN is needed to create it.
         assert_eq!(create(&unprotected, None), Ok(()));
         assert_eq!(
-            enroll(&unprotected, 7, b"c", 0, None).unwrap_err().code,
-            ERR_UNSUPPORTED
+            create(&unprotected, Some(b"123456".as_slice())),
+            Err(Refusal {
+                failure: Failure::PinNotSet,
+                code: ERR_GENERAL
+            })
+        );
+        assert_eq!(
+            enroll(&unprotected, 7, b"c", None),
+            Err(Refusal {
+                failure: Failure::Unsupported,
+                code: ERR_GENERAL
+            })
         );
     }
 }

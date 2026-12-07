@@ -158,7 +158,7 @@ pub unsafe extern "C" fn sk_enroll(
         flags,
         pin.is_some(),
         |_| None,
-        |scenario| authenticator::enroll(scenario, algorithm, challenge, flags, pin),
+        |scenario| authenticator::enroll(scenario, algorithm, challenge, pin),
     ) {
         Ok(enrolled) => enrolled,
         Err(code) => return code,
