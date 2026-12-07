@@ -2,10 +2,15 @@
 // Copyright (C) 2026 Agent-IX
 
 //! What the selected OpenSSH build can do with a key type.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use crate::keys::KeyType;
+use crate::keys::{KeyType, SignerMode};
+use crate::openssh::OpenSsh;
+use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 /// What the selected `ssh-keygen` was observed to do with a key type.
 /// Recognition does not mean that a FIDO provider or device works.
@@ -24,11 +29,7 @@ pub(crate) const PROBE_OPTION: &str = "signet-probe";
 
 /// Read the tool's answer to one probe of `key_type`.
 #[implements("FR-005-AC-6")]
-pub(crate) fn classify_type(
-    key_type: KeyType,
-    exit: Option<i32>,
-    stderr: &[u8],
-) -> TypeRecognition {
+pub fn classify_type(key_type: KeyType, exit: Option<i32>, stderr: &[u8]) -> TypeRecognition {
     if matches!(exit, None | Some(0)) {
         return TypeRecognition::Unanswered;
     }
@@ -53,12 +54,749 @@ pub(crate) fn classify_type(
     }
 }
 
-#[cfg(test)]
+/// The macOS library that serves only Secure Enclave identities; the only
+/// external provider Signet ever passes to OpenSSH.
+const NATIVE_PROVIDER: &str = "/usr/lib/ssh-keychain.dylib";
+/// Where an installation keeps its provider helper, under its prefix, in order.
+const HELPER_LOCATIONS: [&str; 7] = [
+    "libexec/ssh-sk-helper",
+    "libexec/openssh/ssh-sk-helper",
+    "libexec/ssh/ssh-sk-helper",
+    "lib/openssh/ssh-sk-helper",
+    "lib/ssh/ssh-sk-helper",
+    "lib/misc/ssh-sk-helper",
+    "lib64/misc/ssh-sk-helper",
+];
+/// An option the helper does not have.
+const HELPER_PROBE_OPTION: &str = "-Z";
+
+/// What the sibling `ssh` says its built-in FIDO provider is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderAnswer {
+    /// `internal`: a provider is built in.
+    BuiltIn,
+    /// `$SSH_SK_PROVIDER`: only an external provider.
+    ExternalOnly,
+    /// Neither.
+    Unanswered,
+}
+
+/// Read the output of `ssh -G -F none localhost`.
+#[implements("FR-005-AC-9")]
+pub fn classify_provider(exit: Option<i32>, stdout: &[u8]) -> ProviderAnswer {
+    if exit != Some(0) {
+        return ProviderAnswer::Unanswered;
+    }
+    let text = String::from_utf8_lossy(stdout);
+    let mut values = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("securitykeyprovider "));
+    match (values.next(), values.next()) {
+        (Some("internal"), None) => ProviderAnswer::BuiltIn,
+        (Some("$SSH_SK_PROVIDER"), None) => ProviderAnswer::ExternalOnly,
+        _ => ProviderAnswer::Unanswered,
+    }
+}
+
+/// Whether the helper's answer to an unknown option shows that the program and
+/// its libraries load: its usage line and exit 1.
+#[implements("FR-005-AC-9")]
+pub fn classify_helper(exit: Option<i32>, stderr: &[u8]) -> bool {
+    exit == Some(1)
+        && String::from_utf8_lossy(stderr).lines().any(|line| {
+            line.starts_with("usage: ") && line.trim_end().ends_with("ssh-sk-helper [-v]")
+        })
+}
+
+/// The helper of the installation holding `keygen`, if it has one.
+#[implements("FR-005-AC-9")]
+pub fn find_helper(keygen: &Path) -> Option<PathBuf> {
+    let prefix = keygen.parent()?.parent()?;
+    HELPER_LOCATIONS
+        .iter()
+        .map(|location| prefix.join(location))
+        .find(|path| path.is_file())
+}
+
+/// The tool layer's fact about a key type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolFact {
+    /// Refused by name.
+    Refused,
+    /// No answer either way.
+    Unanswered,
+    /// A recognized type that needs no provider.
+    SoftwareRecognized,
+    /// A recognized security-key type.
+    SecurityKeyRecognized,
+}
+/// The provider layer's fact for a security-key type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderFact {
+    /// Built in, and the helper loads.
+    BuiltIn,
+    /// Only an external provider.
+    ExternalOnly,
+    /// Built in, and the helper does not load.
+    HelperBroken,
+    /// The sibling `ssh` is missing or answered neither way.
+    Unanswered,
+    /// Built in, and no helper is under the installation.
+    HelperNotFound,
+}
+/// The fact about the macOS native route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeFact {
+    /// The library is present and the helper loads.
+    Present,
+    /// Not macOS, no library, or a helper that does not load.
+    Absent,
+    /// The library is present and no helper is under the installation.
+    HelperNotFound,
+}
+
+/// States of the key capability machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapabilityState {
+    /// Nothing asked.
+    Unobserved,
+    /// A security-key type is recognized; its provider is not yet asked.
+    Recognized,
+    /// Admits enrollment and signing.
+    Available,
+    /// No FIDO provider is available to Signet.
+    NoFidoProvider,
+    /// The tool refused the type.
+    Unsupported,
+    /// A question got neither accepted answer.
+    Undetermined,
+}
+impl CapabilityState {
+    /// Every state.
+    pub const ALL: &'static [Self] = &[
+        Self::Unobserved,
+        Self::Recognized,
+        Self::Available,
+        Self::NoFidoProvider,
+        Self::Unsupported,
+        Self::Undetermined,
+    ];
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unobserved => "unobserved",
+            Self::Recognized => "recognized",
+            Self::Available => "available",
+            Self::NoFidoProvider => "no_fido_provider",
+            Self::Unsupported => "unsupported",
+            Self::Undetermined => "undetermined",
+        }
+    }
+}
+/// Events of the key capability machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapabilityEvent {
+    /// `observe_key_type`.
+    KeyType(ToolFact),
+    /// `observe_provider`.
+    Provider(ProviderFact),
+    /// `observe_native_library`.
+    Native(NativeFact),
+}
+impl CapabilityEvent {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::KeyType(_) => "observe_key_type",
+            Self::Provider(_) => "observe_provider",
+            Self::Native(_) => "observe_native_library",
+        }
+    }
+}
+
+/// The one transition function of the key capability machine.
+#[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11")]
+pub fn observe(
+    state: CapabilityState,
+    event: CapabilityEvent,
+) -> std::result::Result<CapabilityState, UndeclaredTransition> {
+    use CapabilityEvent as Event;
+    use CapabilityState as State;
+    let undeclared = UndeclaredTransition {
+        machine: Machine::KeyCapability,
+        state: state.name(),
+        event: event.name(),
+    };
+    match state {
+        State::Unobserved => match event {
+            Event::KeyType(ToolFact::Refused) => Ok(State::Unsupported),
+            Event::KeyType(ToolFact::Unanswered) => Ok(State::Undetermined),
+            Event::KeyType(ToolFact::SoftwareRecognized) => Ok(State::Available),
+            Event::KeyType(ToolFact::SecurityKeyRecognized) => Ok(State::Recognized),
+            Event::Native(NativeFact::Present) => Ok(State::Available),
+            Event::Native(NativeFact::Absent) => Ok(State::NoFidoProvider),
+            Event::Native(NativeFact::HelperNotFound) => Ok(State::Undetermined),
+            Event::Provider(_) => Err(undeclared),
+        },
+        State::Recognized => match event {
+            Event::Provider(ProviderFact::BuiltIn) => Ok(State::Available),
+            Event::Provider(ProviderFact::ExternalOnly | ProviderFact::HelperBroken) => {
+                Ok(State::NoFidoProvider)
+            }
+            Event::Provider(ProviderFact::Unanswered | ProviderFact::HelperNotFound) => {
+                Ok(State::Undetermined)
+            }
+            Event::KeyType(_) | Event::Native(_) => Err(undeclared),
+        },
+        State::Available | State::NoFidoProvider | State::Unsupported | State::Undetermined => {
+            Err(undeclared)
+        }
+    }
+}
+
+/// The answer of the machine for one key type or signer route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyCapability {
+    /// Admits enrollment and signing.
+    Available,
+    /// No FIDO provider is available to Signet.
+    NoFidoProvider,
+    /// The tool refused the type by name.
+    Unsupported,
+    /// Not established.
+    Undetermined,
+}
+/// A state that is not an answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotTerminal(pub CapabilityState);
+impl TryFrom<CapabilityState> for KeyCapability {
+    type Error = NotTerminal;
+    fn try_from(state: CapabilityState) -> std::result::Result<Self, NotTerminal> {
+        match state {
+            CapabilityState::Available => Ok(Self::Available),
+            CapabilityState::NoFidoProvider => Ok(Self::NoFidoProvider),
+            CapabilityState::Unsupported => Ok(Self::Unsupported),
+            CapabilityState::Undetermined => Ok(Self::Undetermined),
+            CapabilityState::Unobserved | CapabilityState::Recognized => Err(NotTerminal(state)),
+        }
+    }
+}
+
+/// The question a refused route did not pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityReason {
+    /// The tool refused the key type.
+    KeyTypeRefused,
+    /// The tool answered neither way about the key type.
+    KeyTypeUnanswered,
+    /// The build has only an external FIDO provider.
+    ProviderExternalOnly,
+    /// The provider helper does not load.
+    HelperBroken,
+    /// The sibling `ssh` is missing or answered neither way.
+    ProviderUnanswered,
+    /// No provider helper is under the installation.
+    HelperNotFound,
+    /// Not macOS, no native library, or its helper does not load.
+    NativeLibraryAbsent,
+}
+impl CapabilityReason {
+    const fn layer(self) -> ErrorLayer {
+        match self {
+            Self::KeyTypeRefused | Self::KeyTypeUnanswered => ErrorLayer::Tool,
+            Self::ProviderExternalOnly
+            | Self::HelperBroken
+            | Self::ProviderUnanswered
+            | Self::HelperNotFound
+            | Self::NativeLibraryAbsent => ErrorLayer::Provider,
+        }
+    }
+    /// The refusal for `key_type` and the selected tool.
+    #[implements("FR-005-AC-10")]
+    pub fn refusal(self, key_type: KeyType, keygen: &Path) -> Error {
+        let name = key_type.keygen_name();
+        let path = keygen.display();
+        let (capability, message) = match self {
+            Self::KeyTypeRefused => (
+                name,
+                format!("selected ssh-keygen {path} does not support key type {name}"),
+            ),
+            Self::KeyTypeUnanswered => (
+                name,
+                format!(
+                    "selected ssh-keygen {path} gave no evidence of support for key type {name}"
+                ),
+            ),
+            Self::ProviderExternalOnly => (
+                PROVIDER_CAPABILITY,
+                format!(
+                    "selected ssh-keygen {path} has no FIDO security key provider; select an \
+                     OpenSSH build with a built-in FIDO provider"
+                ),
+            ),
+            Self::HelperBroken => (
+                PROVIDER_CAPABILITY,
+                format!(
+                    "the FIDO security key provider helper of {path} does not load; repair it or \
+                     select an OpenSSH build with a built-in FIDO provider"
+                ),
+            ),
+            Self::ProviderUnanswered | Self::HelperNotFound => (
+                PROVIDER_CAPABILITY,
+                format!(
+                    "the FIDO security key provider of {path} could not be established; select a \
+                     complete OpenSSH installation with a built-in FIDO provider"
+                ),
+            ),
+            Self::NativeLibraryAbsent => (
+                PROVIDER_CAPABILITY,
+                format!(
+                    "the macOS FIDO security key provider is not available to {path} on this host"
+                ),
+            ),
+        };
+        let mut error = Error::new(ErrorCode::Unavailable, self.layer(), message);
+        error.context.insert("capability".into(), capability.into());
+        error
+            .context
+            .insert("keygen".into(), keygen.display().to_string());
+        error
+    }
+}
+/// Exit, standard output and diagnostics of one bounded child.
+type Captured = (Option<i32>, Vec<u8>, Vec<u8>);
+/// Context value naming the missing provider.
+const PROVIDER_CAPABILITY: &str = "fido_security_key_provider";
+
+// Read once signing takes the capability.
+#[allow(dead_code)]
+#[derive(Debug)]
+enum Provider {
+    NotNeeded,
+    BuiltIn { helper: PathBuf },
+    NativeLibrary { helper: PathBuf },
+}
+
+/// Proof that one tool can generate and sign with one key type in one mode.
+/// Only the capability guard builds it, it is never stored and it cannot be
+/// copied:
+///
+/// ```compile_fail
+/// let forged = ix_signet::capability::SignerCapability {
+///     keygen: std::path::PathBuf::from("/usr/bin/ssh-keygen"),
+/// };
+/// ```
+///
+/// ```compile_fail
+/// let forged = ix_signet::capability::SignerCapability::new();
+/// ```
+#[derive(Debug)]
+pub struct SignerCapability {
+    keygen: PathBuf,
+    mode: SignerMode,
+    key_type: KeyType,
+    #[allow(dead_code)]
+    provider: Provider,
+}
+impl SignerCapability {
+    /// The tool the capability was observed for.
+    pub fn keygen(&self) -> &Path {
+        &self.keygen
+    }
+    /// The signer mode it was observed for.
+    pub const fn mode(&self) -> SignerMode {
+        self.mode
+    }
+    /// The key type it was observed for.
+    pub const fn key_type(&self) -> KeyType {
+        self.key_type
+    }
+    /// Refuse, before any child starts, a capability observed for another tool,
+    /// mode or key type.
+    #[implements("FR-005-AC-12")]
+    pub fn check(&self, tool: &OpenSsh, mode: SignerMode, key_type: KeyType) -> Result<()> {
+        if self.keygen != tool.path() || self.mode != mode || self.key_type != key_type {
+            return Err(Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "signer capability was observed for another tool, mode or key type",
+            ));
+        }
+        Ok(())
+    }
+    /// Give a security-key child the checked helper and, for the native route
+    /// only, the one external provider.
+    #[allow(dead_code)]
+    #[implements("FR-005-AC-11")]
+    pub(crate) fn provide(&self, command: &mut Command) {
+        match &self.provider {
+            Provider::NotNeeded => {}
+            Provider::BuiltIn { helper } => {
+                command.env("SSH_SK_HELPER", helper);
+            }
+            Provider::NativeLibrary { helper } => {
+                command
+                    .env("SSH_SK_HELPER", helper)
+                    .env("SSH_SK_PROVIDER", NATIVE_PROVIDER);
+            }
+        }
+    }
+}
+
+/// The observed answer for one route, with what it lacks.
+#[derive(Debug)]
+pub struct Assessment {
+    capability: KeyCapability,
+    reason: Option<CapabilityReason>,
+    signer: SignerCapability,
+}
+impl Assessment {
+    /// The machine's answer.
+    pub const fn capability(&self) -> KeyCapability {
+        self.capability
+    }
+    /// Why the route is refused; none when it is available.
+    pub const fn reason(&self) -> Option<CapabilityReason> {
+        self.reason
+    }
+    /// The signer capability, only for an available route.
+    #[implements("FR-005-AC-7", "FR-005-AC-10", "FR-005-AC-12")]
+    pub fn admit(self) -> Result<SignerCapability> {
+        match (self.capability, self.reason) {
+            (KeyCapability::Available, None) => Ok(self.signer),
+            (_, Some(reason)) => Err(reason.refusal(self.signer.key_type, &self.signer.keygen)),
+            (_, None) => Err(Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "key capability is not available",
+            )),
+        }
+    }
+}
+
+/// A key type the selected tool was observed to recognize. Verification takes
+/// this value; it never asks about a provider.
+#[derive(Debug)]
+pub struct Recognized {
+    keygen: PathBuf,
+    key_type: KeyType,
+}
+impl Recognized {
+    /// The recognizing tool.
+    pub fn keygen(&self) -> &Path {
+        &self.keygen
+    }
+    /// The recognized key type.
+    pub const fn key_type(&self) -> KeyType {
+        self.key_type
+    }
+}
+
+impl OpenSsh {
+    /// Observe whether this tool recognizes a key type, by asking it to generate
+    /// one into a directory that does not exist. Writes no key, loads no FIDO
+    /// provider and never prompts. A tool that hangs, floods or cannot start has
+    /// not answered.
+    #[implements("FR-005-AC-6", "FR-003-AC-13")]
+    pub fn type_recognition(&self, key_type: KeyType) -> Result<TypeRecognition> {
+        let directory = tempfile::tempdir().map_err(Error::io_at(ErrorLayer::Tool))?;
+        let command = self.probe_command(key_type, directory.path());
+        Ok(match self.answer(command)? {
+            Some((exit, _, stderr)) => classify_type(key_type, exit, &stderr),
+            None => TypeRecognition::Unanswered,
+        })
+    }
+    /// The recognition token verification needs, or the refusal.
+    #[implements("FR-003-AC-12", "FR-003-AC-13", "FR-017-AC-8")]
+    pub fn recognize(&self, key_type: KeyType) -> Result<Recognized> {
+        let reason = match self.type_recognition(key_type)? {
+            TypeRecognition::Recognized => {
+                return Ok(Recognized {
+                    keygen: self.path().to_owned(),
+                    key_type,
+                })
+            }
+            TypeRecognition::Refused => CapabilityReason::KeyTypeRefused,
+            TypeRecognition::Unanswered => CapabilityReason::KeyTypeUnanswered,
+        };
+        Err(reason.refusal(key_type, self.path()))
+    }
+    /// Observe the key capability of one route afresh.
+    #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11")]
+    pub fn assess(&self, key_type: KeyType, mode: SignerMode) -> Result<Assessment> {
+        let mut state = CapabilityState::Unobserved;
+        let mut reason = None;
+        let mut provider = Provider::NotNeeded;
+        if mode == SignerMode::MacosNative {
+            let (fact, helper) = self.native_fact()?;
+            state = observe(state, CapabilityEvent::Native(fact))?;
+            reason = match fact {
+                NativeFact::Present => None,
+                NativeFact::Absent => Some(CapabilityReason::NativeLibraryAbsent),
+                NativeFact::HelperNotFound => Some(CapabilityReason::HelperNotFound),
+            };
+            if let Some(helper) = helper {
+                provider = Provider::NativeLibrary { helper };
+            }
+        } else {
+            let fact = match self.type_recognition(key_type)? {
+                TypeRecognition::Refused => ToolFact::Refused,
+                TypeRecognition::Unanswered => ToolFact::Unanswered,
+                TypeRecognition::Recognized if key_type.is_security_key() => {
+                    ToolFact::SecurityKeyRecognized
+                }
+                TypeRecognition::Recognized => ToolFact::SoftwareRecognized,
+            };
+            state = observe(state, CapabilityEvent::KeyType(fact))?;
+            match fact {
+                ToolFact::Refused => reason = Some(CapabilityReason::KeyTypeRefused),
+                ToolFact::Unanswered => reason = Some(CapabilityReason::KeyTypeUnanswered),
+                ToolFact::SoftwareRecognized => {}
+                ToolFact::SecurityKeyRecognized => {
+                    let (fact, helper) = self.provider_fact()?;
+                    state = observe(state, CapabilityEvent::Provider(fact))?;
+                    reason = match fact {
+                        ProviderFact::BuiltIn => None,
+                        ProviderFact::ExternalOnly => Some(CapabilityReason::ProviderExternalOnly),
+                        ProviderFact::HelperBroken => Some(CapabilityReason::HelperBroken),
+                        ProviderFact::Unanswered => Some(CapabilityReason::ProviderUnanswered),
+                        ProviderFact::HelperNotFound => Some(CapabilityReason::HelperNotFound),
+                    };
+                    if let Some(helper) = helper {
+                        provider = Provider::BuiltIn { helper };
+                    }
+                }
+            }
+        }
+        let capability = KeyCapability::try_from(state).map_err(|_| {
+            Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "key capability observation did not finish",
+            )
+        })?;
+        Ok(Assessment {
+            capability,
+            reason,
+            signer: SignerCapability {
+                keygen: self.path().to_owned(),
+                mode,
+                key_type,
+                provider,
+            },
+        })
+    }
+    /// The signer capability generation, signing and begin require.
+    #[implements("FR-005-AC-7", "FR-005-AC-12")]
+    pub fn signer_capability(
+        &self,
+        key_type: KeyType,
+        mode: SignerMode,
+    ) -> Result<SignerCapability> {
+        self.assess(key_type, mode)?.admit()
+    }
+    /// A bounded child's result, or none when the child gave no answer within
+    /// its bounds.
+    fn answer(&self, command: Command) -> Result<Option<Captured>> {
+        // An operation whose own deadline has passed has timed out; it has not
+        // learned anything about the tool.
+        let spent = self.deadline_passed();
+        match self.capture(command) {
+            Ok(result) => Ok(Some(result)),
+            Err(error) if spent || self.deadline_passed() => Err(error),
+            Err(error) => match error.code {
+                ErrorCode::Timeout | ErrorCode::Oversized | ErrorCode::Unavailable => Ok(None),
+                _ => Err(error),
+            },
+        }
+    }
+    /// The provider question, asked of the `ssh` beside the resolved tool only.
+    #[implements("FR-005-AC-9")]
+    pub fn provider_fact(&self) -> Result<(ProviderFact, Option<PathBuf>)> {
+        let ssh = self.path().with_file_name("ssh");
+        if !ssh.is_file() {
+            return Ok((ProviderFact::Unanswered, None));
+        }
+        let answer = match self.answer(self.provider_command(&ssh))? {
+            Some((exit, stdout, _)) => classify_provider(exit, &stdout),
+            None => ProviderAnswer::Unanswered,
+        };
+        Ok(match answer {
+            ProviderAnswer::ExternalOnly => (ProviderFact::ExternalOnly, None),
+            ProviderAnswer::Unanswered => (ProviderFact::Unanswered, None),
+            ProviderAnswer::BuiltIn => match find_helper(self.path()) {
+                None => (ProviderFact::HelperNotFound, None),
+                Some(helper) if self.helper_loads(&helper)? => {
+                    (ProviderFact::BuiltIn, Some(helper))
+                }
+                Some(_) => (ProviderFact::HelperBroken, None),
+            },
+        })
+    }
+    fn native_fact(&self) -> Result<(NativeFact, Option<PathBuf>)> {
+        if !cfg!(target_os = "macos") || !Path::new(NATIVE_PROVIDER).is_file() {
+            return Ok((NativeFact::Absent, None));
+        }
+        Ok(match find_helper(self.path()) {
+            None => (NativeFact::HelperNotFound, None),
+            Some(helper) if self.helper_loads(&helper)? => (NativeFact::Present, Some(helper)),
+            Some(_) => (NativeFact::Absent, None),
+        })
+    }
+    /// A configuration dump: reads no file, resolves no name, connects to
+    /// nothing and loads no provider.
+    fn provider_command(&self, ssh: &Path) -> Command {
+        let mut command = self.environment(Command::new(ssh));
+        command
+            .args(["-G", "-F", "none", "localhost"])
+            .stdin(Stdio::null());
+        command
+    }
+    /// Run the helper with an option it lacks, so it ends before reading a
+    /// request or opening a provider.
+    fn helper_loads(&self, helper: &Path) -> Result<bool> {
+        let mut command = self.environment(Command::new(helper));
+        command.arg(HELPER_PROBE_OPTION).stdin(Stdio::null());
+        Ok(self
+            .answer(command)?
+            .is_some_and(|(exit, _, stderr)| classify_helper(exit, &stderr)))
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::Duration;
+
     use ix_trace_rs::trace;
 
-    use super::{classify_type, TypeRecognition};
-    use crate::keys::KeyType;
+    use super::{classify_type, Provider, SignerCapability, TypeRecognition};
+    use crate::keys::{KeyType, SignerMode};
+    use crate::openssh::OpenSsh;
+    use crate::{ErrorCode, ErrorLayer};
+
+    fn this_program() -> OpenSsh {
+        // Only built commands are inspected, so any existing file serves.
+        OpenSsh::new(&std::env::current_exe().unwrap()).unwrap()
+    }
+    fn environment(command: &Command, name: &str) -> Option<Option<PathBuf>> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value.map(PathBuf::from))
+    }
+
+    #[test]
+    #[trace("FR-005-AC-11")]
+    fn ambient_provider_helper_and_agent_select_nothing_for_a_child() {
+        let tool = this_program();
+        let capability = |provider| SignerCapability {
+            keygen: tool.path().to_owned(),
+            mode: SignerMode::YubikeyTouch,
+            key_type: KeyType::Ed25519Sk,
+            provider,
+        };
+        let helper = PathBuf::from("/opt/x/libexec/ssh-sk-helper");
+        for (provider, expected_helper, expected_provider) in [
+            (Provider::NotNeeded, None, None),
+            (
+                Provider::BuiltIn {
+                    helper: helper.clone(),
+                },
+                Some(helper.clone()),
+                None,
+            ),
+            (
+                Provider::NativeLibrary {
+                    helper: helper.clone(),
+                },
+                Some(helper.clone()),
+                Some(PathBuf::from("/usr/lib/ssh-keychain.dylib")),
+            ),
+        ] {
+            let mut command = tool.command();
+            capability(provider).provide(&mut command);
+            // `Some(None)` is a variable removed from the child.
+            assert_eq!(environment(&command, "SSH_AUTH_SOCK"), Some(None));
+            assert_eq!(
+                environment(&command, "SSH_SK_HELPER"),
+                Some(expected_helper)
+            );
+            assert_eq!(
+                environment(&command, "SSH_SK_PROVIDER"),
+                Some(expected_provider)
+            );
+        }
+        for command in [tool.provider_command(Path::new("ssh")), tool.command()] {
+            for name in ["SSH_SK_PROVIDER", "SSH_SK_HELPER", "SSH_AUTH_SOCK"] {
+                assert_eq!(environment(&command, name), Some(None), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-6", "FR-005-AC-9")]
+    fn the_provider_question_is_a_configuration_dump_that_reads_no_file() {
+        let command = this_program().provider_command(Path::new("ssh"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-G", "-F", "none", "localhost"]
+        );
+    }
+
+    #[test]
+    #[trace("FR-005-AC-12")]
+    fn a_capability_of_another_tool_mode_or_type_refuses() {
+        let tool = this_program();
+        let capability = SignerCapability {
+            keygen: tool.path().to_owned(),
+            mode: SignerMode::Software,
+            key_type: KeyType::Ed25519,
+            provider: Provider::NotNeeded,
+        };
+        capability
+            .check(&tool, SignerMode::Software, KeyType::Ed25519)
+            .unwrap();
+        let other = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+        for refused in [
+            capability.check(&other, SignerMode::Software, KeyType::Ed25519),
+            capability.check(&tool, SignerMode::YubikeyTouch, KeyType::Ed25519),
+            capability.check(&tool, SignerMode::Software, KeyType::Ecdsa),
+        ] {
+            let error = refused.unwrap_err();
+            assert_eq!(
+                (error.code, error.layer),
+                (ErrorCode::Unavailable, ErrorLayer::Tool)
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-6", "FR-003-AC-5")]
+    fn a_tool_that_floods_hangs_or_says_nothing_has_not_answered() {
+        for (program, limit) in [
+            ("/usr/bin/yes", Duration::from_secs(5)),
+            ("/usr/bin/false", Duration::from_secs(5)),
+            ("/usr/bin/true", Duration::from_secs(5)),
+            // No time to answer: the same path a hanging tool takes.
+            ("/usr/bin/true", Duration::ZERO),
+        ] {
+            let tool = OpenSsh::new(Path::new(program))
+                .unwrap()
+                .with_limits(limit, 1024);
+            assert_eq!(
+                tool.type_recognition(KeyType::Ed25519).unwrap(),
+                TypeRecognition::Unanswered,
+                "{program}"
+            );
+        }
+        assert_eq!(
+            classify_type(KeyType::Ed25519, None, b""),
+            TypeRecognition::Unanswered
+        );
+    }
 
     #[test]
     #[trace("FR-005-AC-6")]

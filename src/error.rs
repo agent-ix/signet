@@ -192,6 +192,41 @@ impl std::fmt::Display for ErrorLayer {
         f.write_str(self.as_str())
     }
 }
+/// A state machine of this crate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Machine {
+    /// The key capability machine.
+    KeyCapability,
+    /// The acceptance machine.
+    Acceptance,
+}
+/// A (state, event) pair a machine declares no transition for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UndeclaredTransition {
+    /// Which machine.
+    pub machine: Machine,
+    /// Name of the state.
+    pub state: &'static str,
+    /// Name of the event.
+    pub event: &'static str,
+}
+impl From<UndeclaredTransition> for Error {
+    #[implements("FR-013-AC-5")]
+    fn from(undeclared: UndeclaredTransition) -> Self {
+        let layer = match undeclared.machine {
+            Machine::KeyCapability => ErrorLayer::Tool,
+            Machine::Acceptance => ErrorLayer::Request,
+        };
+        Self::new(
+            ErrorCode::Interrupted,
+            layer,
+            format!(
+                "no transition from {} on {}",
+                undeclared.state, undeclared.event
+            ),
+        )
+    }
+}
 /// A stable condition with safe explanation and deterministic context.
 ///
 /// No foreign error converts into this type: the site that sees an input,

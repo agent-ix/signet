@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::authenticator::is_ssh_sha256_fingerprint as is_fingerprint;
 #[cfg(feature = "runtime")]
-use crate::capability::{classify_type, TypeRecognition, PROBE_OPTION};
+use crate::capability::{TypeRecognition, PROBE_OPTION};
 #[cfg(feature = "runtime")]
 use crate::keys::SignerMode;
 use crate::keys::{KeyType, Observed};
@@ -280,15 +280,24 @@ impl OpenSsh {
         self
     }
     #[implements("FR-011-AC-5")]
-    fn expired(&self, started: Instant) -> bool {
+    pub(crate) fn deadline_passed(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
+    }
+    #[implements("FR-011-AC-5")]
+    pub(crate) fn expired(&self, started: Instant) -> bool {
         started.elapsed() >= self.timeout || self.deadline.is_some_and(|end| Instant::now() >= end)
     }
     /// Exact executable selected for provenance.
     pub fn path(&self) -> &Path {
         &self.path
     }
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.path);
+    pub(crate) fn command(&self) -> Command {
+        self.environment(Command::new(&self.path))
+    }
+    /// The environment every OpenSSH child gets: nothing ambient selects a
+    /// prompt program, provider, helper or agent.
+    #[implements("FR-005-AC-11")]
+    pub(crate) fn environment(&self, mut command: Command) -> Command {
         command
             .env_remove("SSH_ASKPASS")
             .env("SSH_ASKPASS_REQUIRE", "never")
@@ -350,18 +359,8 @@ impl OpenSsh {
             )),
         }
     }
-    /// Observe whether this tool recognizes a key type, by asking it to generate
-    /// one into a directory that does not exist. Writes no key, loads no FIDO
-    /// provider and never prompts.
     #[implements("FR-005-AC-6")]
-    pub fn key_type_support(&self, key_type: KeyType) -> Result<TypeRecognition> {
-        let directory = tempfile::tempdir().map_err(Error::io_at(ErrorLayer::Tool))?;
-        let command = self.probe_command(key_type, directory.path());
-        let (exit, _, stderr) = self.capture(command)?;
-        Ok(classify_type(key_type, exit, &stderr))
-    }
-    #[implements("FR-005-AC-6")]
-    fn probe_command(&self, key_type: KeyType, directory: &Path) -> Command {
+    pub(crate) fn probe_command(&self, key_type: KeyType, directory: &Path) -> Command {
         let absent = directory.join("absent");
         let mut command = self.command();
         command.args(["-q", "-t", key_type.keygen_name(), "-N", ""]);
@@ -382,7 +381,7 @@ impl OpenSsh {
     pub fn require_key_type(&self, key_type: KeyType) -> Result<()> {
         let name = key_type.keygen_name();
         let path = self.path.display();
-        let message = match self.key_type_support(key_type)? {
+        let message = match self.type_recognition(key_type)? {
             TypeRecognition::Recognized => return Ok(()),
             TypeRecognition::Refused => {
                 format!("selected ssh-keygen {path} does not support key type {name}")
@@ -688,7 +687,7 @@ impl OpenSsh {
         })
     }
     #[implements("FR-003-AC-5", "FR-011-AC-5")]
-    fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    pub(crate) fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
         if self.expired(Instant::now()) {
             return Err(Error::new(
                 ErrorCode::Timeout,

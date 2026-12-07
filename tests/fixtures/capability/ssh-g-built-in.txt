@@ -1,0 +1,5 @@
+host localhost
+hostname localhost
+port 22
+securitykeyprovider internal
+loglevel INFO

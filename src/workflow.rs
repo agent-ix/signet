@@ -68,7 +68,7 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
         .map(|key_type| {
             Ok(KeyTypeSupport {
                 key_type,
-                support: tool.key_type_support(key_type)?,
+                support: tool.type_recognition(key_type)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
