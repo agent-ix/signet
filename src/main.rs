@@ -192,8 +192,9 @@ enum TrustCommand {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Show what a public enrollment would trust; with --confirm, make the
-    /// verifier policy. Obtain the expected values apart from the file.
+    /// Show what a public enrollment would trust; with --confirm and the shown
+    /// digest, make the verifier policy. Obtain the expected values apart from
+    /// the file.
     Import {
         #[arg(long)]
         file: PathBuf,
@@ -209,9 +210,10 @@ enum TrustCommand {
         /// Expected fingerprint of the companion key, when there is one.
         #[arg(long)]
         companion_fingerprint: Option<String>,
-        /// Write the verifier policy.
-        #[arg(long)]
-        confirm: bool,
+        /// Write the verifier policy from the previewed file, named by the
+        /// digest the preview showed.
+        #[arg(long, value_name = "DIGEST")]
+        confirm: Option<String>,
     },
 }
 #[derive(Default, Deserialize)]
@@ -488,13 +490,14 @@ fn execute_command(
             workflow::admit_prompts(prompts(cli))?;
             let output = output.as_deref().map(FreshOutput::reserve).transpose()?;
             let tool = settings.tool()?;
-            let mut session = match (id, path) {
-                (Some(id), _) => Session::open(&root, *id)?,
-                (None, Some(path)) => {
+            let mut session = match id {
+                Some(id) => Session::open(&root, *id)?,
+                // The parser requires a request when there is no session.
+                None => {
+                    let path = path.as_deref().unwrap_or(Path::new(""));
                     let request = Request::decode(&read_request_file(path)?)?;
                     workflow::import_for_signing(&root, &tool, &policy, request, prompts(cli))?
                 }
-                (None, None) => return Err(invalid("provide session or request").into()),
             };
             let response = sign_all(&mut session, &tool, &policy, *reported_action)?;
             if let Some(output) = output {
@@ -608,10 +611,11 @@ fn trust(settings: &Settings, command: &TrustCommand) -> Result<Output> {
                 companion_fingerprint: companion_fingerprint.as_deref(),
             };
             let tool = settings.tool()?;
-            let preview = if *confirm {
-                workflow::import_trust(&policy, &tool, file, &expectation)?
-            } else {
-                workflow::preview_trust(&policy, &tool, file, &expectation)?
+            let preview = match confirm {
+                Some(previewed) => {
+                    workflow::import_trust(&policy, &tool, file, &expectation, previewed)?
+                }
+                None => workflow::preview_trust(&policy, &tool, file, &expectation)?,
             };
             Ok(Output::Trust(preview))
         }

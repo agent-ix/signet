@@ -64,7 +64,7 @@ Pre: TrustGuard
 
 | State | Description |
 |---|---|
-| absent | Neither file exists; the directory is fresh |
+| absent | Neither file exists. A trust import also requires the directory to be fresh: missing, or holding nothing it would not leave (FR-014-AC-2) |
 | incomplete | Exactly an allowed-signers file exists; only the publication or the trust import whose intent it matches may finish it |
 | configured | A signer policy, digest-bound; authorizes signing, publication checks, verification and acceptance |
 | verifier | A verifier policy, digest-bound; authorizes verification and acceptance only |

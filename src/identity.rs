@@ -17,6 +17,8 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 const ALLOWED_SIGNERS: &str = "allowed-signers";
 const SIGNER_RECORD: &str = "enrollment.json";
 const VERIFIER_RECORD: &str = "trusted-signer.json";
+/// The file the directory's writers lock.
+const LOCK: &str = "lock";
 /// The only public key record a native identity may hold.
 const NATIVE_KEY_NAME: &[u8] = b"sk-ecdsa-sha2-nistp256@openssh.com";
 
@@ -340,6 +342,7 @@ impl LocalPolicy {
             return Ok(false);
         }
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        self.only_import_files()?;
         let record =
             serde_json::to_vec_pretty(public).map_err(Error::json_at(ErrorLayer::Policy))?;
         self.pair(
@@ -348,9 +351,35 @@ impl LocalPolicy {
             write_missing,
         )
     }
+    /// A trust import takes a fresh directory, or one holding only what an
+    /// import leaves: the two files, whose bytes [`Self::pair`] compares, the
+    /// lock, and a staged file of a stopped write.
+    #[implements("FR-014-AC-2", "FR-014-AC-4")]
+    fn only_import_files(&self) -> Result<()> {
+        let storage = Error::io_at(ErrorLayer::Policy);
+        for entry in std::fs::read_dir(&self.directory).map_err(&storage)? {
+            let entry = entry.map_err(&storage)?;
+            let name = entry.file_name();
+            let staged = name
+                .to_str()
+                .is_some_and(|name| name.starts_with(crate::session::STAGED_PREFIX));
+            let ours = staged
+                || [ALLOWED_SIGNERS, VERIFIER_RECORD, LOCK]
+                    .iter()
+                    .any(|expected| name == *expected);
+            if !ours || !entry.file_type().map_err(&storage)?.is_file() {
+                return Err(Error::new(
+                    ErrorCode::Artifact,
+                    ErrorLayer::Policy,
+                    "the directory holds other files; import into a new or empty one",
+                ));
+            }
+        }
+        Ok(())
+    }
     /// The lock under which the directory's files are written.
     pub(crate) fn exclusive(&self) -> Result<crate::session::FileLock> {
-        crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)
+        crate::session::lock_file(&self.directory.join(LOCK), ErrorLayer::Policy)
     }
     fn pair(&self, allowed: &[u8], record: (&str, &[u8]), write_missing: bool) -> Result<bool> {
         let mut missing = Vec::new();

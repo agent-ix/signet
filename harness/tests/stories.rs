@@ -403,7 +403,7 @@ fn hand_over(companion: bool) {
     assert_eq!(preview["imported"], false);
     assert!(!policy.exists());
     let mut confirmed = arguments.clone();
-    confirmed.push("--confirm");
+    confirmed.extend(["--confirm", preview["digest"].as_str().unwrap()]);
     let imported = answered(&receiver, &confirmed);
     assert_eq!(imported["imported"], true);
     assert_eq!(

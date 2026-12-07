@@ -15,7 +15,7 @@ use ix_signet::acceptance::PolicySources;
 use ix_signet::enrollment::{EnrollmentRoute, PublicEnrollment};
 use ix_signet::identity::{LocalPolicy, PolicyState};
 use ix_signet::keys::{default_class, SignerMode};
-use ix_signet::statement::{Response, SignatureEntry, MAX_INPUT};
+use ix_signet::statement::{digest, Response, SignatureEntry, MAX_INPUT};
 use ix_signet::workflow::{self, Expectation, Receipt, Receiving};
 use ix_signet::{session, Error, ErrorCode, ErrorLayer};
 use ix_trace_rs::trace;
@@ -45,6 +45,11 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     found
+}
+
+/// The digest a preview of these bytes would show.
+fn previewed(file: &Path) -> String {
+    digest(&std::fs::read(file).unwrap())
 }
 
 /// An approver with a software signer and its exported public enrollment.
@@ -80,7 +85,14 @@ impl HandOver {
         LocalPolicy::new(&self.base.join(name))
     }
     fn import(&self, policy: &LocalPolicy, file: &Path) -> ix_signet::Result<()> {
-        workflow::import_trust(policy, &self.approver.tool, file, &self.expectation()).map(drop)
+        workflow::import_trust(
+            policy,
+            &self.approver.tool,
+            file,
+            &self.expectation(),
+            &previewed(file),
+        )
+        .map(drop)
     }
     /// A copy of the exported file with one value replaced.
     fn changed(&self, name: &str, change: impl FnOnce(&mut Value)) -> PathBuf {
@@ -187,11 +199,13 @@ fn import_writes_a_verifier_policy() {
     assert!(key.promise.contains("no user presence"), "{}", key.promise);
     assert!(key.promise.contains("declaration"), "{}", key.promise);
 
+    assert_eq!(preview.digest, previewed(&hand.file));
     let imported = workflow::import_trust(
         &receiver,
         &hand.approver.tool,
         &hand.file,
         &hand.expectation(),
+        &preview.digest,
     )
     .unwrap();
     assert!(imported.imported);
@@ -248,7 +262,13 @@ fn a_mismatch_writes_nothing() {
     ] {
         for result in [
             workflow::preview_trust(&receiver, &hand.approver.tool, &hand.file, &expectation),
-            workflow::import_trust(&receiver, &hand.approver.tool, &hand.file, &expectation),
+            workflow::import_trust(
+                &receiver,
+                &hand.approver.tool,
+                &hand.file,
+                &expectation,
+                &previewed(&hand.file),
+            ),
         ] {
             assert_eq!(kind(result), IDENTITY);
         }
@@ -268,7 +288,8 @@ fn a_mismatch_writes_nothing() {
             &receiver,
             &hand.approver.tool,
             &stated,
-            &expectation
+            &expectation,
+            &previewed(&stated),
         )),
         IDENTITY
     );
@@ -400,7 +421,8 @@ fn expectations_must_name_every_key_and_no_other() {
             &receiver,
             &hand.approver.tool,
             &hand.file,
-            &extra
+            &extra,
+            &previewed(&hand.file),
         )),
         IDENTITY
     );
@@ -448,11 +470,94 @@ fn expectations_must_name_every_key_and_no_other() {
                 &receiver,
                 &hand.approver.tool,
                 &file,
-                &expectation
+                &expectation,
+                &previewed(&file),
             )),
             refused,
             "{file:?}"
         );
     }
     assert!(!receiver.directory().exists());
+}
+
+/// PM-249: the file is replaced between the preview and the confirmation by one
+/// that passes every other check. Only the previewed bytes are written.
+#[test]
+#[trace("FR-014-AC-5", "FR-014-AC-2")]
+fn a_file_changed_since_the_preview_writes_nothing() {
+    let hand = HandOver::new();
+    let receiver = hand.receiver("receiver");
+    let preview = || {
+        workflow::preview_trust(
+            &receiver,
+            &hand.approver.tool,
+            &hand.file,
+            &hand.expectation(),
+        )
+        .unwrap()
+    };
+    let shown = preview();
+    rename_principal(&hand.file, "intruder");
+    // The replacement is a valid file for the same keys.
+    assert_eq!(preview().principal, "intruder");
+    let result = workflow::import_trust(
+        &receiver,
+        &hand.approver.tool,
+        &hand.file,
+        &hand.expectation(),
+        &shown.digest,
+    );
+    assert_eq!(kind(result), IDENTITY);
+    assert!(!receiver.directory().exists());
+}
+
+/// Rewrite a public enrollment for another principal, keys unchanged.
+fn rename_principal(file: &Path, principal: &str) {
+    let text = std::fs::read_to_string(file).unwrap();
+    let mut document: Value = serde_json::from_str(&text).unwrap();
+    let line = document["keys"][0]["allowed_signers_line"]
+        .as_str()
+        .unwrap()
+        .replacen("operator", principal, 1);
+    document["keys"][0]["allowed_signers_line"] = json!(line);
+    document["principal"] = json!(principal);
+    std::fs::write(file, serde_json::to_vec(&document).unwrap()).unwrap();
+}
+
+/// PM-250: a directory that holds anything an import does not leave is refused
+/// untouched; an empty one and a stopped import's leftovers are not.
+#[test]
+#[trace("FR-014-AC-2", "FR-014-AC-4")]
+fn only_a_fresh_or_partly_imported_directory_is_taken() {
+    let hand = HandOver::new();
+    let private = |policy: &LocalPolicy| {
+        session::private_dir(policy.directory(), ErrorLayer::Policy).unwrap();
+    };
+    let used = hand.receiver("used");
+    private(&used);
+    std::fs::write(used.directory().join("known_hosts"), "unrelated").unwrap();
+    let nested = hand.receiver("nested");
+    private(&nested);
+    std::fs::create_dir(nested.directory().join("lock")).unwrap();
+    // A finished import beside a file added later.
+    let added = hand.receiver("added");
+    hand.import(&added, &hand.file).unwrap();
+    std::fs::write(added.directory().join("notes"), "unrelated").unwrap();
+    for policy in [&used, &nested, &added] {
+        let before = contents(policy.directory());
+        assert_eq!(kind(hand.import(policy, &hand.file)), DIFFERS);
+        assert_eq!(contents(policy.directory()), before);
+    }
+
+    let empty = hand.receiver("empty");
+    private(&empty);
+    hand.import(&empty, &hand.file).unwrap();
+    assert!(matches!(empty.observe(), PolicyState::Verifier(_)));
+    // What a killed writer leaves: the first file, the lock and a staged file.
+    let stopped = hand.receiver("stopped");
+    hand.import(&stopped, &hand.file).unwrap();
+    std::fs::remove_file(stopped.directory().join("trusted-signer.json")).unwrap();
+    std::fs::write(stopped.directory().join(".signet-staged-killed"), "half").unwrap();
+    hand.import(&stopped, &hand.file).unwrap();
+    assert!(matches!(stopped.observe(), PolicyState::Verifier(_)));
 }

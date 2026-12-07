@@ -736,6 +736,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> 
     })?;
     sync_directory(parent, layer)
 }
+/// Name prefix of a staged file; one remains only if its writer was killed.
+pub(crate) const STAGED_PREFIX: &str = ".signet-staged-";
 /// A synced private temporary file beside its destination.
 fn staged<'p>(
     path: &'p Path,
@@ -747,7 +749,10 @@ fn staged<'p>(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(Error::io_at(layer))?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(STAGED_PREFIX)
+        .tempfile_in(parent)
+        .map_err(Error::io_at(layer))?;
     temporary.write_all(bytes).map_err(Error::io_at(layer))?;
     temporary
         .as_file()

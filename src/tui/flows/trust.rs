@@ -120,7 +120,13 @@ fn receive(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         &["Trust this signer", "Back"],
     ))?;
     let imported = view.progress("Writing the verifier policy…", || {
-        workflow::import_trust(policy, &tool, Path::new(&file), &expectation)
+        workflow::import_trust(
+            policy,
+            &tool,
+            Path::new(&file),
+            &expectation,
+            &preview.digest,
+        )
     })?;
     let mut sections = screens::trust_sections(&imported);
     sections.push(Section::Note(

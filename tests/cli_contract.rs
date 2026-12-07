@@ -463,7 +463,22 @@ fn trust_commands_and_reevaluation_report_payload_and_refusal() {
     assert_eq!(preview["keys"][0]["tier"], "classical_256");
     assert!(preview["keys"][0]["promise"].is_string());
     assert!(!verifier.exists());
-    let confirmed: Vec<&str> = import.iter().copied().chain(["--confirm"]).collect();
+    let digest = preview["digest"].as_str().unwrap();
+    let confirmed: Vec<&str> = import
+        .iter()
+        .copied()
+        .chain(["--confirm", digest])
+        .collect();
+    // The file is exchanged after the preview for one that passes every other
+    // check, then put back.
+    let original = std::fs::read_to_string(&public).unwrap();
+    std::fs::write(&public, original.replace("operator", "intruder")).unwrap();
+    let (code, written, diagnostic) = answered(&home, &confirmed);
+    assert_ne!(code, 0);
+    assert_eq!(written, None);
+    assert_eq!(named(&diagnostic), pair("identity", "identity"));
+    assert!(!verifier.exists());
+    std::fs::write(&public, original).unwrap();
     let (code, written, _) = answered(&home, &confirmed);
     assert_eq!(code, 0);
     assert_eq!(written.unwrap()["imported"], true);

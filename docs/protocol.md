@@ -60,7 +60,7 @@ Saved session records and the evidence export carry version 2; no other version 
 
 `signet verify --response <file> --audience <name>` accepts a Response; `signet reevaluate` takes the same inputs and accepts and consumes nothing.
 
-`signet trust export --output <file>` writes the public form of a signer policy, with no local path. `signet trust import --file <file> --fingerprint <sha256> --mode <mode> --class <class>`, with `--companion-fingerprint` for a companion, shows what the file would trust and writes nothing; `--confirm` writes the verifier policy. Obtain the expected values apart from the file. A verifier policy verifies and never signs.
+`signet trust export --output <file>` writes the public form of a signer policy, with no local path. `signet trust import --file <file> --fingerprint <sha256> --mode <mode> --class <class>`, with `--companion-fingerprint` for a companion, shows what the file would trust, with the file's digest, and writes nothing; `--confirm <digest>` writes the verifier policy from exactly those bytes, into a new or empty directory. Obtain the expected values apart from the file. A verifier policy verifies and never signs.
 
 ## Command line and terminal view
 

@@ -973,7 +973,11 @@ fn trust_import_stopped_at_any_write_is_completed_by_repeating_it() {
     let mut incomplete = 0;
     for write in 0.. {
         let receiver = LocalPolicy::new(&approver.base.join(format!("receiver-{write}")));
-        let import = || import_trust(&receiver, &approver.tool, &file, &expecting(&fingerprint));
+        let previewed = crate::statement::digest(&std::fs::read(&file).unwrap());
+        let import = || {
+            let expected = expecting(&fingerprint);
+            import_trust(&receiver, &approver.tool, &file, &expected, &previewed)
+        };
         fault::fail_from(write);
         let result = import();
         fault::clear();

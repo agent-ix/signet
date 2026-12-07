@@ -536,6 +536,7 @@ fn a_refused_action_shows_the_core_code_and_layer() {
             declared_class: ix_signet::openssh::AuthenticatorClass::Software,
             companion_fingerprint: None,
         },
+        &ix_signet::statement::digest(&std::fs::read(&public).unwrap()),
     )
     .unwrap();
     let before = snapshot(&home);
@@ -628,4 +629,47 @@ fn ctrl_c_leaves_from_every_reading_state_and_changes_nothing() {
             "{state}"
         );
     }
+}
+
+/// PM-249 from the view: a file replaced while the preview is on screen is not
+/// written.
+#[test]
+#[trace("FR-014-AC-5")]
+fn a_file_swapped_under_the_confirmation_is_refused() {
+    let fixture = common::Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    let base = home.parent().unwrap();
+    let public = base.join("public.json");
+    ix_signet::workflow::export_trust(&fixture.policy, &public).unwrap();
+    let policy = base.join("receiver");
+    let arguments = ["--policy", policy.to_str().unwrap()];
+    let mut view = ViewDriver::launch(SIGNET, &home, &arguments);
+    view.see("Not configured");
+    // Trust is six rows below Enroll.
+    view.send("jjjjjj\r");
+    view.step("Hand a public enrollment over", "j\r");
+    view.step(
+        "Public enrollment file path",
+        &typed(public.to_str().unwrap()),
+    );
+    view.step(
+        "Expected primary fingerprint",
+        &typed(fixture.fingerprint()),
+    );
+    view.step("Expected signer mode", ENTER);
+    view.step("Expected declared class", ENTER);
+    view.step("Is a companion key expected?", ENTER);
+    view.see("Trust these keys");
+    // The same keys for another principal, as an exchanged download would be.
+    let swapped = std::fs::read_to_string(&public)
+        .unwrap()
+        .replace("operator", "intruder");
+    std::fs::write(&public, swapped).unwrap();
+    view.send(ENTER);
+    let screen = view.see("identity/identity: ");
+    assert!(screen.contains("not the one previewed"), "{screen}");
+    view.send(ESCAPE);
+    assert!(view.ended());
+    assert!(!policy.exists());
 }

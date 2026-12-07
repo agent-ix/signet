@@ -240,6 +240,8 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-186 | - existing content differs | damaged or unchanged | artifact/policy | unchanged | fresh directory | TrustGuard | FR-014-AC-4 | U |
 | PM-187 | - signing, enrollment or publication with a verifier policy | unchanged | policy/policy | unchanged | select a signer policy | offered_home | FR-014-AC-3 | U |
 | PM-188 | + trust import of a dual public enrollment with an expectation for each key | verifier | - | verifier pair | verify responses | TrustGuard | FR-014-AC-2, FR-015-AC-6 | D |
+| PM-249 | - the file changed between the preview and the confirmation | unchanged | identity/identity | nothing | preview it again | previewed digest | FR-014-AC-5 | U |
+| PM-250 | - the directory holds an entry an import does not leave | unchanged | artifact/policy | unchanged | new or empty directory | TrustGuard | FR-014-AC-2 | U |
 | PM-189 | - expectation missing for a key, an extra expectation, or a never-sole primary without a companion | absent | identity/identity or invalid/request | nothing | obtain the right file or fingerprints | TrustGuard | FR-014-AC-2, FR-015-AC-2 | U |
 | PM-223 | - Request or Response of a version other than 2 | refused | invalid/request | unchanged | new request | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
 | PM-240 | - enrollment, public enrollment or shared metadata in a policy directory of a version other than 2 | refused | policy/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-005-AC-3 | U |

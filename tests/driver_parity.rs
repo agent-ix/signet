@@ -153,6 +153,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
 
     // Another fingerprint than the file's.
     let other = format!("SHA256:{}", "A".repeat(43));
+    let previewed = ix_signet::statement::digest(&std::fs::read(&public).unwrap());
     let pair = command_line(
         &home,
         &[
@@ -169,6 +170,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
             "--class",
             "software",
             "--confirm",
+            &previewed,
         ],
     );
     assert_eq!(pair, "identity/identity");

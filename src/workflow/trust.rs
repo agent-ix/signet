@@ -18,6 +18,7 @@ use crate::identity::{IdentityPolicy, LocalPolicy, PolicyState};
 use crate::keys::{required_flags, KeyRole, KeyType, SignerMode, Tier};
 use crate::openssh::OpenSsh;
 use crate::session::{private_dir, read_bounded, HomeOperation};
+use crate::statement::digest;
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// The public facts of a policy's signer, from either policy form. A requester
@@ -92,6 +93,8 @@ pub struct TrustPreview {
     pub principal: String,
     /// The keys in signing order.
     pub keys: Vec<TrustedKey>,
+    /// SHA-256 of the file's bytes. Confirming an import names it.
+    pub digest: String,
     /// Whether the verifier policy now holds them.
     pub imported: bool,
 }
@@ -116,12 +119,14 @@ fn promise(role: KeyRole, mode: SignerMode) -> String {
 struct Checked {
     public: PublicEnrollment,
     keys: Vec<TrustedKey>,
+    digest: String,
 }
 impl Checked {
     fn preview(self, imported: bool) -> TrustPreview {
         TrustPreview {
             principal: self.public.principal().to_owned(),
             keys: self.keys,
+            digest: self.digest,
             imported,
         }
     }
@@ -183,15 +188,23 @@ fn observed(tool: &OpenSsh, key: &PublicKey) -> Result<()> {
 }
 
 /// Run every check of an import. Writes nothing in the policy directory.
+/// `previewed` is the digest the receiver confirmed: any other bytes refuse.
 #[implements("FR-014-AC-2", "FR-014-AC-4", "FR-014-AC-5", "FR-012-AC-4")]
 fn check(
     policy: &LocalPolicy,
     tool: &OpenSsh,
     file: &Path,
     expectation: &Expectation<'_>,
+    previewed: Option<&str>,
 ) -> Result<Checked> {
     require_home(policy, HomeOperation::TrustImport)?;
     let bytes = read_bounded(file, ErrorLayer::Request)?;
+    let digest = digest(&bytes);
+    if previewed.is_some_and(|previewed| previewed != digest) {
+        return Err(mismatch(
+            "the file is not the one previewed; preview it again",
+        ));
+    }
     let public = PublicEnrollment::decode(&bytes).map_err(|error| error.at(ErrorLayer::Request))?;
     expected(&public, expectation)?;
     let keys = public
@@ -211,7 +224,11 @@ fn check(
         })
         .collect::<Result<Vec<_>>>()?;
     policy.trusted_files(&public, false)?;
-    Ok(Checked { public, keys })
+    Ok(Checked {
+        public,
+        keys,
+        digest,
+    })
 }
 
 /// What an import of `file` would trust, after every check; writes nothing.
@@ -222,19 +239,22 @@ pub fn preview_trust(
     file: &Path,
     expectation: &Expectation<'_>,
 ) -> Result<TrustPreview> {
-    Ok(check(policy, tool, file, expectation)?.preview(false))
+    Ok(check(policy, tool, file, expectation, None)?.preview(false))
 }
 
-/// Make the verifier policy of a confirmed public enrollment. Repeating it
-/// writes only what is missing; different content is never overwritten.
+/// Make the verifier policy of a confirmed public enrollment. `previewed` is
+/// [`TrustPreview::digest`] of what the receiver confirmed, so only those bytes
+/// are written. Repeating it writes only what is missing; different content is
+/// never overwritten.
 #[implements("FR-014-AC-2", "FR-014-AC-4", "FR-004-AC-17")]
 pub fn import_trust(
     policy: &LocalPolicy,
     tool: &OpenSsh,
     file: &Path,
     expectation: &Expectation<'_>,
+    previewed: &str,
 ) -> Result<TrustPreview> {
-    let checked = check(policy, tool, file, expectation)?;
+    let checked = check(policy, tool, file, expectation, Some(previewed))?;
     private_dir(policy.directory(), ErrorLayer::Policy)?;
     {
         let _lock = policy.exclusive()?;
