@@ -221,6 +221,9 @@ pub struct OpenSsh {
     output_limit: u64,
     deadline: Option<Instant>,
     wait_limit: Duration,
+    /// Routes a unit test declares capable without a provider.
+    #[cfg(test)]
+    pub(crate) granted: Vec<(KeyType, crate::keys::SignerMode)>,
 }
 #[cfg(feature = "runtime")]
 impl OpenSsh {
@@ -247,6 +250,8 @@ impl OpenSsh {
             output_limit: 1_048_576,
             deadline: None,
             wait_limit: Duration::from_secs(120),
+            #[cfg(test)]
+            granted: Vec::new(),
         })
     }
     /// Constrain noninteractive children for an embedding consumer or deterministic test.

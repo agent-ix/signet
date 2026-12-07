@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use super::lifecycle::{EnrollStage, SignStage, Stage};
 use super::record::{
-    attempt_request, attempt_signature, key_artifact, OperatorAction, SessionRecord, Work,
-    SESSION_VERSION,
+    attempt_request, attempt_signature, key_artifact, Evidence, OperatorAction, Report,
+    SessionRecord, Work, SESSION_VERSION,
 };
 use crate::identity::{LocalPolicy, PolicyState};
 use crate::keys::KeyRole;
@@ -362,6 +362,7 @@ impl Session {
     #[implements("FR-004-AC-1", "FR-004-AC-17", "NFR-001-AC-1")]
     pub(crate) fn create(root: &Path, mut record: SessionRecord) -> Result<Self> {
         private_dir(root, ErrorLayer::Session)?;
+        record.require_initial()?;
         record.refresh_artifacts();
         record.validate()?;
         let name = record.session_id.to_string();
@@ -379,12 +380,9 @@ impl Session {
     /// Apply one change and save it. A refused or failed change leaves the
     /// checkpoint, in memory and on disk, as it was.
     #[implements("FR-004-AC-1", "FR-004-AC-8", "FR-004-AC-11", "FR-013-AC-2")]
-    pub(crate) fn commit(
-        &mut self,
-        change: impl FnOnce(&mut SessionRecord) -> Result<()>,
-    ) -> Result<()> {
+    pub(crate) fn commit(&mut self, evidence: impl Evidence) -> Result<()> {
         let mut next = self.checkpoint.clone();
-        change(&mut next.record)?;
+        evidence.record(&mut next.record)?;
         if next.record == self.checkpoint.record {
             return Ok(());
         }
@@ -398,7 +396,7 @@ impl Session {
     /// Record a bounded operator report without changing observed evidence.
     #[implements("FR-004-AC-5", "FR-004-AC-20")]
     pub fn report_action(&mut self, action: OperatorAction) -> Result<()> {
-        self.commit(|record| record.report(action))
+        self.commit(Report(action))
     }
     /// Write this attempt's copy of the request, or require it to be exact. An
     /// agent route calls it before its child reads [`Checkpoint::payload_path`].
@@ -781,9 +779,21 @@ pub(crate) fn lock_file_within(path: &Path, layer: ErrorLayer, wait: Duration) -
         }
     }
 }
+/// A lock readers hold together: it excludes only a holder of [`lock_file`].
+#[implements("FR-004-AC-4", "FR-002-AC-2")]
+pub(crate) fn lock_file_shared(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
+    lock(path, layer, File::try_lock_shared)
+}
 /// Kernel lock with no stale PID guessing; released automatically on process exit.
 #[implements("FR-004-AC-4", "FR-002-AC-2")]
 pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
+    lock(path, layer, File::try_lock)
+}
+fn lock(
+    path: &Path,
+    layer: ErrorLayer,
+    take: fn(&File) -> std::result::Result<(), std::fs::TryLockError>,
+) -> Result<FileLock> {
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
     }
@@ -792,7 +802,7 @@ pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
         .truncate(false)
         .open(path)
         .map_err(Error::io_at(layer))?;
-    file.try_lock().map_err(|_| {
+    take(&file).map_err(|_| {
         Error::new(
             ErrorCode::Locked,
             layer,

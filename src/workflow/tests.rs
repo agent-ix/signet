@@ -13,24 +13,21 @@ use ix_trace_rs::trace;
 use uuid::Uuid;
 
 use super::enroll::{
-    begin_generation, create_enrollment, finish_generation, observe_key, record_identity,
-    save_identity, Generation,
+    begin_generation, create_enrollment, finish_generation, record_identity, Generation,
 };
+use super::guards;
 use super::recover::reconcile_at;
 use super::request::{create_request_at, import_request_at};
 use super::sign::{admit, finish_step, retry_at, WorkTicket};
 use super::*;
 use crate::acceptance::ReceiverClock;
 use crate::attempt::{Classifier, FailureClass};
-use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicKey};
-use crate::identity::{IdentityPolicy, ImportedIdentity, LocalPolicy, NativeImport, PolicyState};
+use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest};
+use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport, PolicyState};
 use crate::keys::default_class;
-use crate::openssh::{Flags, KeyUse, Verification};
+use crate::openssh::KeyUse;
 use crate::session::Checkpoint;
-use crate::session::{
-    fault, EnrollStage, EnrollStep, EnrollWork, NativeReference, Session, SessionRecord, SignStep,
-    SignWork, StepKey, Work, SESSION_VERSION,
-};
+use crate::session::{fault, EnrollStage, Session};
 use crate::statement::{Purpose, Request, Statement, StatementFields, PROTOCOL_VERSION};
 
 struct At(u64);
@@ -407,9 +404,8 @@ fn only_the_exact_generated_identity_is_recorded() {
     let mut session = bench.enrollment().unwrap();
     let attempt = bench.begin(&mut session).unwrap();
     bench.generate(&session, &attempt);
-    session
-        .commit(|record| record.child_ended(Some(0), None, true))
-        .unwrap();
+    let ended = guards::generation_ended(&session, exited(0, None)).unwrap();
+    session.commit(ended).unwrap();
     assert_eq!(session.stage(), enrolling(EnrollStage::ObservedSuccess));
     reconcile(&mut session, &bench.tool, &bench.policy).unwrap();
     assert_eq!(session.stage(), enrolling(EnrollStage::ReadyToPublish));
@@ -635,9 +631,8 @@ fn a_ticket_of_a_retried_attempt_completes_nothing() {
     let mut session = signer.session();
     let mut ticket = signer.begin(&mut session).unwrap();
     let under = ticket.session_under_test();
-    under
-        .commit(|record| record.child_ended(None, None, false))
-        .unwrap();
+    let abandoned = guards::abandoned(under).unwrap();
+    under.commit(abandoned).unwrap();
     retry_at(under, &signer.open()).unwrap();
     let before = record(under);
     assert_eq!(refused(signer.finish(ticket, exited(0, None))), INTERRUPTED);
@@ -1048,214 +1043,116 @@ fn an_interrupted_archive_leaves_the_session_live() {
     assert!(!directory.exists());
 }
 
-/// A public identity that no key stands behind, for record-level cases that
-/// need two keys on a build without ML-DSA or the native provider.
-fn synthetic(role: KeyRole, mode: SignerMode, key_type: KeyType, mark: char) -> EnrolledKey {
-    EnrolledKey {
-        public: PublicKey {
-            role,
-            mode,
-            key_type,
-            declared_class: default_class(mode),
-            fingerprint: format!("SHA256:{}A", mark.to_string().repeat(42)),
-            allowed_signers_line: format!("operator synthetic-{mark}"),
-        },
-        handle: PathBuf::from(format!("/synthetic/{mark}")),
-        public_key: PathBuf::from(format!("/synthetic/{mark}.pub")),
-        native_identity: None,
-        passphrase_protected: role == KeyRole::Companion,
-    }
-}
-fn synthetic_record(bench: &Bench, work: Work) -> SessionRecord {
-    SessionRecord {
-        version: SESSION_VERSION,
-        session_id: Uuid::new_v4(),
-        operation_id: Uuid::new_v4(),
-        provenance: provenance(&bench.tool, false),
-        artifacts: Vec::new(),
-        work,
+/// PM-245, for a work ticket: Signet did not run or clamp its child, so the
+/// completion records nothing verified once the window has closed.
+#[test]
+#[trace("FR-004-AC-26", "FR-004-AC-15", "FR-011-AC-2")]
+fn a_work_ticket_completion_after_the_window_records_nothing_verified() {
+    let signer = Signer::new();
+    for guarded in [false, true] {
+        let mut session = signer.session();
+        let payload = session.payload_path();
+        let signature = session.signature_path();
+        let ticket = signer.begin(&mut session).unwrap();
+        assert_eq!(signer.child(&payload), Some(0));
+        let evidence = CompletionEvidence::observed(Some(0));
+        let (tool, policy) = (&signer.bench.tool, &signer.bench.policy);
+        let completed = if guarded {
+            ticket.complete_guarded_at(tool, policy, evidence, &|| Ok(()), &signer.closed())
+        } else {
+            ticket.complete_at(tool, policy, evidence, &signer.closed())
+        };
+        assert_eq!(
+            refused(completed),
+            (ErrorCode::Policy, ErrorLayer::Request),
+            "guarded {guarded}"
+        );
+        assert_eq!(session.stage(), signing(SignStage::ObservedSuccess));
+        assert!(session.record().signing().unwrap().steps[0]
+            .verified
+            .is_none());
+        assert!(signature.exists());
+        assert_eq!(refused(response(&session)), INTERRUPTED);
     }
 }
 
-/// PM-209: a primary step whose child never started returns to
-/// partially_signed under a new operation id, keeping the companion step.
-#[test]
-#[trace("FR-004-AC-16", "FR-004-AC-24", "FR-004-AC-20")]
-fn a_later_step_that_never_started_keeps_the_earlier_one() {
-    let bench = Bench::new();
-    let companion = synthetic(
-        KeyRole::Companion,
-        SignerMode::Software,
-        KeyType::Mldsa44Ed25519,
-        'B',
-    );
-    let primary = synthetic(
-        KeyRole::Primary,
-        SignerMode::YubikeyTouch,
-        KeyType::Ed25519Sk,
-        'C',
-    );
-    let enrollment = Enrollment::new("operator", vec![companion, primary]).unwrap();
-    let statement = Statement::try_from(StatementFields {
-        version: PROTOCOL_VERSION,
-        purpose: Purpose::CliApproval {
-            command: "cargo check".into(),
-            working_directory: "/src".into(),
-        },
-        audience: "local".into(),
-        subject_digest: digest(b"subject"),
-        principal: "operator".into(),
-        signers: enrollment.signers(),
-        request_id: Uuid::new_v4().to_string(),
-        nonce: Some(Uuid::new_v4().to_string()),
-        issued_at: 100,
-        expires_at: Some(200),
-    })
-    .unwrap();
-    let request = Request::new(statement, Profile::FullV2).unwrap();
-    let steps = enrollment
-        .signers()
-        .into_iter()
-        .map(|signer| SignStep {
-            role: signer.role,
-            key_type: signer.key_type,
-            fingerprint: signer.fingerprint,
-            operator_action: OperatorAction::Unknown,
-            verified: None,
-        })
-        .collect();
-    let mut record = synthetic_record(
-        &bench,
-        Work::Sign(Box::new(SignWork {
-            stage: SignStage::NotStarted,
-            request_digest: digest(&request.signing_bytes().unwrap()),
-            request,
-            enrollment,
-            steps,
-            attempt: None,
-        })),
-    );
-    record.begin(OperatorAction::Unknown).unwrap();
-    record.child_ended(Some(0), None, true).unwrap();
-    let verification = Verification {
-        signature_valid: true,
-        principal_trusted: true,
-        fingerprint: Some(record.signing().unwrap().steps[0].fingerprint.clone()),
-        flags: Flags::from_verify_stderr(b""),
-        trust_flags: Flags::from_verify_stderr(b""),
-        check_exit: Some(0),
-        check_stdout: String::new(),
-        check_stderr: String::new(),
-        verify_exit: Some(0),
-        verify_stdout: String::new(),
-        verify_stderr: String::new(),
-    };
-    record
-        .step_verified(digest(b"signature"), verification)
-        .unwrap();
-    assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
-    // Each step keeps its own report.
-    record.report(OperatorAction::Confirmed).unwrap();
-    let operation = record.operation_id;
-    record.begin(OperatorAction::CancelAttempted).unwrap();
-    let reports: Vec<_> = record
-        .signing()
-        .unwrap()
-        .steps
-        .iter()
-        .map(|step| step.operator_action)
-        .collect();
-    assert_eq!(
-        reports,
-        [OperatorAction::Confirmed, OperatorAction::CancelAttempted]
-    );
-    record.not_spawned().unwrap();
-    assert_eq!(record.stage(), signing(SignStage::PartiallySigned));
-    assert_ne!(record.operation_id, operation);
-    assert!(record.signing().unwrap().steps[0].verified.is_some());
-}
+const NATIVE_FINGERPRINT: &str = "SHA256:/7pqKZiMC9mkXN3abor+4e2zWbpSkGi1xUmosuyIrm8";
+const NATIVE_PUBLIC: &[u8] = include_bytes!("../../tests/fixtures/native-p256-sk.pub");
 
-/// PM-036 and PM-197: the planned native identity, observed from its public
-/// file, is saved by import after the companion step. The end-to-end success
-/// needs the macOS provider and is a qualification row.
-#[test]
-#[trace("FR-005-AC-14", "FR-015-AC-3")]
-fn an_imported_native_identity_completes_a_dual_enrollment() {
-    const FINGERPRINT: &str = "SHA256:/7pqKZiMC9mkXN3abor+4e2zWbpSkGi1xUmosuyIrm8";
-    let bench = Bench::new();
-    let handle = bench.base.join("handle");
-    let public = bench.base.join("handle.pub");
+fn native_plan() -> EnrollmentPlan {
+    EnrollmentPlan::admit(
+        "operator",
+        [
+            KeyRequest {
+                role: KeyRole::Companion,
+                mode: SignerMode::Software,
+                declared_class: default_class(SignerMode::Software),
+                key_type: Some(KeyType::Mldsa44Ed25519),
+            },
+            KeyRequest::primary(SignerMode::MacosNative),
+        ],
+    )
+    .unwrap()
+}
+/// A handle no key stands behind and the public fixture beside it.
+fn native_files(base: &Path) -> (PathBuf, PathBuf) {
+    let handle = base.join("handle");
+    let public = base.join("handle.pub");
     std::fs::write(&handle, b"not a key").unwrap();
+    std::fs::write(&public, NATIVE_PUBLIC).unwrap();
+    (handle, public)
+}
+
+/// PM-037: a native identity that is not exactly the selected one leaves no
+/// session.
+#[test]
+#[trace("FR-005-AC-15", "FR-005-AC-13")]
+fn a_native_import_that_does_not_match_creates_no_session() {
+    let mut bench = Bench::new();
+    bench.tool.granted = vec![
+        (KeyType::Mldsa44Ed25519, SignerMode::Software),
+        (KeyType::EcdsaSk, SignerMode::MacosNative),
+    ];
+    let (handle, public) = native_files(&bench.base);
+    let create = |fingerprint: &str| {
+        create_enrollment(
+            &bench.root,
+            &bench.tool,
+            &native_plan(),
+            &bench.policy,
+            Some(&NativeImport {
+                handle: &handle,
+                public_key: &public,
+                identity_reference: "native-reference",
+                expected_fingerprint: fingerprint,
+            }),
+            || Ok(()),
+        )
+    };
+    let identity = (ErrorCode::Identity, ErrorLayer::Identity);
+    let none = |result: Result<Session>| {
+        assert_eq!(refused(result), identity);
+        assert!(list(&bench.root).unwrap().is_empty());
+    };
+    none(create("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
     std::fs::write(
         &public,
-        include_bytes!("../../tests/fixtures/native-p256-sk.pub"),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBd4cZWKfQ3q1j1lZfqkDhPUVQpU0V0S7cHjzYk3a7pQ\n",
     )
     .unwrap();
-    let companion = synthetic(
-        KeyRole::Companion,
-        SignerMode::Software,
-        KeyType::Mldsa44Ed25519,
-        'B',
-    );
-    let step = |key: &EnrolledKey| EnrollStep {
-        role: key.public.role,
-        mode: key.public.mode,
-        key_type: key.public.key_type,
-        declared_class: key.public.declared_class,
-        import: None,
-        operator_action: OperatorAction::Unknown,
-        identity: None,
-    };
-    let mut native = step(&synthetic(
-        KeyRole::Primary,
-        SignerMode::MacosNative,
-        KeyType::EcdsaSk,
-        'C',
-    ));
-    native.import = Some(NativeReference {
-        handle: handle.clone(),
-        public_key: public.clone(),
-        identity_reference: "native-reference".into(),
-        fingerprint: FINGERPRINT.into(),
-    });
-    let record = synthetic_record(
-        &bench,
-        Work::Enroll(Box::new(EnrollWork {
-            stage: EnrollStage::NotStarted,
-            principal: "operator".into(),
-            steps: vec![step(&companion), native.clone()],
-            attempt: None,
-            publication: None,
-        })),
-    );
-    let mut session = Session::create(&bench.root, record).unwrap();
-    session
-        .commit(|record| record.begin(OperatorAction::Unknown))
-        .unwrap();
-    session
-        .commit(|record| record.child_ended(Some(0), None, true))
-        .unwrap();
-    let found = StepKey {
-        public_key_digest: digest(b"companion"),
-        key: companion,
-    };
-    save_identity(&mut session, found, false).unwrap();
-    assert_eq!(session.stage(), enrolling(EnrollStage::PartiallyEnrolled));
+    none(create(NATIVE_FINGERPRINT));
+    std::fs::write(&public, NATIVE_PUBLIC).unwrap();
+    std::fs::remove_file(&handle).unwrap();
+    std::os::unix::fs::symlink(&public, &handle).unwrap();
+    none(create(NATIVE_FINGERPRINT));
 
-    let observed = ImportedIdentity::observe(
-        &bench.tool,
-        &NativeImport {
-            handle: &handle,
-            public_key: &public,
-            identity_reference: "native-reference",
-            expected_fingerprint: FINGERPRINT,
-        },
-    )
-    .unwrap();
-    let found = observe_key(&bench.tool, "operator", &native, observed.into_parts()).unwrap();
-    save_identity(&mut session, found, true).unwrap();
-    assert_eq!(session.stage(), enrolling(EnrollStage::ReadyToPublish));
+    std::fs::remove_file(&handle).unwrap();
+    std::fs::write(&handle, b"not a key").unwrap();
+    let session = create(NATIVE_FINGERPRINT).unwrap();
+    assert_eq!(session.stage(), enrolling(EnrollStage::NotStarted));
 }
+
+mod image;
 
 /// What a child left that cannot be read is the artifact's or identity's
 /// fault, never a storage fault.

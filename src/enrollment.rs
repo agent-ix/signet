@@ -108,8 +108,9 @@ impl EnrollmentPlan {
                     == CompanionRule::Required;
             if platform {
                 lines.push(format!(
-                    "this primary key is tier {tier}: it needs a companion key, and a verifier \
-                     policy may grade it alone as below policy"
+                    "this primary key is tier {tier}: it needs a companion key. Alone it is \
+                     incomplete, and a verifier policy may also require a signature stronger \
+                     than 256 bits"
                 ));
             }
         }

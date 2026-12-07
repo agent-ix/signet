@@ -4,7 +4,7 @@
 //! Keyboard-driven local workflow; OpenSSH exclusively owns secret prompts.
 use std::io::{self, Stdout};
 use std::path::Path;
-use std::sync::{atomic::AtomicBool, mpsc, Arc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::{
@@ -23,6 +23,7 @@ use crate::capability::KeyCapability;
 use crate::enrollment::{EnrollmentPlan, KeyRequest};
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport};
+use crate::interrupt::SurviveInterrupt;
 use crate::keys::{CompanionRule, KeyRole, SignerMode};
 use crate::openssh::{AuthenticatorClass, OpenSsh};
 use crate::replay::ReplayStore;
@@ -67,38 +68,26 @@ type FlowResult<T> = std::result::Result<T, FlowError>;
 pub struct TerminalOwner {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     active: bool,
-    signal: signal_hook::SigId,
+    _survive: SurviveInterrupt,
     clock: AnimationClock,
 }
 impl TerminalOwner {
     /// Enter alternate-screen/raw mode, retaining a restoration guard.
     #[implements("FR-007-AC-8")]
     pub fn enter() -> Result<Self> {
-        let signal = signal_hook::flag::register(
-            signal_hook::consts::SIGINT,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .map_err(|_| {
-            Error::new(
-                ErrorCode::Terminal,
-                ErrorLayer::Terminal,
-                "cannot install terminal cancellation guard",
-            )
-        })?;
+        let survive = SurviveInterrupt::hold()?;
         if let Err(error) = terminal::enable_raw_mode() {
-            signal_hook::low_level::unregister(signal);
             return Err(terminal_error(error));
         }
         if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, cursor::Hide) {
             let _ = terminal::disable_raw_mode();
-            signal_hook::low_level::unregister(signal);
             return Err(terminal_error(error));
         }
         match Terminal::new(CrosstermBackend::new(io::stdout())) {
             Ok(terminal) => Ok(Self {
                 terminal,
                 active: true,
-                signal,
+                _survive: survive,
                 clock: AnimationClock {
                     last: Instant::now(),
                 },
@@ -106,7 +95,6 @@ impl TerminalOwner {
             Err(error) => {
                 let _ = terminal::disable_raw_mode();
                 let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
-                signal_hook::low_level::unregister(signal);
                 Err(terminal_error(error))
             }
         }
@@ -309,7 +297,6 @@ impl Drop for TerminalOwner {
                 cursor::Show
             );
         }
-        signal_hook::low_level::unregister(self.signal);
     }
 }
 fn terminal_error(_: io::Error) -> Error {

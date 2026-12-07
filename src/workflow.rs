@@ -24,6 +24,7 @@ use crate::statement::{digest, render, Profile, Response, SignatureEntry, MAX_SI
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod enroll;
+pub(crate) mod guards;
 mod publish;
 mod recover;
 mod request;
@@ -86,8 +87,8 @@ pub struct SetupReport {
 /// Strength statement of the native route and the hardware declarations that
 /// share it.
 const NATIVE_REQUIRES: &str = "macos_native, macos_se_biometric and windows_hello_tpm keys are \
-    tier classical_256: each needs a post-quantum companion key, and a verifier policy may grade \
-    one alone as below policy";
+    tier classical_256: each needs a post-quantum companion key, alone it is incomplete, and a \
+    verifier policy may also require a signature stronger than 256 bits";
 #[implements("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17")]
 fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteReport> {
     let assessed = tool.assess(key_type, mode)?;

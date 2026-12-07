@@ -439,6 +439,19 @@ impl SignerCapability {
     }
 }
 
+#[cfg(test)]
+impl SignerCapability {
+    /// The capability of a route [`OpenSsh::granted`] names.
+    fn granted(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Self {
+        Self {
+            keygen: tool.path().to_owned(),
+            mode,
+            key_type,
+            provider: Provider::NotNeeded,
+        }
+    }
+}
+
 /// The observed answer for one route, with what it lacks.
 #[derive(Debug)]
 pub struct Assessment {
@@ -589,6 +602,10 @@ impl OpenSsh {
         key_type: KeyType,
         mode: SignerMode,
     ) -> Result<SignerCapability> {
+        #[cfg(test)]
+        if self.granted.contains(&(key_type, mode)) {
+            return Ok(SignerCapability::granted(self, key_type, mode));
+        }
         self.assess(key_type, mode)?.admit()
     }
     /// A bounded child's result, or none when the child gave no answer within

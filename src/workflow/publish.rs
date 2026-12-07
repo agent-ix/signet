@@ -4,13 +4,11 @@
 //! Publishing a complete enrollment into a digest-bound signer policy.
 use ix_trace_rs::implements;
 
-use super::{enroll::require_fresh, same_tool};
+use super::{guards, same_tool};
 use crate::enrollment::Enrollment;
 use crate::identity::{check_identity, LocalPolicy};
 use crate::openssh::OpenSsh;
-use crate::session::{
-    lifecycle, lock_file, private_dir, Operation, PublicationIntent, Session, SessionRecord,
-};
+use crate::session::{lifecycle, lock_file, private_dir, Operation, Session};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Commit every recorded identity to a new digest-bound local policy, or finish
@@ -46,32 +44,16 @@ pub fn publish_enrollment(
             "not every planned key is recorded",
         )
     })?;
-    let intended = work.publication.clone();
     session.check_artifacts()?;
     check_identity(&enrollment, tool)?;
     private_dir(policy.directory(), ErrorLayer::Policy)?;
     let _lock = lock_file(&policy.directory().join("lock"), ErrorLayer::Policy)?;
     let directory =
         std::fs::canonicalize(policy.directory()).map_err(Error::io_at(ErrorLayer::Policy))?;
-    match intended {
-        Some(intent) if intent.directory != directory => {
-            return Err(Error::new(
-                ErrorCode::Identity,
-                ErrorLayer::Policy,
-                "publication target cannot change",
-            ));
-        }
-        Some(_) => {}
-        None => {
-            require_fresh(policy)?;
-            let intent = PublicationIntent {
-                directory,
-                allowed_signers_digest: enrollment.allowed_signers_digest().to_owned(),
-            };
-            session.commit(|record| record.begin_publish(intent))?;
-        }
+    if let Some(admitted) = guards::publish_admitted(session, policy, directory, &enrollment)? {
+        session.commit(admitted)?;
     }
-    policy.intended_files(&enrollment, true)?;
-    session.commit(|record: &mut SessionRecord| record.published(true))?;
+    let published = guards::published(session, policy, &enrollment, true)?;
+    session.commit(published)?;
     Ok(enrollment)
 }

@@ -24,6 +24,8 @@ pub mod error;
 pub mod grading;
 #[cfg(feature = "runtime")]
 pub mod identity;
+#[cfg(feature = "cli")]
+pub mod interrupt;
 pub mod keys;
 pub mod openssh;
 #[cfg(feature = "runtime")]

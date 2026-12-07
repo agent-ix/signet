@@ -90,15 +90,12 @@ fn one_request_has_one_signing_session() {
     for result in results {
         match result {
             Ok(stage) => assert_eq!(stage, Stage::Sign(SignStage::NotStarted)),
-            // A loser is stopped by the claim, or earlier by the held policy lock.
-            Err(refused) => assert!(
-                [
-                    (ErrorCode::Interrupted, ErrorLayer::Session),
-                    (ErrorCode::Locked, ErrorLayer::Policy)
-                ]
-                .contains(&kind(&refused)),
-                "{refused:?}"
-            ),
+            Err(refused) => {
+                assert_eq!(
+                    kind(&refused),
+                    (ErrorCode::Interrupted, ErrorLayer::Session)
+                )
+            }
         }
     }
     let second = fixture.import(statement).map(drop).unwrap_err();

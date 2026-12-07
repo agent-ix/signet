@@ -126,7 +126,9 @@ fn the_setup_report_agrees_with_each_local_tool() {
         }
         assert_eq!(report.macos_native.tier, Tier::Classical256);
         assert!(report.macos_native_requires.contains("companion"));
-        assert!(report.macos_native_requires.contains("below policy"));
+        assert!(report
+            .macos_native_requires
+            .contains("alone it is incomplete"));
         compared += 1;
     }
     assert!(compared > 0, "no ssh-keygen with a sibling ssh");
@@ -332,9 +334,9 @@ fn only_generation_import_and_signing_ask_for_a_signer_capability() {
             "src/capability.rs:signer_capability",
             "src/workflow.rs:route",
             "src/workflow/enroll.rs:create_enrollment",
-            "src/workflow/enroll.rs:step_guard",
+            "src/workflow/guards.rs:preflight",
+            "src/workflow/guards.rs:step_guard",
             "src/workflow/request.rs:import_request_at",
-            "src/workflow/sign.rs:preflight",
         ]
     );
 

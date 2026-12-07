@@ -7,15 +7,14 @@ use serde::Serialize;
 
 use super::{
     enroll::record_identity,
-    sign::{require_no_signature, settle, verify_step, Settled},
+    guards::{self, require_no_signature, verify_step},
+    sign::{settle, Settled},
     Refusal, SessionSummary,
 };
 use crate::acceptance::{ReceiverClock, SystemClock};
 use crate::identity::{check_identity, IdentityPolicy, LocalPolicy};
 use crate::openssh::OpenSsh;
-use crate::session::{
-    lifecycle, read_artifact, EnrollStage, Operation, Session, SessionRecord, SignStage, Stage,
-};
+use crate::session::{lifecycle, read_artifact, EnrollStage, Operation, Session, SignStage, Stage};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 fn described<S: serde::Serializer>(
@@ -75,7 +74,8 @@ pub(super) fn reconcile_at(
         session.stage(),
         Stage::Sign(SignStage::AwaitingHuman) | Stage::Enroll(EnrollStage::AwaitingHuman)
     ) {
-        session.commit(|record: &mut SessionRecord| record.child_ended(None, None, false))?;
+        let abandoned = guards::abandoned(session)?;
+        session.commit(abandoned)?;
     }
     let refusal = match session.stage() {
         Stage::Sign(stage) => signing(session, stage, tool, policy, clock)?,
@@ -168,9 +168,9 @@ fn enrolling(session: &mut Session, stage: EnrollStage, tool: &OpenSsh) -> Resul
             if stage == EnrollStage::Publishing {
                 // Never writes policy bytes; an explicit publish does.
                 if let Some(intent) = intent {
-                    let complete =
-                        LocalPolicy::new(&intent.directory).intended_files(&enrollment, false)?;
-                    session.commit(|record: &mut SessionRecord| record.published(complete))?;
+                    let policy = LocalPolicy::new(&intent.directory);
+                    let published = guards::published(session, &policy, &enrollment, false)?;
+                    session.commit(published)?;
                 }
                 return Ok(None);
             }

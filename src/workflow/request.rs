@@ -7,7 +7,7 @@ use std::path::Path;
 use ix_trace_rs::implements;
 use uuid::Uuid;
 
-use super::{provenance, sign::require_open};
+use super::{guards::require_open, provenance};
 use crate::acceptance::{ReceiverClock, SystemClock};
 use crate::identity::{check_identity, IdentityPolicy};
 use crate::keys::SignerMode;

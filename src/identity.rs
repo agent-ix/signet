@@ -386,7 +386,8 @@ impl LocalPolicy {
     fn locked_state(&self) -> Result<PolicyState> {
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)
             .map_err(|_| policy_refusal())?;
-        let _lock = crate::session::lock_file(&self.directory.join("lock"), ErrorLayer::Policy)?;
+        let _lock =
+            crate::session::lock_file_shared(&self.directory.join("lock"), ErrorLayer::Policy)?;
         Ok(self.observe())
     }
     /// The receiver's facts, from either policy form.

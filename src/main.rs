@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
@@ -13,6 +12,7 @@ use ix_cli_kit::{
     exit::Outcome,
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
+use ix_signet::interrupt::SurviveInterrupt;
 use ix_signet::{
     acceptance::{self, AcceptanceVerdict, PolicySources, SystemClock},
     enrollment::{Enrollment, EnrollmentPlan, KeyRequest},
@@ -291,27 +291,6 @@ fn require_terminal(cli: &Cli) -> Result<()> {
         ));
     }
     Ok(())
-}
-/// A terminal interrupt reaches the child; this process survives to record it.
-struct SurviveInterrupt(signal_hook::SigId);
-impl SurviveInterrupt {
-    #[implements("FR-006-AC-7")]
-    fn hold() -> Result<Self> {
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())
-            .map(Self)
-            .map_err(|_| {
-                Error::new(
-                    ErrorCode::Terminal,
-                    ErrorLayer::Terminal,
-                    "cannot install the interrupt guard",
-                )
-            })
-    }
-}
-impl Drop for SurviveInterrupt {
-    fn drop(&mut self) {
-        signal_hook::low_level::unregister(self.0);
-    }
 }
 fn write_output(path: &Option<PathBuf>, value: &impl Serialize) -> Result<()> {
     if let Some(path) = path {

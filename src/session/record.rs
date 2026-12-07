@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Version 2 of the session record: one shape per operation kind, an ordered
-//! step list, and the only functions that move a record between states. Each
-//! takes the evidence its guard produced.
+//! step list, and the only functions that move a record between states. Those
+//! functions are private: a saved record moves only by an [`Evidence`] value a
+//! guard built.
 use std::path::PathBuf;
 
 use ix_trace_rs::implements;
@@ -20,6 +21,10 @@ use crate::enrollment::{EnrolledKey, Enrollment};
 use crate::keys::{KeyRole, KeyType, SignerMode};
 use crate::openssh::Verification;
 use crate::statement::{digest, is_digest, validate_atom, Request};
+use crate::workflow::guards::{
+    ArtifactAbsent, Begun, ChildEnded, Identity, Imported, NotSpawned, PublishAdmitted, Published,
+    Rejected, RetryAdmitted, SetVerified, StepIdentity, StepVerified,
+};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Version of the session record; no other version is read.
@@ -201,6 +206,61 @@ pub struct SessionRecord {
     pub work: Work,
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+/// One change a saved record admits. Implemented here only.
+pub(crate) trait Evidence: sealed::Sealed {
+    /// Move the record as this evidence allows.
+    fn record(self, record: &mut SessionRecord) -> Result<()>;
+}
+/// An operator's report: bounded, and no part of any transition.
+pub(crate) struct Report(pub(crate) OperatorAction);
+impl sealed::Sealed for Report {}
+impl Evidence for Report {
+    fn record(self, record: &mut SessionRecord) -> Result<()> {
+        record.report(self.0)
+    }
+}
+/// Each guard value records only against the attempt it was built for.
+macro_rules! evidence {
+    ($name:ident, |$record:ident, $parts:pat_param| $change:expr) => {
+        impl sealed::Sealed for $name {}
+        impl Evidence for $name {
+            fn record(self, $record: &mut SessionRecord) -> Result<()> {
+                let (operation_id, $parts) = self.into_parts();
+                if $record.operation_id != operation_id {
+                    return Err(stale("this evidence belongs to another attempt"));
+                }
+                $change
+            }
+        }
+    };
+}
+evidence!(Begun, |record, (action,)| record.begin(action));
+evidence!(NotSpawned, |record, ()| record.not_spawned());
+evidence!(ChildEnded, |record, (exit, class, known, action)| {
+    if let Some(action) = action {
+        record.report(action)?;
+    }
+    record.child_ended(exit, class, known)
+});
+evidence!(ArtifactAbsent, |record, ()| record.artifact_absent());
+evidence!(Rejected, |record, (digest, verification)| record
+    .signature_rejected(digest, *verification));
+evidence!(StepVerified, |record, (digest, verification)| record
+    .step_verified(digest, *verification));
+evidence!(SetVerified, |record, (digest, verification)| record
+    .step_verified(digest, *verification));
+evidence!(RetryAdmitted, |record, ()| record.retry());
+evidence!(StepIdentity, |record, (found,)| record
+    .identity(*found, false));
+evidence!(Identity, |record, (found,)| record.identity(*found, false));
+evidence!(Imported, |record, (found,)| record.identity(*found, true));
+evidence!(PublishAdmitted, |record, (intent,)| record
+    .begin_publish(intent));
+evidence!(Published, |record, (complete,)| record.published(complete));
+
 /// Session-relative path of one attempt's request copy.
 pub(crate) fn attempt_request(operation_id: Uuid) -> String {
     format!("attempts/{operation_id}/request.json")
@@ -327,7 +387,7 @@ impl SessionRecord {
     }
     /// Record a bounded operator report without changing observed evidence.
     #[implements("FR-004-AC-5", "FR-004-AC-20")]
-    pub(crate) fn report(&mut self, action: OperatorAction) -> Result<()> {
+    fn report(&mut self, action: OperatorAction) -> Result<()> {
         let refused = || {
             Error::new(
                 ErrorCode::Invalid,
@@ -374,7 +434,7 @@ impl SessionRecord {
         Ok(())
     }
     /// Checkpoint one attempt. The caller's guard has already passed.
-    pub(crate) fn begin(&mut self, action: OperatorAction) -> Result<()> {
+    fn begin(&mut self, action: OperatorAction) -> Result<()> {
         match &self.work {
             Work::Sign(_) => self.sign_event(SignEvent::Begin)?,
             Work::Enroll(_) => self.enroll_event(EnrollEvent::Begin)?,
@@ -405,7 +465,7 @@ impl SessionRecord {
     }
     /// The operating system did not start the child.
     #[implements("FR-004-AC-16")]
-    pub(crate) fn not_spawned(&mut self) -> Result<()> {
+    fn not_spawned(&mut self) -> Result<()> {
         let first = self.first_step();
         match &self.work {
             Work::Sign(_) => self.sign_event(SignEvent::ChildNotSpawned { first })?,
@@ -416,7 +476,7 @@ impl SessionRecord {
     }
     /// An explicit human retry of a signing step.
     #[implements("FR-004-AC-21")]
-    pub(crate) fn retry(&mut self) -> Result<()> {
+    fn retry(&mut self) -> Result<()> {
         let first = self.first_step();
         self.sign_event(SignEvent::Retry { first })?;
         self.forget_attempt();
@@ -424,7 +484,7 @@ impl SessionRecord {
     }
     /// Record how the child ended: an exit, or an unknown outcome.
     #[implements("FR-004-AC-1", "FR-011-AC-2")]
-    pub(crate) fn child_ended(
+    fn child_ended(
         &mut self,
         command_exit: Option<i32>,
         class: Option<FailureClass>,
@@ -450,14 +510,14 @@ impl SessionRecord {
         Ok(())
     }
     /// The attempt left no artifact to record.
-    pub(crate) fn artifact_absent(&mut self) -> Result<()> {
+    fn artifact_absent(&mut self) -> Result<()> {
         match &self.work {
             Work::Sign(_) => self.sign_event(SignEvent::SignatureAbsent),
             Work::Enroll(_) => self.enroll_event(EnrollEvent::IdentityAbsent),
         }
     }
     /// Keep a refused signature's evidence.
-    pub(crate) fn signature_rejected(
+    fn signature_rejected(
         &mut self,
         signature_digest: String,
         verification: Verification,
@@ -475,7 +535,7 @@ impl SessionRecord {
     /// Save the current step's verified signature; the last one completes the
     /// session.
     #[implements("FR-004-AC-24", "FR-015-AC-8")]
-    pub(crate) fn step_verified(
+    fn step_verified(
         &mut self,
         signature_digest: String,
         verification: Verification,
@@ -510,7 +570,7 @@ impl SessionRecord {
     }
     /// Record the current enrollment step's identity.
     #[implements("FR-004-AC-25", "FR-015-AC-3", "FR-005-AC-14")]
-    pub(crate) fn identity(&mut self, found: StepKey, imported: bool) -> Result<()> {
+    fn identity(&mut self, found: StepKey, imported: bool) -> Result<()> {
         let work = self.enrolling()?;
         let index = work.current().ok_or_else(|| stale("no key to record"))?;
         let last = index + 1 == work.steps.len();
@@ -533,13 +593,13 @@ impl SessionRecord {
         Ok(())
     }
     /// Save the publication intent.
-    pub(crate) fn begin_publish(&mut self, intent: PublicationIntent) -> Result<()> {
+    fn begin_publish(&mut self, intent: PublicationIntent) -> Result<()> {
         self.enroll_event(EnrollEvent::BeginPublish)?;
         self.enrolling_mut()?.publication = Some(intent);
         Ok(())
     }
     /// Every intended policy file exists, or not yet.
-    pub(crate) fn published(&mut self, complete: bool) -> Result<()> {
+    fn published(&mut self, complete: bool) -> Result<()> {
         self.enroll_event(if complete {
             EnrollEvent::PublishComplete
         } else {
@@ -571,6 +631,30 @@ impl SessionRecord {
             }
         }
         names
+    }
+    /// A new session has begun nothing and recorded nothing.
+    #[implements("FR-004-AC-1")]
+    pub(crate) fn require_initial(&self) -> Result<()> {
+        let untouched = match &self.work {
+            Work::Sign(work) => {
+                work.stage == SignStage::NotStarted
+                    && work.attempt.is_none()
+                    && work.steps.iter().all(|step| step.verified.is_none())
+            }
+            Work::Enroll(work) => {
+                work.stage == EnrollStage::NotStarted
+                    && work.attempt.is_none()
+                    && work.publication.is_none()
+                    && work.steps.iter().all(|step| step.identity.is_none())
+            }
+        };
+        if untouched {
+            Ok(())
+        } else {
+            Err(invalid(
+                "a session is created only before its first attempt",
+            ))
+        }
     }
     pub(crate) fn refresh_artifacts(&mut self) {
         self.artifacts = self.manifest();

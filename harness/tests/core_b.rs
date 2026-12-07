@@ -339,14 +339,41 @@ fn a_partial_signature_set_yields_nothing_until_it_is_complete() {
     ));
     drop(saved);
 
-    // A changed earlier signature stops the next step before any child.
+    // A changed or removed earlier signature stops the next step before any
+    // child: the refusal comes ahead of the terminal check.
     let original = std::fs::read(&signature).unwrap();
-    std::fs::write(&signature, b"changed").unwrap();
     let calls = installation.journal().len();
-    let finished = sign(&installation, &session, PASSPHRASE);
-    assert_ne!(finished.exit, 0, "{}", finished.transcript);
+    for changed in [Some(&b"changed"[..]), None] {
+        match changed {
+            Some(bytes) => std::fs::write(&signature, bytes).unwrap(),
+            None => std::fs::remove_file(&signature).unwrap(),
+        }
+        let mut open = installation.open(&session);
+        let refused = workflow::sign_step(
+            &mut open,
+            &installation.tool(),
+            &installation.policy(),
+            OperatorAction::Unknown,
+        )
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.layer),
+            (ErrorCode::Artifact, ErrorLayer::Session),
+            "{refused:?}"
+        );
+        drop(open);
+        let finished = sign(&installation, &session, PASSPHRASE);
+        assert_ne!(finished.exit, 0, "{}", finished.transcript);
+    }
     assert_eq!(installation.journal().len(), calls);
     std::fs::write(&signature, original).unwrap();
+    // A removed file comes back with the private mode it had.
+    std::fs::set_permissions(
+        &signature,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     assert_eq!(stage(&installation, &session), PARTIAL);
 
     installation.script(&Scenario {
