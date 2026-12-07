@@ -312,7 +312,19 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
         let key = Path::new(&directory).join("key");
         let result = owner.with_child(|| {
             assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
-            tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
+            // Generation first asks the tool about its key type, so the failing
+            // tools are driven through signing, which shares the child runner.
+            if matches!(mode.as_str(), "failure" | "spawn_failure") {
+                tool.sign(
+                    SignerMode::Software,
+                    &key,
+                    &Path::new(&directory).join("payload"),
+                    "git",
+                    PromptMode::LocalTerminal,
+                )
+            } else {
+                tool.generate(SignerMode::Software, &key, PromptMode::LocalTerminal)
+            }
         });
         assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());
         if mode == "spawn_failure" {

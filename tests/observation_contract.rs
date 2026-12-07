@@ -85,6 +85,84 @@ fn pure_consumer_imports_preserve_independent_legacy_observations() {
 }
 
 #[test]
+#[trace("FR-003-AC-11", "FR-003-AC-3", "FR-003-AC-8")]
+fn the_observer_accepts_exactly_the_known_key_type_names() {
+    use ix_signet::openssh::{
+        successful_fingerprint, EvidencedGesture, Flags, KeyType, SshVerificationObservation,
+    };
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    let record =
+        |name: &str| format!("Good \"git\" signature for operator with {name} key {fingerprint}\n");
+    let observe = |name: &str| successful_fingerprint(record(name).as_bytes(), "operator", "git");
+    // Short names as openssh-portable prints them, written out independently.
+    let accepted = [
+        "RSA",
+        "RSA-CERT",
+        "DSA",
+        "DSA-CERT",
+        "ECDSA",
+        "ECDSA-CERT",
+        "ED25519",
+        "ED25519-CERT",
+        "ECDSA-SK",
+        "ECDSA-SK-CERT",
+        "ED25519-SK",
+        "ED25519-SK-CERT",
+        "ECDSA384-SK",
+        "ECDSA384-SK-CERT",
+        "MLDSA44-ED25519",
+        "MLDSA44-ED25519-CERT",
+    ];
+    for name in accepted {
+        assert_eq!(
+            observe(name).as_deref(),
+            Some(fingerprint.as_str()),
+            "{name}"
+        );
+    }
+    let table: Vec<_> = KeyType::ALL
+        .iter()
+        .flat_map(|key_type| key_type.verify_names())
+        .copied()
+        .collect();
+    assert_eq!(table, accepted);
+    for name in [
+        "MLDSA87-P384",
+        "MLDSA87-P384-CERT",
+        "ECDSA521-SK",
+        "MLDSA44",
+        "MLDSA44-ED25519-SK",
+        "ed25519",
+        "ECDSA384-SK ",
+        "",
+    ] {
+        assert_eq!(observe(name), None, "{name:?}");
+    }
+    for key_type in KeyType::ALL {
+        let wire = serde_json::to_value(key_type).unwrap();
+        assert_eq!(wire, key_type.keygen_name().replace('-', "_"));
+    }
+    // Literal FIDO P-384 records with the captured flag diagnostics: the flag
+    // line is the same for every FIDO key type. No hardware result is claimed.
+    let flags = include_bytes!("fixtures/uv.stderr");
+    for name in ["ECDSA384-SK", "ECDSA384-SK-CERT"] {
+        let observation = SshVerificationObservation::from_successful_output(
+            record(name).as_bytes(),
+            flags,
+            "operator",
+        );
+        assert_eq!(
+            observation.fingerprint.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(observation.gesture, EvidencedGesture::DeviceTouchAndPin);
+    }
+    let strict = Flags::from_verify_stderr(flags);
+    assert_eq!(strict.user_present(), Some(true));
+    assert_eq!(strict.user_verified(), Some(true));
+}
+
+#[test]
 #[trace("FR-003-AC-9", "FR-010-AC-4")]
 fn shared_authenticator_metadata_preserves_legacy_wire_names_bounds_and_omissions() {
     use ix_signet::authenticator::{

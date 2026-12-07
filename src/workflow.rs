@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::identity::{Enrollment, IdentityPolicy, LocalPolicy};
-use crate::openssh::{AuthenticatorClass, Flags, OpenSsh, PromptMode, SignerMode, Verification};
+use crate::openssh::{
+    AuthenticatorClass, Flags, KeySupport, KeyType, OpenSsh, PromptMode, SignerMode, Verification,
+};
 use crate::session::{
     self, ArtifactManifest, AttemptOutcome, OperationKind, OperatorAction, Provenance, ReplayStore,
     Session, SessionRecord, Stage, Transition,
@@ -23,6 +25,21 @@ pub use sign_work::{
     WorkTicket,
 };
 
+/// Key types the prerequisite report states support for.
+const REPORTED_KEY_TYPES: [KeyType; 4] = [
+    KeyType::Ed25519Sk,
+    KeyType::Ecdsa384Sk,
+    KeyType::Mldsa44Ed25519,
+    KeyType::Mldsa87P384,
+];
+/// One observed answer from the selected `ssh-keygen`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct KeyTypeSupport {
+    /// Key type asked about.
+    pub key_type: KeyType,
+    /// What the tool did with it.
+    pub support: KeySupport,
+}
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
 pub struct SetupReport {
@@ -32,6 +49,8 @@ pub struct SetupReport {
     pub openssh_version: String,
     /// Software fixtures are available with OpenSSH.
     pub software: bool,
+    /// Observed key type support of the selected executable.
+    pub key_types: Vec<KeyTypeSupport>,
     /// FIDO route is a candidate until a device operation succeeds.
     pub yubikey: &'static str,
     /// Existing measured macOS provider is present.
@@ -42,10 +61,19 @@ pub struct SetupReport {
     pub next_action: &'static str,
 }
 /// Detect tools/providers without creating identities or installing packages.
-#[implements("FR-005-AC-1")]
+#[implements("FR-005-AC-1", "FR-005-AC-6")]
 pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
+    let key_types = REPORTED_KEY_TYPES
+        .into_iter()
+        .map(|key_type| {
+            Ok(KeyTypeSupport {
+                key_type,
+                support: tool.key_type_support(key_type)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(SetupReport {
-        keygen: tool.path().to_owned(), openssh_version: tool.version()?, software: true,
+        keygen: tool.path().to_owned(), openssh_version: tool.version()?, software: true, key_types,
         yubikey: "requires FIDO-capable OpenSSH, connected device and a local terminal; capability is not a hardware measurement",
         macos_native_existing_identity: cfg!(target_os = "macos") && Path::new("/usr/lib/ssh-keychain.dylib").is_file(),
         trusted_display: false,
@@ -95,7 +123,7 @@ fn new_record(
     }
 }
 /// Create an enrollment checkpoint before any key generation.
-#[implements("FR-004-AC-1", "FR-005-AC-2")]
+#[implements("FR-004-AC-1", "FR-005-AC-2", "FR-005-AC-7")]
 pub fn begin_enrollment(
     root: &Path,
     tool: &OpenSsh,
@@ -108,6 +136,9 @@ pub fn begin_enrollment(
             ErrorCode::Unqualified,
             "native provider requires the measured macOS route",
         ));
+    }
+    if let Some(key_type) = mode.key_type() {
+        tool.require_key_type(key_type)?;
     }
     Session::create(
         root,
@@ -461,7 +492,31 @@ pub struct PublicVerification {
     /// Policy and replay consumption actually accepted this request.
     pub accepted: bool,
 }
-#[implements("FR-003-AC-4", "FR-001-AC-5")]
+/// The key type verification must be able to handle, from local policy only.
+/// An imported identity declares no type, so the tool must instead read its
+/// enrolled public key where that file is present.
+#[implements("FR-003-AC-12")]
+fn expected_key_type(tool: &OpenSsh, enrollment: &Enrollment) -> Result<Option<KeyType>> {
+    if let Some(key_type) = enrollment.mode.key_type() {
+        return Ok(Some(key_type));
+    }
+    if !enrollment.public_key.is_file() {
+        return Ok(None);
+    }
+    if tool.try_fingerprint(&enrollment.public_key)?.is_some() {
+        return Ok(None);
+    }
+    Err(Error::new(
+        ErrorCode::Unavailable,
+        format!(
+            "selected ssh-keygen {} cannot read the enrolled public key {}: \
+             it does not support the key type or the file is damaged",
+            tool.path().display(),
+            enrollment.public_key.display()
+        ),
+    ))
+}
+#[implements("FR-003-AC-4", "FR-001-AC-5", "FR-003-AC-12")]
 fn inspect(
     response: &Response,
     tool: &OpenSsh,
@@ -476,6 +531,7 @@ fn inspect(
         s.purpose.namespace(),
         &s.principal,
         &s.signer_fingerprint,
+        expected_key_type(tool, &snapshot.enrollment)?,
         &snapshot.allowed_signers,
     )?;
     let trusted = observation.principal_trusted
@@ -700,4 +756,54 @@ pub fn signing_text(session: &Session) -> Result<String> {
         .as_ref()
         .ok_or_else(|| Error::new(ErrorCode::Invalid, "no request to display"))?;
     render(&request.statement, Profile::FullV1)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+
+    use ix_trace_rs::trace;
+
+    use super::{expected_key_type, Enrollment, KeyType, OpenSsh, SignerMode};
+    use crate::ErrorCode;
+
+    #[test]
+    #[trace("FR-003-AC-12")]
+    fn expected_type_separates_an_unreadable_public_key_from_an_ambiguous_one() {
+        let Ok(tool) = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")) else {
+            eprintln!("unavailable: no /usr/bin/ssh-keygen");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let public_key = directory.path().join("identity.pub");
+        let mut enrollment = Enrollment {
+            version: 1,
+            fingerprint: String::new(),
+            principal: "operator".into(),
+            handle: directory.path().join("identity"),
+            public_key: public_key.clone(),
+            native_identity: Some("synthetic-reference".into()),
+            mode: SignerMode::MacosNative,
+            declared_class: SignerMode::MacosNative.declared_class(),
+            allowed_signers_digest: String::new(),
+        };
+        let expected = |enrollment: &Enrollment| expected_key_type(&tool, enrollment);
+        let record = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM+IXtdoS6DfXx/xSMf8SfOaXiTpil9jisuE9K5BGmIH test\n";
+
+        // An absent file makes no availability claim.
+        assert_eq!(expected(&enrollment).unwrap(), None);
+        std::fs::write(&public_key, record).unwrap();
+        assert_eq!(expected(&enrollment).unwrap(), None);
+
+        std::fs::write(&public_key, format!("{record}{record}")).unwrap();
+        assert_eq!(expected(&enrollment).unwrap_err().code, ErrorCode::Identity);
+
+        std::fs::write(&public_key, "not a public key\n").unwrap();
+        let unreadable = expected(&enrollment).unwrap_err();
+        assert_eq!(unreadable.code, ErrorCode::Unavailable);
+        assert!(unreadable.message.contains("or the file is damaged"));
+
+        enrollment.mode = SignerMode::Software;
+        assert_eq!(expected(&enrollment).unwrap(), Some(KeyType::Ed25519));
+    }
 }
