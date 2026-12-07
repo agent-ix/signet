@@ -15,6 +15,9 @@ help:
 	@echo "  make clean            - cargo clean"
 	@echo "  make deny             - cargo deny check licenses"
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
+	@echo "  make fido-harness     - Authenticator scenarios in a container with a fake FIDO provider"
+	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
+	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
 	@echo "  make docs             - cargo doc, denying missing/broken doc links"
 	@echo "  make ci               - All CI gates locally (fmt-check + lint + test + deny + audit-unsafe + docs)"
 
@@ -53,6 +56,7 @@ clean:
 .PHONY: deny
 deny:
 	$(CARGO) deny check licenses
+	$(CARGO) deny --manifest-path harness/Cargo.toml check licenses
 
 .PHONY: cargo-audit
 cargo-audit:
@@ -61,6 +65,30 @@ cargo-audit:
 .PHONY: audit-unsafe
 audit-unsafe:
 	bash scripts/check_unsafe_comments.sh
+
+# =============================================================================
+# Authenticator harness (test-only, harness/)
+# =============================================================================
+
+HARNESS_IMAGE ?= signet-fido-harness
+HARNESS_MANIFEST := harness/Cargo.toml
+
+# The container gets no device, capability or network, so nothing in it can
+# reach an authenticator. The scenarios check this before they run anything.
+.PHONY: fido-harness
+fido-harness:
+	docker build -f harness/Dockerfile -t $(HARNESS_IMAGE) .
+	docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges $(HARNESS_IMAGE)
+
+.PHONY: fido-harness-check
+fido-harness-check:
+	$(CARGO) fmt --manifest-path $(HARNESS_MANIFEST) -- --check
+	$(CARGO) clippy --manifest-path $(HARNESS_MANIFEST) --locked --all-targets -- -D warnings
+	$(CARGO) test --manifest-path $(HARNESS_MANIFEST) --locked -- --test-threads=4
+
+.PHONY: release-check
+release-check:
+	$(CARGO) run --manifest-path $(HARNESS_MANIFEST) --locked --bin release-check
 
 # =============================================================================
 # Documentation

@@ -48,3 +48,23 @@ jobs:
           tool: cargo-deny
       - name: cargo deny check licenses
         run: cargo deny check licenses
+      - name: cargo deny check licenses (harness)
+        run: cargo deny --manifest-path harness/Cargo.toml check licenses
+
+  fido-harness:
+    name: Authenticator Harness
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Harness format, lint and unit tests
+        run: make fido-harness-check
+      - name: Nothing test-only in the release
+        run: make release-check
+      - name: Authenticator scenarios in the container
+        run: make fido-harness

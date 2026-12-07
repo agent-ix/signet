@@ -120,7 +120,8 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-072 | - wrong PIN or refused user action, pin_or_action_refused; a wrong PIN spends a device retry | observed_failure | attempt_failed/device | record | retry by hand | failure classes | FR-012-AC-6, FR-004-AC-21 | D |
 | PM-073 | - blocked PIN, touch timeout on the device or device removed while signing, unknown_failure | observed_failure | attempt_failed/tool | record | retry or archive | failure classes | FR-012-AC-6 | D |
 | PM-092 | - another authenticator for a touch-only key, device_not_found | observed_failure | attempt_failed/device | record | plug in the right one, retry | failure classes | FR-012-AC-6 | D |
-| PM-093 | - verification required but no PIN set, unsupported_feature | observed_failure | attempt_failed/device | record | set a PIN, retry | failure classes | FR-012-AC-6 | D |
+| PM-093 | - verification required but no PIN set, the PIN entered is refused as invalid format, unknown_failure | observed_failure | attempt_failed/tool | record | set a PIN, retry | failure classes | FR-012-AC-6 | D |
+| PM-239 | - verification-required key signed with its PIN on a U2F-only authenticator, unsupported_feature | observed_failure | attempt_failed/device | record | plug in a FIDO2 authenticator, retry | failure classes | FR-012-AC-6 | D |
 | PM-074 | - a class line inside other text, or two different class lines, unknown_failure | observed_failure | attempt_failed/tool | record | retry or archive | failure classes | FR-012-AC-6 | U |
 | PM-094 | + one class line among other lines, with carriage returns, selects its class | observed_failure | attempt_failed/provider | record | retry or archive | failure classes | FR-012-AC-6 | U |
 | PM-075 | + stderr passes through unchanged and prompts stay usable | unchanged | - | class only | - | relay bound | NFR-001-AC-2 | U |
