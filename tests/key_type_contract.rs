@@ -329,35 +329,137 @@ fn the_signing_preflight_refuses_an_unavailable_capability_and_changes_nothing()
     assert!(!session.signature_path().exists());
 }
 
-/// Resume, export, publication and completion ask no signer question: the
-/// capability is observed only where a key is generated, imported or used.
+/// Non-test Rust sources of the crate and its helpers, by repository path.
+fn product_sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut pending = vec![root.join("src"), root.join("helpers")];
+    let mut sources = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" && name != "tests" {
+                    pending.push(path);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let product = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let path = path.strip_prefix(root).unwrap().display().to_string();
+                sources.push((path, product.to_owned()));
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
+
+/// Each function's name and the lines up to the next function.
+fn functions(source: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        let mut head = line.trim_start();
+        for qualifier in ["pub ", "pub(crate) ", "pub(super) ", "const ", "unsafe "] {
+            head = head.strip_prefix(qualifier).unwrap_or(head);
+        }
+        if let Some(rest) = head.strip_prefix("fn ") {
+            let name = rest.split(['(', '<']).next().unwrap_or_default();
+            found.push((name.to_owned(), String::new()));
+        } else if let Some((_, body)) = found.last_mut() {
+            if !line.trim_start().starts_with("//") {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+    }
+    found
+}
+
+fn calls(body: &str, name: &str) -> bool {
+    let call = format!("{name}(");
+    body.match_indices(&call).any(|(at, _)| {
+        !body[..at].ends_with(|before: char| before.is_alphanumeric() || before == '_')
+    })
+}
+
+/// Resume, export, publication and completion ask no capability question: no
+/// product function asks one outside the listed places, and no function of the
+/// workflow that reaches one is reachable from those operations.
 #[test]
 #[trace("FR-004-AC-14")]
 fn only_generation_import_and_signing_ask_for_a_signer_capability() {
-    let workflow_source = include_str!("../src/workflow.rs");
-    let sign_work = include_str!("../src/workflow/sign_work.rs");
-    let askers: Vec<_> = [workflow_source, sign_work]
-        .iter()
-        .flat_map(|source| {
-            let mut current = "";
-            source.lines().filter_map(move |line| {
-                let signature = line.strip_prefix("pub ").unwrap_or(line);
-                if let Some(rest) = signature.strip_prefix("fn ") {
-                    current = rest.split(['(', '<']).next().unwrap_or_default();
-                }
-                line.contains(".signer_capability(").then_some(current)
-            })
-        })
-        .collect();
+    let sources = product_sources();
+    let mut askers = Vec::new();
+    for (path, source) in &sources {
+        for (name, body) in functions(source) {
+            if ["signer_capability", "assess", "provider_fact"]
+                .iter()
+                .any(|question| calls(&body, question))
+            {
+                askers.push(format!("{path}:{name}"));
+            }
+        }
+    }
     assert_eq!(
         askers,
         [
-            "begin_enrollment",
-            "run_enrollment",
-            "begin_request",
-            "preflight"
+            "src/capability.rs:assess",
+            "src/capability.rs:signer_capability",
+            "src/workflow.rs:route",
+            "src/workflow.rs:begin_enrollment",
+            "src/workflow.rs:run_enrollment",
+            "src/workflow.rs:begin_request",
+            "src/workflow/sign_work.rs:preflight",
         ]
     );
+
+    let flow: Vec<_> = sources
+        .iter()
+        .filter(|(path, _)| {
+            path.starts_with("src/workflow")
+                || path == "src/session.rs"
+                || path == "src/identity.rs"
+        })
+        .flat_map(|(_, source)| functions(source))
+        .collect();
+    let mut reaching: Vec<String> = ["route", "begin_enrollment", "run_enrollment"]
+        .into_iter()
+        .chain(["begin_request", "preflight"])
+        .map(str::to_owned)
+        .collect();
+    loop {
+        let more: Vec<_> = flow
+            .iter()
+            .filter(|(name, body)| {
+                !reaching.contains(name) && reaching.iter().any(|asker| calls(body, asker))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reaching.extend(more);
+    }
+    // The walk follows calls: signing reaches the question through preparation.
+    assert!(reaching.iter().any(|name| name == "sign"), "{reaching:?}");
+    for operation in [
+        "resume",
+        "response",
+        "export",
+        "publish_enrollment",
+        "complete",
+        "complete_guarded",
+        "open",
+    ] {
+        assert!(
+            flow.iter().any(|(name, _)| name == operation),
+            "{operation}"
+        );
+        assert!(
+            !reaching.iter().any(|name| name == operation),
+            "{operation} asks a capability question: {reaching:?}"
+        );
+    }
 }
 
 /// PM-193: the public key a session finds must be of the planned type.
@@ -435,7 +537,7 @@ fn signature_text_never_turns_a_rejection_into_unavailable() {
                 statement.purpose.namespace(),
                 &statement.principal,
                 &statement.signers[0].fingerprint,
-                Some(&fixture.tool.recognize(KeyType::Ed25519).unwrap()),
+                &fixture.tool.recognize(KeyType::Ed25519).unwrap(),
                 &allowed,
             )
             .unwrap();
@@ -556,4 +658,37 @@ fn product_verify_and_resume_take_the_expected_type_from_the_enrolled_mode() {
     let mut pending = Session::open(&fixture.root, id).unwrap();
     workflow::resume(&mut pending, &fixture.tool, &fixture.policy).unwrap();
     assert_eq!(pending.record().stage, Stage::Verified);
+}
+
+/// A P-256 security-key public line is plain data the tool reads with no device.
+/// The checked-in point is of a discarded software key, so nothing can sign for
+/// it, and any regular file stands as the handle.
+#[test]
+#[trace("FR-005-AC-15")]
+fn native_import_records_a_p256_security_key_with_the_selected_fingerprint() {
+    const FINGERPRINT: &str = "SHA256:/7pqKZiMC9mkXN3abor+4e2zWbpSkGi1xUmosuyIrm8";
+    let directory = tempfile::tempdir().unwrap();
+    let tool = OpenSsh::new(Path::new(SYSTEM_KEYGEN)).unwrap();
+    let handle = directory.path().join("handle");
+    let public = directory.path().join("handle.pub");
+    std::fs::write(&handle, b"not a key").unwrap();
+    std::fs::write(&public, include_bytes!("fixtures/native-p256-sk.pub")).unwrap();
+    let observe = |expected_fingerprint| {
+        ImportedIdentity::observe(
+            &tool,
+            &NativeImport {
+                handle: &handle,
+                public_key: &public,
+                identity_reference: "native-reference",
+                expected_fingerprint,
+            },
+        )
+        .map(|_| ())
+    };
+    observe(FINGERPRINT).unwrap();
+    let refused = observe("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap_err();
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Identity, ErrorLayer::Identity)
+    );
 }

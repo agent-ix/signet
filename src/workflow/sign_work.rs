@@ -283,7 +283,7 @@ impl WorkTicket<'_> {
             Err(error) => return self.complete(tool, policy, guarded_failure(evidence, error)),
         };
         self.persist_completion(evidence)?;
-        apply_sign_observation(self.session, observed)
+        apply_sign_observation(self.session, observed)?.map_or(Ok(()), Err)
     }
 
     /// Consume one completion. Unknown outcomes never automatically reconcile.
@@ -303,7 +303,7 @@ impl WorkTicket<'_> {
     ) -> Result<()> {
         self.persist_completion(evidence)?;
         seal_owned(self.session)?;
-        resume(self.session, tool, policy)
+        finish_sign(self.session, tool, policy)
     }
 
     #[implements(

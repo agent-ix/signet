@@ -111,7 +111,7 @@ fn normal_build_closure(metadata: &Value) -> BTreeSet<String> {
 }
 
 #[test]
-#[trace("FR-010-AC-1")]
+#[trace("FR-010-AC-1", "FR-010-AC-5")]
 fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure() {
     let metadata = consumer_metadata("observation");
     let names = normal_build_closure(&metadata);

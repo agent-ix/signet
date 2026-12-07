@@ -791,7 +791,14 @@ fn action_flow(
                     if selected != 0 {
                         return Err(FlowError::Back);
                     }
-                    owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) })?;
+                    let signed = owner.with_child(|| { println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n"); workflow::sign(&mut session, tool, &policy, PromptMode::LocalTerminal, OperatorAction::Unknown) });
+                    // Missing presence follows a completed interaction, so the
+                    // operator still reports it before seeing the refusal.
+                    let refused = match signed {
+                        Ok(()) => None,
+                        Err(error) if error.code == ErrorCode::Presence => Some(error),
+                        Err(error) => return Err(error.into()),
+                    };
                     let report = owner.choose_screen(
                         app,
                         Screen::choice(
@@ -814,6 +821,9 @@ fn action_flow(
                             OperatorAction::CancelAttempted,
                         ][report],
                     )?;
+                    if let Some(refused) = refused {
+                        return Err(refused.into());
+                    }
                 }
                 5 => {
                     owner.progress(

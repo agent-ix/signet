@@ -16,7 +16,7 @@ use crate::grading::{
     SignatureObservation,
 };
 use crate::identity::ReceiverEnrollment;
-use crate::keys::{KeyList, KeyRole, Tier};
+use crate::keys::{required_flags, KeyList, KeyRole, SignerMode, Tier};
 use crate::openssh::{OpenSsh, Verification};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
@@ -175,6 +175,9 @@ pub struct AcceptanceVerdict {
     helper_enrollment_trusted: bool,
     trusted_display: bool,
     accepted: bool,
+    /// The receiver's own enrolled mode, named by a presence refusal.
+    #[serde(skip)]
+    primary_mode: SignerMode,
 }
 impl AcceptanceVerdict {
     /// The graded verdict.
@@ -230,11 +233,7 @@ impl AcceptanceVerdict {
                 ErrorLayer::Policy,
                 "a signature is not by the enrolled signer",
             ),
-            Grade::PresenceMissing => (
-                ErrorCode::Presence,
-                ErrorLayer::Device,
-                "a required presence flag is missing",
-            ),
+            Grade::PresenceMissing => return Some(self.presence_refusal()),
             Grade::WeakAlgorithm => (
                 ErrorCode::Algorithm,
                 ErrorLayer::Policy,
@@ -252,6 +251,48 @@ impl AcceptanceVerdict {
             ),
         };
         Some(Error::new(code, layer, message))
+    }
+    /// Name the enrolled mode, what it requires and what the primary's trust
+    /// run reported.
+    #[implements("FR-003-AC-14")]
+    fn presence_refusal(&self) -> Error {
+        let mode = self.primary_mode.as_str();
+        let required = required_flags(KeyRole::Primary, self.primary_mode);
+        let required = match (required.user_present, required.user_verified) {
+            (true, true) => "UP and UV",
+            (true, false) => "UP",
+            (false, true) => "UV",
+            (false, false) => "none",
+        };
+        let flags = self
+            .signatures
+            .iter()
+            .find(|signature| signature.role == KeyRole::Primary)
+            .map(|signature| signature.flags)
+            .unwrap_or_default();
+        let observed = match (flags.user_present(), flags.user_verified()) {
+            (Some(up), Some(uv)) => {
+                let flag = |set| if set { "set" } else { "clear" };
+                format!("UP {}, UV {}", flag(up), flag(uv))
+            }
+            _ => "unknown".to_owned(),
+        };
+        let mut refused = Error::new(
+            ErrorCode::Presence,
+            ErrorLayer::Device,
+            format!(
+                "a required presence flag is missing: mode {mode} requires {required}, \
+                 observed {observed}"
+            ),
+        );
+        for (key, value) in [
+            ("mode", mode),
+            ("required_flags", required),
+            ("observed_flags", observed.as_str()),
+        ] {
+            refused.context.insert(key.into(), value.into());
+        }
+        refused
     }
 }
 
@@ -420,6 +461,7 @@ fn observe_set(
             helper_enrollment_trusted: false,
             trusted_display: false,
             accepted: false,
+            primary_mode: receiver.enrollment.primary_mode(),
         },
         primary,
     })
@@ -522,7 +564,10 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::{AcceptanceVerdict, SelectedPolicy};
-    use crate::grading::{AppliedPolicy, Grade};
+    use crate::authenticator::AuthenticatorClass;
+    use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
+    use crate::keys::{KeyRole, KeyType, SignerMode};
+    use crate::openssh::Flags;
     use crate::{ErrorCode, ErrorLayer};
 
     #[test]
@@ -541,6 +586,7 @@ mod tests {
             helper_enrollment_trusted: false,
             trusted_display: false,
             accepted: false,
+            primary_mode: SignerMode::YubikeyUv,
         };
         assert!(verdict.refusal().is_none());
         for (grade, code, layer) in [
@@ -576,6 +622,83 @@ mod tests {
             verdict.grade = grade;
             let refused = verdict.refusal().unwrap();
             assert_eq!((refused.code, refused.layer), (code, layer), "{grade:?}");
+        }
+    }
+
+    fn primary_with(flags: Option<u8>) -> SignatureObservation {
+        let flags = Flags { raw: flags };
+        SignatureObservation {
+            role: KeyRole::Primary,
+            present: true,
+            signature_valid: true,
+            principal_trusted: true,
+            fingerprint: None,
+            observed_key_type: Some(KeyType::Ed25519Sk),
+            enrolled_key_type: KeyType::Ed25519Sk,
+            key_type_matches: true,
+            tier: None,
+            type_accepted: true,
+            flags,
+            user_present: flags.user_present(),
+            user_verified: flags.user_verified(),
+            required_flags_met: false,
+            declared_class: AuthenticatorClass::YubikeyFido2,
+        }
+    }
+
+    #[test]
+    #[trace("FR-003-AC-14")]
+    fn a_presence_refusal_names_the_mode_and_the_required_and_observed_flags() {
+        let policy = SelectedPolicy::built_in().unwrap();
+        let applied = policy.policy().rule_in_force(None, 1);
+        for (mode, raw, named, required, observed) in [
+            (
+                SignerMode::YubikeyTouch,
+                Some(0x04),
+                "yubikey_touch",
+                "UP",
+                "UP clear, UV set",
+            ),
+            (
+                SignerMode::YubikeyUv,
+                Some(0x01),
+                "yubikey_uv",
+                "UP and UV",
+                "UP set, UV clear",
+            ),
+            (
+                SignerMode::MacosNative,
+                None,
+                "macos_native",
+                "UP",
+                "unknown",
+            ),
+        ] {
+            let refused = AcceptanceVerdict {
+                grade: Grade::PresenceMissing,
+                tier: None,
+                policy: AppliedPolicy::new(policy.source(), policy.digest().to_owned(), &applied),
+                grade_after_cut_over: None,
+                signatures: vec![primary_with(raw)],
+                display_digest_bound: true,
+                window_open: true,
+                helper_enrollment_trusted: false,
+                trusted_display: false,
+                accepted: false,
+                primary_mode: mode,
+            }
+            .refusal()
+            .unwrap();
+            assert_eq!(
+                (refused.code, refused.layer),
+                (ErrorCode::Presence, ErrorLayer::Device)
+            );
+            assert_eq!(refused.context["mode"], named);
+            assert_eq!(refused.context["required_flags"], required);
+            assert_eq!(refused.context["observed_flags"], observed);
+            assert!(refused.message.ends_with(&format!(
+                "mode {named} requires {required}, observed {observed}"
+            )));
         }
     }
 }

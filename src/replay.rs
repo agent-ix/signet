@@ -4,18 +4,21 @@
 //! Consumed nonces: one verifier-owned store, written atomically with the
 //! receiver clock's high-water.
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{window_open, Approved, ReceiverClock};
-use crate::session::{atomic_write, lock_file, private_dir, read_private};
+use crate::session::{atomic_write, lock_file_within, private_dir, read_private};
 use crate::statement::{canonical, decode, digest, is_digest, MAX_TIME};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 /// Most live entries a store holds.
 const MAX_ENTRIES: usize = 8192;
 const STORE_VERSION: u32 = 1;
+/// Longest wait for another commit before refusing as locked.
+const COMMIT_WAIT: Duration = Duration::from_secs(5);
 
 /// States of one nonce key in a store.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -140,7 +143,13 @@ impl ReplayStore {
     ) -> Result<ConsumeReceipt> {
         let statement = approved.statement();
         let fields = statement.fields();
-        let _lock = lock_file(&self.directory.join("lock"), ErrorLayer::Replay)?;
+        // A concurrent commit is brief: waiting lets the loser of a race see the
+        // consumed nonce and refuse it as a replay.
+        let _lock = lock_file_within(
+            &self.directory.join("lock"),
+            ErrorLayer::Replay,
+            COMMIT_WAIT,
+        )?;
         let now = clock.now()?;
         if !window_open(statement, now) {
             return Err(Error::new(

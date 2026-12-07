@@ -152,7 +152,7 @@ fn the_golden_ed25519_response_verifies_with_its_listed_key() {
                 &vector.namespace,
                 "operator",
                 &key.fingerprint,
-                Some(&tool.recognize(key.key_type).unwrap()),
+                &tool.recognize(key.key_type).unwrap(),
                 format!("{}\n", key.allowed_signers_line.as_deref().unwrap()).as_bytes(),
             )
             .unwrap();
@@ -262,6 +262,12 @@ fn hostile_requests_and_responses_refuse_as_invalid_requests() {
         ("/signatures", json!([])),
     ] {
         assert_eq!(kind(&changed(pointer, value)), INVALID_REQUEST, "{pointer}");
+    }
+    for pointer in ["/version", "/statement/version"] {
+        let mut request = response["request"].clone();
+        *request.pointer_mut(pointer).unwrap() = json!(1);
+        let refused = Request::decode(request.to_string().as_bytes()).unwrap_err();
+        assert_eq!(kind(&refused), INVALID_REQUEST, "{pointer}");
     }
     let entry = response["signatures"][0].clone();
     let three = changed("/signatures", json!([entry, entry, entry]));

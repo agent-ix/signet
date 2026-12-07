@@ -158,7 +158,7 @@ fn interrupted_sign_reconciles_success_without_replay_or_ui_inference() {
     accepts_once(&fixture, &workflow::response(&signed).unwrap());
 }
 #[test]
-#[trace("FR-004-AC-3", "FR-004-AC-6", "FR-005-AC-3")]
+#[trace("FR-004-AC-3", "FR-004-AC-6", "FR-005-AC-3", "FR-003-AC-9")]
 fn artifact_identity_and_version_mismatches_refuse() {
     let fixture = Fixture::new();
     let mut signed = fixture.signed();
@@ -222,7 +222,11 @@ fn artifact_identity_and_version_mismatches_refuse() {
         ix_signet::ErrorLayer::Session,
     )
     .unwrap();
-    assert!(Session::open(&fixture.root, id).is_err());
+    let refused = Session::open(&fixture.root, id).map(drop).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.layer),
+        (ErrorCode::Invalid, ix_signet::ErrorLayer::Session)
+    );
     let empty = LocalPolicy::new(&fixture.directory.path().join("missing-policy"));
     assert!(matches!(workflow::begin_request(
         &fixture.root,
@@ -664,7 +668,11 @@ fn malformed_policy_and_changed_tool_version_refuse_before_an_attempt() {
         )
         .unwrap();
         assert!(
-            matches!(fixture.policy.snapshot(),Err(error) if error.code==ErrorCode::Policy),
+            matches!(
+                fixture.policy.snapshot(),
+                Err(error) if error.code == ErrorCode::Policy
+                    && error.layer == ix_signet::ErrorLayer::Policy
+            ),
             "malformed trust field {field} was not a policy refusal"
         );
     }

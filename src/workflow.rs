@@ -633,13 +633,22 @@ pub fn resume(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy
         return reconcile_enrollment(session, tool);
     }
     let observation = inspect_sign_session(session, tool, policy)?;
-    apply_sign_observation(session, observation)
+    apply_sign_observation(session, observation).map(drop)
+}
+
+/// Reconcile the attempt that just ran. Its missing presence is a refusal of the
+/// signing step, reported after the signature and the failed stage are saved.
+#[implements("FR-003-AC-14")]
+fn finish_sign(session: &mut Session, tool: &OpenSsh, policy: &dyn IdentityPolicy) -> Result<()> {
+    let observation = inspect_sign_session(session, tool, policy)?;
+    apply_sign_observation(session, observation)?.map_or(Ok(()), Err)
 }
 
 struct SignObservation {
     signature_digest: String,
     verified: bool,
     verification: Verification,
+    presence_refusal: Option<Error>,
 }
 
 #[implements(
@@ -688,6 +697,10 @@ fn inspect_sign_session(
         )?),
         verified: signature_verified(observed.verdict.grade()),
         verification,
+        presence_refusal: observed
+            .verdict
+            .refusal()
+            .filter(|refused| refused.code == ErrorCode::Presence),
     }))
 }
 
@@ -701,16 +714,18 @@ fn inspect_sign_session(
 fn apply_sign_observation(
     session: &mut Session,
     observation: Option<SignObservation>,
-) -> Result<()> {
+) -> Result<Option<Error>> {
     let Some(SignObservation {
         signature_digest,
         verified,
         verification,
+        presence_refusal,
     }) = observation
     else {
         session.transition(Transition::SignatureAbsent)?;
         session.record_mut().pending_action = "No signature found. Resume never signs; inspect prior interaction and create a new explicit request if appropriate.".into();
-        return session.save();
+        session.save()?;
+        return Ok(None);
     };
     session.record_mut().signature_digest = Some(signature_digest);
     session.record_mut().verification = Some(verification);
@@ -719,8 +734,15 @@ fn apply_sign_observation(
     } else {
         Transition::SignatureRejected
     })?;
-    session.record_mut().pending_action = if session.record().stage == Stage::Verified { "Signature verified. Human prompt action remains separately reported; export evidence or return the response." } else { "Verification failed; inspect identity and artifacts. No automatic retry is permitted." }.into();
-    session.save()
+    session.record_mut().pending_action = match &presence_refusal {
+        Some(refused) => {
+            format!("{refused}. Archive and create a new request; no automatic retry is permitted.")
+        }
+        None if session.record().stage == Stage::Verified => "Signature verified. Human prompt action remains separately reported; export evidence or return the response.".into(),
+        None => "Verification failed; inspect identity and artifacts. No automatic retry is permitted.".into(),
+    };
+    session.save()?;
+    Ok(presence_refusal)
 }
 /// Read an exact session-owned response without parsing the SSHSIG.
 #[implements("FR-006-AC-5")]

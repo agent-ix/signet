@@ -8,7 +8,7 @@ use ix_trace_rs::implements;
 
 use crate::enrollment::{Enrollment, PublicEnrollment, PublicKey};
 use crate::grading::EnrolledRole;
-use crate::keys::{required_flags, KeyList, KeyType};
+use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode};
 use crate::openssh::OpenSsh;
 use crate::session::{private_dir, read_bounded, read_private, PublicationIntent};
 use crate::statement::{decode, digest, validate_atom, NAMESPACES};
@@ -179,6 +179,7 @@ pub struct ReceiverEnrollment {
     principal: String,
     roles: KeyList<EnrolledRole>,
     allowed_signers: Vec<u8>,
+    primary_mode: SignerMode,
 }
 impl ReceiverEnrollment {
     #[implements("FR-003-AC-14", "FR-017-AC-3")]
@@ -187,7 +188,13 @@ impl ReceiverEnrollment {
         keys: impl Iterator<Item = &'a PublicKey>,
         allowed_signers: Vec<u8>,
     ) -> Result<Self> {
-        let roles = keys.map(|key| EnrolledRole {
+        let keys: Vec<_> = keys.collect();
+        let primary_mode = keys
+            .iter()
+            .find(|key| key.role == KeyRole::Primary)
+            .map(|key| key.mode)
+            .ok_or_else(policy_refusal)?;
+        let roles = keys.into_iter().map(|key| EnrolledRole {
             role: key.role,
             key_type: key.key_type,
             principal: principal.to_owned(),
@@ -199,7 +206,12 @@ impl ReceiverEnrollment {
             principal: principal.to_owned(),
             roles: KeyList::new(roles).map_err(|_| policy_refusal())?,
             allowed_signers,
+            primary_mode,
         })
+    }
+    /// The mode this side enrolled the primary key with.
+    pub const fn primary_mode(&self) -> SignerMode {
+        self.primary_mode
     }
     /// The facts a signer's own policy states.
     pub(crate) fn of_signer(snapshot: &IdentitySnapshot) -> Result<Self> {

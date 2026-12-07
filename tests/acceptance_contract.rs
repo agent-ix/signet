@@ -282,7 +282,7 @@ fn concurrent_acceptances_of_one_nonce_accept_exactly_once() {
         (&receiving.response, &receiving.receiver, &receiving.policy);
     let (tool, replay) = (&receiving.fixture.tool, &receiving.replay);
     let outcomes: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..2)
+        let handles: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(move || {
                     accept(response, receiver, policy, "local", &At(NOW), tool, replay)
@@ -296,9 +296,53 @@ fn concurrent_acceptances_of_one_nonce_accept_exactly_once() {
             .collect()
     });
     assert_eq!(outcomes.iter().filter(|o| matches!(o, Ok(true))).count(), 1);
-    for error in outcomes.into_iter().filter_map(Result::err) {
-        assert!(matches!(error.code, ErrorCode::Replay | ErrorCode::Locked));
+    let refusals: Vec<_> = outcomes
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|error| kind(&error))
+        .collect();
+    assert_eq!(refusals, [(ErrorCode::Replay, ErrorLayer::Replay); 3]);
+}
+
+/// A commit that finds the store locked waits for the holder, so the loser of a
+/// race reads the committed nonce instead of refusing as locked.
+#[test]
+#[trace("FR-002-AC-2")]
+fn an_acceptance_waits_for_the_commit_that_holds_the_store() {
+    let receiving = Receiving::new();
+    let directory = receiving.store().parent().unwrap().to_owned();
+    let held = session::lock_file(&directory.join("lock"), ErrorLayer::Replay).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| receiving.accept(&receiving.response, NOW));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!waiting.is_finished());
+        drop(held);
+        assert!(waiting.join().unwrap().unwrap().accepted());
+    });
+}
+
+/// A crash before the commit leaves the old store, the lock file and a partial
+/// temporary file; a crash after it leaves the whole new store.
+#[test]
+#[trace("FR-002-AC-4")]
+fn the_state_a_crash_leaves_around_the_commit_is_unseen_or_consumed() {
+    let receiving = Receiving::new();
+    receiving.accept(&receiving.response, NOW).unwrap();
+    let directory = receiving.store().parent().unwrap().to_owned();
+    assert!(directory.join("lock").is_file());
+    let response = windowed(&receiving, 100, 400);
+    let before = std::fs::read(receiving.store()).unwrap();
+    let partial = directory.join(".tmpCrash0");
+    session::write_new(&partial, &before[..before.len() / 2], ErrorLayer::Replay).unwrap();
+    // Unseen: the interrupted nonce is accepted, once.
+    assert!(receiving.accept(&response, NOW).unwrap().accepted());
+    // Consumed: what the commit wrote refuses it, and keeps the earlier nonce.
+    let committed = std::fs::read(receiving.store()).unwrap();
+    for consumed in [&response, &receiving.response] {
+        let replayed = receiving.accept(consumed, NOW).unwrap_err();
+        assert_eq!(kind(&replayed), (ErrorCode::Replay, ErrorLayer::Replay));
     }
+    assert_eq!(std::fs::read(receiving.store()).unwrap(), committed);
 }
 
 #[test]
@@ -655,6 +699,39 @@ fn an_absent_damaged_or_shared_receiver_policy_refuses_as_policy() {
     }
 }
 
+/// A version 1 record in a policy directory is a damaged policy, whether it is
+/// the signer's enrollment or the public metadata shared with a receiver.
+#[test]
+#[trace("FR-003-AC-9", "FR-005-AC-3")]
+fn a_policy_directory_record_of_another_version_refuses_as_policy() {
+    let fixture = Fixture::new();
+    let refused = (ErrorCode::Policy, ErrorLayer::Policy);
+    let shared = fixture.directory.path().join("shared");
+    let public = PublicEnrollment::new("operator", vec![public_key(&fixture)]).unwrap();
+    session::private_dir(&shared, ErrorLayer::Policy).unwrap();
+    for (name, bytes) in [
+        ("allowed-signers", public.allowed_signers()),
+        ("trusted-signer.json", serde_json::to_vec(&public).unwrap()),
+    ] {
+        session::write_new(&shared.join(name), &bytes, ErrorLayer::Policy).unwrap();
+    }
+    for (policy, record) in [
+        (LocalPolicy::new(&shared), "trusted-signer.json"),
+        (fixture.policy.clone(), "enrollment.json"),
+    ] {
+        policy.receiver().unwrap();
+        let path = policy.directory().join(record);
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document["version"], 2, "{record}");
+        document["version"] = 1.into();
+        let old = serde_json::to_vec(&document).unwrap();
+        session::atomic_write(&path, &old, ErrorLayer::Policy).unwrap();
+        assert_eq!(kind(&policy.receiver().unwrap_err()), refused, "{record}");
+        assert_eq!(std::fs::read(&path).unwrap(), old, "{record}");
+    }
+}
+
 #[test]
 #[trace("FR-016-AC-2", "FR-016-AC-3", "FR-016-AC-10")]
 fn the_receiver_selects_the_policy_file_and_a_bad_one_never_falls_back() {
@@ -756,7 +833,6 @@ fn pruning_keeps_the_high_water_and_never_evicts_a_live_nonce() {
 fn a_corrupt_unknown_or_unwritable_store_accepts_nothing() {
     let receiving = Receiving::new();
     let storage = (ErrorCode::Storage, ErrorLayer::Replay);
-    // Before the commit there is no store; after it the nonce is whole.
     assert!(!receiving.store().exists());
     receiving.accept(&receiving.response, NOW).unwrap();
     let committed = std::fs::read(receiving.store()).unwrap();

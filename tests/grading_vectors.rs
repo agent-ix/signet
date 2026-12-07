@@ -3,10 +3,13 @@
 
 //! Grading against the version 2 golden vectors. Uses only the pure baseline,
 //! and every observation is read from OpenSSH record and flag lines.
-use ix_signet::authenticator::AuthenticatorClass;
+use ix_signet::authenticator::{
+    AuthenticatorClass, AuthenticatorEnrollment, AuthenticatorEnrollmentEntry, EnrollmentDefect,
+    AUTHENTICATOR_ENROLLMENT_PROTOCOL,
+};
 use ix_signet::grading::{
-    grade, EnrolledRole, Grade, Graded, PurposeKind, RoleEvidence, RoleInput, RuleName, RunOutput,
-    StrengthInput, StrengthOutcome, VerifierPolicy,
+    grade, AlgorithmRule, EnrolledRole, Grade, Graded, PolicyDefect, PurposeKind, RoleEvidence,
+    RoleInput, RuleName, RunOutput, StrengthInput, StrengthOutcome, VerifierPolicy,
 };
 use ix_signet::keys::{required_flags, KeyList, KeyListDefect, KeyRole, KeyType, SignerMode, Tier};
 use ix_trace_rs::trace;
@@ -624,5 +627,83 @@ fn another_verifier_judges_a_fixed_tier_without_the_accepted_list() {
     assert_eq!(
         deferred.outcome_after_cut_over,
         Some(StrengthOutcome::PostQuantumMissing)
+    );
+}
+
+/// The enrollment declares a touch-mode security key; the evidence says a
+/// software key signed with no flags line. Only the evidence fills the observed
+/// fields, and the declaration stays under its own name.
+#[test]
+#[trace("FR-013-AC-1")]
+fn a_declared_mode_never_fills_an_observed_value() {
+    let enrolled = touch();
+    let software = runs(true, "ED25519", &fingerprint('S'), false, None);
+    let result = graded(
+        vec![with(enrolled.clone(), software)],
+        &VerifierPolicy::built_in(),
+        1,
+    );
+    let [seen] = result.signatures.as_slice() else {
+        panic!("one observation per role");
+    };
+    assert_eq!(seen.observed_key_type, Some(KeyType::Ed25519));
+    assert_eq!(seen.fingerprint, Some(fingerprint('S')));
+    assert_eq!((seen.user_present, seen.user_verified), (None, None));
+    assert_eq!(seen.enrolled_key_type, enrolled.key_type);
+    assert_eq!(seen.declared_class, enrolled.declared_class);
+
+    let unsigned = graded(vec![absent(enrolled)], &VerifierPolicy::built_in(), 1);
+    let seen = &unsigned.signatures[0];
+    assert_eq!(
+        (&seen.fingerprint, seen.observed_key_type, seen.flags.raw),
+        (&None, None, None)
+    );
+    assert_eq!((seen.user_present, seen.user_verified), (None, None));
+}
+
+/// Every item a consumer without default features is promised, used through the
+/// public API. `make test` also builds and runs this file that way.
+#[test]
+#[trace("FR-010-AC-5")]
+fn the_pure_baseline_offers_rules_policy_grading_and_enrollment_types() {
+    assert_eq!(KeyType::Ed25519.tier(), Tier::Classical256);
+    assert_eq!(
+        AlgorithmRule::new(Vec::new(), Tier::Classical256, false),
+        Err(PolicyDefect::EmptyAcceptedList)
+    );
+    let rule = AlgorithmRule::new(vec![KeyType::Mldsa44Ed25519], Tier::Classical256, true).unwrap();
+    let deferred = rule.in_force(Some(10), 5);
+    assert!(deferred.post_quantum_deferred());
+    assert_eq!(
+        deferred
+            .judge(&[StrengthInput::FixedTier(Tier::Classical256)])
+            .outcome,
+        StrengthOutcome::Met
+    );
+    assert_eq!(VerifierPolicy::MAX_BYTES, 64 * 1024);
+    assert_eq!(
+        VerifierPolicy::check_len(VerifierPolicy::MAX_BYTES + 1),
+        Err(PolicyDefect::Oversized)
+    );
+    let built_in = VerifierPolicy::built_in();
+    let result = graded(vec![ok(touch())], &built_in, 1);
+    assert_eq!(result.grade, Grade::Approved);
+
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let enrollment = AuthenticatorEnrollment {
+        protocol: AUTHENTICATOR_ENROLLMENT_PROTOCOL.into(),
+        allowed_signers_sha256: digest.clone(),
+        entries: vec![AuthenticatorEnrollmentEntry {
+            principal: PRINCIPAL.into(),
+            role: KeyRole::Primary,
+            key_type: KeyType::Ed25519Sk,
+            key_fingerprint: fingerprint('P'),
+            authenticator_class: AuthenticatorClass::YubikeyFido2,
+        }],
+    };
+    assert_eq!(enrollment.validate(&digest), Ok(()));
+    assert_eq!(
+        enrollment.validate("sha256:other"),
+        Err(EnrollmentDefect::AllowedSignersDigest)
     );
 }

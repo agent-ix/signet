@@ -5,6 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -904,6 +905,19 @@ impl Drop for FileLock {
     fn drop(&mut self) {
         // Closing the descriptor releases the lock if unlocking fails.
         let _ = self.0.unlock();
+    }
+}
+/// [`lock_file`] that waits up to `wait` for a holder to release.
+#[implements("FR-002-AC-2")]
+pub(crate) fn lock_file_within(path: &Path, layer: ErrorLayer, wait: Duration) -> Result<FileLock> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock_file(path, layer) {
+            Err(error) if error.code == ErrorCode::Locked && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            outcome => return outcome,
+        }
     }
 }
 /// Kernel lock with no stale PID guessing; released automatically on process exit.

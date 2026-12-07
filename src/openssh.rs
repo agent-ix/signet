@@ -190,7 +190,7 @@ pub struct Verification {
     pub signature_valid: bool,
     /// Allowed-signers success AND exact expected fingerprint.
     pub principal_trusted: bool,
-    /// Actual unique successful stdout record's fingerprint, when recognized.
+    /// Actual unique successful stdout record's fingerprint, when if expected.keygen() != self.path() {.
     pub fingerprint: Option<String>,
     /// Independent signature flags; no counter replay inference.
     pub flags: Flags,
@@ -578,10 +578,10 @@ impl OpenSsh {
     }
     /// Raw reusable EA migration seam; no SSH key/signature/certificate parser.
     ///
-    /// `expected_key_type` must come from trusted local configuration, never from
-    /// the signature. When given, a tool not observed to support it is refused as
-    /// unavailable before any verification command; every later failure is a
-    /// verification result.
+    /// `expected` is proof that this tool recognizes the expected key type, which
+    /// must come from trusted local configuration, never from the signature.
+    /// [`OpenSsh::recognize`] refuses an incapable tool as unavailable before any
+    /// verification command, so a failure here is a verification result.
     #[implements(
         "FR-003-AC-1",
         "FR-003-AC-2",
@@ -596,7 +596,7 @@ impl OpenSsh {
         namespace: &str,
         principal: &str,
         expected_fingerprint: &str,
-        expected: Option<&Recognized>,
+        expected: &Recognized,
         allowed_signers: &[u8],
     ) -> Result<Verification> {
         if !is_fingerprint(expected_fingerprint) {
@@ -606,7 +606,7 @@ impl OpenSsh {
                 "invalid expected fingerprint",
             ));
         }
-        if expected.is_some_and(|recognized| recognized.keygen() != self.path()) {
+        if expected.keygen() != self.path() {
             return Err(Error::new(
                 ErrorCode::Unavailable,
                 ErrorLayer::Tool,
@@ -622,7 +622,7 @@ impl OpenSsh {
     /// Observe original SSHSIG bytes without requiring an expected key identity.
     ///
     /// Trust-verifier success and diagnostic flags remain independent of stdout
-    /// fingerprint lookup. Product callers use `verify_raw` for exact-key matching.
+    /// fingerprint lookup. Use `verify_raw` for exact-key matching.
     #[implements("FR-003-AC-6", "FR-003-AC-7", "FR-003-AC-8")]
     pub fn observe_raw(
         &self,

@@ -261,6 +261,21 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
             },
             "{byte:#04x}"
         );
+        // Without presence the signing step is refused, naming the enrolled
+        // mode, what it requires and what was observed.
+        let uv = if byte & 0x04 != 0 { "set" } else { "clear" };
+        let named = format!("mode yubikey_touch requires UP, observed UP clear, UV {uv}");
+        assert_eq!(finished.exit == 0, present, "{}", finished.transcript);
+        assert_eq!(
+            finished.transcript.contains(&named),
+            !present,
+            "{}",
+            finished.transcript
+        );
+        let (_, summary) = installation.signet_json(&["status", "--session", &session]);
+        let next = summary["next_action"].as_str().unwrap();
+        assert_eq!(next.starts_with("presence: "), !present, "{next}");
+        assert_eq!(next.contains(&named), !present, "{next}");
         let response = installation.path(&format!("{session}.response.json"));
         assert!(response.is_file(), "{byte:#04x}: {}", finished.transcript);
         let report = verify(&installation, &session);

@@ -31,6 +31,7 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     let s = response.request().statement().fields();
     let signed_by = &response.signatures()[0].signature;
     let signer = &s.signers[0].fingerprint;
+    let recognized = fixture.tool.recognize(KeyType::Ed25519).unwrap();
     let verify = |payload: &[u8],
                   signature: &[u8],
                   namespace: &str,
@@ -40,7 +41,13 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
         fixture
             .tool
             .verify_raw(
-                payload, signature, namespace, principal, expected, None, allowed,
+                payload,
+                signature,
+                namespace,
+                principal,
+                expected,
+                &recognized,
+                allowed,
             )
             .unwrap()
     };

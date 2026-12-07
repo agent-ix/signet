@@ -60,7 +60,7 @@ With `default-features = false`, the library exposes pure `openssh` observations
 
 `keys::KeyType` defines the key type names. A successful verifier record supplies a fingerprint only for `RSA`, `DSA`, `ECDSA`, `ED25519`, `ECDSA-SK`, `ED25519-SK`, `ECDSA384-SK`, `MLDSA44-ED25519` or the `-CERT` form of one of them.
 
-`verify_raw` also takes an optional `Recognized` value for the expected key type, which must come from trusted local configuration; `OpenSsh::recognize` fails as `unavailable` when the tool is not observed to support the type. Otherwise every rejected signature is a verification result. `observe_raw` takes no expected type and makes no availability claim.
+`verify_raw` also takes a `Recognized` value for the expected key type, which must come from trusted local configuration; `OpenSsh::recognize` fails as `unavailable` when the tool is not observed to support the type, so no caller of `verify_raw` can read an incapable tool as a rejected signature. Every rejected signature is then a verification result. `observe_raw` takes no expected type and makes no availability claim.
 
 `SshVerificationObservation` owns EA's successful auxiliary Git-verification behavior: gesture uses the first valid flags record, skipping malformed records; later duplicates do not replace it. A failed auxiliary trust run supplies none gesture/no fingerprint even if a separate cryptographic check succeeded. `Flags::from_verify_stderr` remains the strict product policy: multiple matching records are unknown. Both use one flags-record parser and one UP/UV mapping. EA retains Git object/trailer/snapshot/wire/policy ownership and namespace `git`.
 

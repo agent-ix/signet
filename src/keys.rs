@@ -156,6 +156,18 @@ pub enum SignerMode {
     /// Existing macOS native SK handle with Apple's measured provider.
     MacosNative,
 }
+impl SignerMode {
+    /// The name the mode has on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::YubikeyTouch => "yubikey_touch",
+            Self::YubikeyUv => "yubikey_uv",
+            Self::YubikeyNoTouch => "yubikey_no_touch",
+            Self::MacosNative => "macos_native",
+        }
+    }
+}
 
 /// One row of the mode and declared class table. The first key type of a role
 /// is the one used when the operator names none.
