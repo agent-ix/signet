@@ -10,7 +10,7 @@ use std::{os::unix::process::CommandExt, process::Command};
 use ix_trace_rs::implements;
 use signet_fido_harness::{
     image,
-    scenario::{SCENARIO_ENV, SCENARIO_FILE},
+    scenario::{DELAY_FILE, SCENARIO_ENV, SCENARIO_FILE},
 };
 
 #[implements("NFR-002-AC-7")]
@@ -25,6 +25,12 @@ fn run() -> std::io::Error {
     let Some(installation) = installation else {
         return std::io::Error::other("the stand-in is not inside an installation");
     };
+    // A test slows the tool to hold Signet in a working state.
+    if let Ok(delay) = std::fs::read_to_string(installation.join(DELAY_FILE)) {
+        if let Ok(delay) = delay.trim().parse() {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+    }
     let mut keygen = Command::new(image::KEYGEN);
     keygen
         .args(std::env::args_os().skip(1))

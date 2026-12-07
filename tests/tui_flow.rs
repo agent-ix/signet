@@ -466,6 +466,7 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
     }
 }
 
+const SIGNET: &str = env!("CARGO_BIN_EXE_signet");
 const PASSPHRASE: &str = "SYNTHETIC_TEST_PASSPHRASE_ONLY";
 
 fn typed(text: &str) -> String {
@@ -496,7 +497,7 @@ fn imported(fixture: &common::Fixture, home: &Path) -> uuid::Uuid {
 fn a_menu_action_runs_through_input_confirmation_and_handoff() {
     let directory = tempfile::tempdir().unwrap();
     let home = home_of(&directory);
-    let mut view = ViewDriver::spawn(&home, &[]);
+    let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     view.step("Not configured", ENTER);
     view.step("Choose your signer", ENTER);
     view.step("Choose the primary key type", ENTER);
@@ -538,7 +539,7 @@ fn a_refused_action_shows_the_core_code_and_layer() {
     )
     .unwrap();
     let before = snapshot(&home);
-    let mut view = ViewDriver::spawn(&home, &[]);
+    let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     let screen = view.see("Trusts");
     assert!(screen.contains("› 05 Verify a response"), "{screen}");
     assert!(!screen.contains("ATTENTION"));
@@ -566,7 +567,7 @@ fn a_session_changed_since_it_was_listed_is_refused() {
     let id = imported(&fixture, &home);
     let root = home.join("sessions");
     let policy = fixture.policy.directory().to_str().unwrap().to_owned();
-    let mut view = ViewDriver::spawn(&home, &["--policy", &policy]);
+    let mut view = ViewDriver::launch(SIGNET, &home, &["--policy", &policy]);
     // Sign a request: the listed session, then Back at the confirmation.
     view.step("Configured as", "j\r");
     view.step("Choose what to sign", "j\r");
@@ -615,7 +616,7 @@ fn ctrl_c_leaves_from_every_reading_state_and_changes_nothing() {
         ),
     ];
     for (state, route) in states {
-        let mut view = ViewDriver::spawn(&home, &["--policy", &policy]);
+        let mut view = ViewDriver::launch(SIGNET, &home, &["--policy", &policy]);
         for &(marker, keys) in route {
             view.step(marker, keys);
         }

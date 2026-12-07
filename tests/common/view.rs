@@ -27,8 +27,9 @@ pub struct ViewDriver {
     seen: usize,
 }
 impl ViewDriver {
-    /// Launch `signet --home <home>` with `arguments` and no command.
-    pub fn spawn(home: &Path, arguments: &[&str]) -> Self {
+    /// Launch `<program> --home <home>` with `arguments` and no command. The
+    /// program is the `signet` under test.
+    pub fn launch(program: &str, home: &Path, arguments: &[&str]) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows: ROWS,
@@ -37,7 +38,7 @@ impl ViewDriver {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
+        let mut command = portable_pty::CommandBuilder::new(program);
         command.arg("--home");
         command.arg(home);
         command.args(arguments);
@@ -97,6 +98,23 @@ impl ViewDriver {
             }
             if Instant::now() >= deadline {
                 self.fail(&format!("the view did not show {marker}"));
+            }
+            self.receive();
+        }
+    }
+    /// Wait for one of two screens; whether it is the first.
+    pub fn see_either(&mut self, first: &str, second: &str) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let screen = self.screen();
+            if screen.contains(first) {
+                return true;
+            }
+            if screen.contains(second) {
+                return false;
+            }
+            if Instant::now() >= deadline {
+                self.fail(&format!("the view showed neither {first} nor {second}"));
             }
             self.receive();
         }

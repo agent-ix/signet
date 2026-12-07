@@ -38,7 +38,7 @@ fn command_line(home: &Path, arguments: &[&str]) -> String {
 }
 /// Drive the view through `steps` and require the same pair on its screen.
 fn in_view(home: &Path, policy: &str, steps: &[(&str, &str)], expected: &str) {
-    let mut view = ViewDriver::spawn(home, &["--policy", policy]);
+    let mut view = ViewDriver::launch(env!("CARGO_BIN_EXE_signet"), home, &["--policy", policy]);
     for &(marker, keys) in steps {
         view.step(marker, keys);
     }

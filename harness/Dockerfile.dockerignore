@@ -9,4 +9,5 @@
 !spec/assurance/golden-vectors-v2.json
 !spec/objects
 !harness
+!helpers/macos/bridge
 **/target
