@@ -3,16 +3,20 @@ id: signet_key_capability_machine
 title: SignetKeyCapability
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_type_keycapability', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_typerecognition', type: references}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetKeyCapability
 
 What one selected OpenSSH build can do with one signer route. Every operation that needs an answer observes it afresh; no state is persisted or cached. `available`, `no_fido_provider`, `unsupported` and `undetermined` are the answers of the `KeyCapability` enumeration. `unobserved` and `recognized` exist only inside one observation.
 
-The key type answer comes from the selected `ssh-keygen` refusing or accepting an explicit `-t` type in a run that cannot write a key or load a provider. The provider answer for a security-key type comes from the effective `SecurityKeyProvider` value that the sibling `ssh` prints with `-G -F none`, a run that reads no configuration file, opens no connection, loads no identity and loads no provider. `ssh` and `ssh-keygen` of one directory are taken to be one build. The sibling is looked for beside the resolved `ssh-keygen` only. Without it the answer is `undetermined`: no `ssh` from `PATH`, no version string and no installation path substitutes, and the refusal says to select a complete OpenSSH installation. Where the build's provider helper is found beside that installation (`../libexec/ssh-sk-helper` or `../lib/openssh/ssh-sk-helper` from the tool's directory), it is run once with an option it does not have: the usage answer with exit 1 shows that the program and its libraries load, and the run ends before any request is read or provider opened. Any other result is a broken helper. A helper that is not found there is reported as unchecked and decides nothing. The macOS native route uses `/usr/lib/ssh-keychain.dylib` and asks neither program about a built-in provider. That library serves only Secure Enclave `sk-ecdsa-sha2-nistp256@openssh.com` identities: it is passed to OpenSSH for `macos_native` and for no other mode, and it never makes a USB-authenticator route available.
+The key type answer comes from the selected `ssh-keygen` refusing or accepting an explicit `-t` type in a run that cannot write a key or load a provider. The provider answer for a security-key type comes from the effective `SecurityKeyProvider` value that the sibling `ssh` prints for `-G -F none localhost`, a run that reads no configuration file, resolves no name, opens no connection, loads no identity and loads no provider. `ssh` and `ssh-keygen` of one directory are taken to be one build. The sibling is looked for beside the resolved `ssh-keygen` only. Without it the answer is `undetermined`: no `ssh` from `PATH`, no version string and no installation path substitutes, and the refusal says to select a complete OpenSSH installation. The installation's provider helper is looked for under its prefix, the parent of the tool's directory, at `libexec/ssh-sk-helper`, `libexec/openssh/ssh-sk-helper`, `lib/openssh/ssh-sk-helper` and `lib/ssh/ssh-sk-helper`, in that order. The found helper is run once with an option it does not have: the usage answer with exit 1 shows that the program and its libraries load, and the run ends before any request is read or provider opened. Any other result is a broken helper. A helper found at none of these makes the answer `undetermined`. A security-key child is given that same helper in `SSH_SK_HELPER`, so the program checked is the program that runs. The macOS native route uses `/usr/lib/ssh-keychain.dylib` and asks neither program about a built-in provider. That library serves only Secure Enclave `sk-ecdsa-sha2-nistp256@openssh.com` identities: it is passed to OpenSSH for `macos_native` and for no other mode, and it never makes a USB-authenticator route available.
 
-`available` establishes that the build recognizes the type and names a provider for it. It does not establish that a device is connected, unlocked, or holds the key or supports the algorithm. Those are observed only by an attempted operation of the session lifecycle. Device facts are advisory: none is part of `KeyCapability` or of the signer capability, and none gates an operation. This change adds no device query.
+`available` establishes that the build recognizes the type and names a provider for it. It does not establish that a device is connected, unlocked, or holds the key or supports the algorithm. Those are observed only by an attempted operation of the session lifecycle. Device facts are advisory: none is part of `KeyCapability` or of the signer capability, none gates an operation, and Signet queries no device.
 
-Verification needs the key type answer only: it is admitted from `recognized` and never asks the provider question. The capability is observed again in the commit that uses it. Every path is listed in the [path matrix](../assurance/path-matrix.md).
+Verification does not consume `KeyCapability`. Its input is the `TypeRecognition` value that the tool layer alone yields; it never asks the provider question. The capability is observed again in the commit that uses it. Every path is listed in the [path matrix](../assurance/path-matrix.md).
 
 ## Properties
 
@@ -24,6 +28,7 @@ Verification needs the key type answer only: it is admitted from `recognized` an
 | type_refused | Boolean | 1..1 | |
 | provider_builtin | Boolean | 1..1 | |
 | provider_external_only | Boolean | 1..1 | |
+| helper_found | Boolean | 1..1 | |
 | helper_broken | Boolean | 1..1 | |
 | native_library_present | Boolean | 1..1 | |
 
@@ -56,13 +61,19 @@ not self.native_route and self.type_recognized and self.security_key_type
 ### ProviderBuiltIn
 
 ```quire
-self.provider_builtin and not self.helper_broken
+self.provider_builtin and self.helper_found and not self.helper_broken
 ```
 
 ### HelperBroken
 
 ```quire
-self.provider_builtin and self.helper_broken
+self.provider_builtin and self.helper_found and self.helper_broken
+```
+
+### HelperNotFound
+
+```quire
+self.provider_builtin and not self.helper_found
 ```
 
 ### ProviderExternalOnly
@@ -80,13 +91,19 @@ not self.provider_builtin and not self.provider_external_only
 ### NativeLibraryPresent
 
 ```quire
-self.native_route and self.native_library_present
+self.native_route and self.native_library_present and self.helper_found and not self.helper_broken
 ```
 
 ### NativeLibraryAbsent
 
 ```quire
-self.native_route and not self.native_library_present
+self.native_route and (not self.native_library_present or (self.helper_found and self.helper_broken))
+```
+
+### NativeHelperNotFound
+
+```quire
+self.native_route and self.native_library_present and not self.helper_found
 ```
 
 ## Operations
@@ -120,8 +137,10 @@ self.native_route and not self.native_library_present
 | recognized | no_fido_provider | observe_provider | ProviderExternalOnly | |
 | recognized | no_fido_provider | observe_provider | HelperBroken | |
 | recognized | undetermined | observe_provider | ProviderUnanswered | |
+| recognized | undetermined | observe_provider | HelperNotFound | |
 | unobserved | available | observe_native_library | NativeLibraryPresent | |
 | unobserved | no_fido_provider | observe_native_library | NativeLibraryAbsent | |
+| unobserved | undetermined | observe_native_library | NativeHelperNotFound | |
 
 ## Layers
 
@@ -130,7 +149,7 @@ Each layer asks one question and yields one closed fact. A layer is asked only a
 | Layer | Question | Source | Present |
 |---|---|---|---|
 | tool | Does the selected build recognize the key type | ssh-keygen refusal or acceptance of the type | yes |
-| provider | Does Signet have a FIDO provider that loads for this build | sibling ssh effective setting and the helper load check, or the macOS native library file | yes |
+| provider | Does Signet have a FIDO provider that loads for this build | sibling ssh effective setting and the helper load check, or the macOS native library file and the helper load check | yes |
 | platform | May the route run on this operating system | compile target | native route only |
 | device | Is an authenticator present and able to perform the route | advisory only, never gating; established by an attempted operation | no |
 
@@ -146,4 +165,7 @@ stateDiagram-v2
   recognized --> available: provider layer passes
   recognized --> no_fido_provider: provider layer refuses
   recognized --> undetermined: provider layer unanswered
+  unobserved --> available: native library and helper
+  unobserved --> no_fido_provider: native library absent or helper broken
+  unobserved --> undetermined: native helper not found
 ```

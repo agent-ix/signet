@@ -3,6 +3,8 @@ id: signet_nonce_machine
 title: SignetReplayNonce
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetReplayNonce
 

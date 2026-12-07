@@ -33,4 +33,4 @@ Actions: install; `--help` and `--version`; no command (terminal view or help); 
 
 ## Traceability (Informative)
 
-Transitions: capability `observe_key_type`, `observe_provider`, `observe_native_library`; terminal `select_action`, `finish`, `quit`. No criterion covers installation itself.
+Transitions: capability `observe_key_type`, `observe_provider`, `observe_native_library`; terminal `select_action`, `finish`, `quit`.

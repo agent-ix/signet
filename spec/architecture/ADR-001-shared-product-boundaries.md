@@ -13,6 +13,7 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-008', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/NFR-001', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-010', type: realizes_requirement}
+  - {target: 'ix://agent-ix/signet/ADR-004', type: relates_to}
 ---
 # ADR-001: Shared semantic and operation boundaries
 
@@ -20,7 +21,7 @@ relationships:
 
 Accepted. EA-175 independent design dispositions accepted the product design and the confined process amendment at 921da3c. The library owns these boundaries; platform qualification remains explicit.
 
-Amended by ADR-004: a signing attempt that produced no signature may be retried on an explicit human request, as a new attempt with a new operation id. No resume or completion route signs again, and the ticket rules are unchanged.
+ADR-004 governs retry: a signing attempt that produced no signature may be retried on an explicit human request, as a new attempt with a new operation id. No resume or completion route signs again, and every attempt follows the ticket rules.
 
 ## Context
 

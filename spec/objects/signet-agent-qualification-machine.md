@@ -3,6 +3,9 @@ id: signet_agent_qualification_machine
 title: SignetAgentQualification
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_signing_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetAgentQualification
 

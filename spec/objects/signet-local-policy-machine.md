@@ -3,10 +3,14 @@ id: signet_local_policy_machine
 title: SignetLocalPolicy
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_type_publicenrollment', type: references}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetLocalPolicy
 
-One policy directory holds at most one enrolled identity: `allowed-signers` and the digest-bound `enrollment.json`. The state is read from the two files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
+One policy directory holds at most one identity, in one of two forms. A signer policy is `allowed-signers` and the digest-bound `enrollment.json`, written by publication. A verifier policy is `allowed-signers` and the digest-bound `trusted-signer.json`, which holds the PublicEnrollment a receiver imported; it names no private path. The state is read from the files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
 
 Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
 
@@ -16,6 +20,7 @@ Every path through these rows is listed in the [path matrix](../assurance/path-m
 |---|---|---|---|
 | directory_private | Boolean | 1..1 | |
 | intent_durable | Boolean | 1..1 | |
+| import_confirmed | Boolean | 1..1 | |
 | file_matches_intent | Boolean | 1..1 | |
 | pair_digest_bound | Boolean | 1..1 | |
 
@@ -24,13 +29,19 @@ Every path through these rows is listed in the [path matrix](../assurance/path-m
 ### WriteGuard
 
 ```quire
-self.directory_private and self.intent_durable
+self.directory_private and (self.intent_durable or self.import_confirmed)
 ```
 
 ### BindGuard
 
 ```quire
-self.directory_private and self.pair_digest_bound
+self.directory_private and self.intent_durable and self.pair_digest_bound
+```
+
+### TrustGuard
+
+```quire
+self.directory_private and self.import_confirmed and self.file_matches_intent and self.pair_digest_bound
 ```
 
 ## Operations
@@ -43,6 +54,10 @@ Pre: WriteGuard
 
 Pre: BindGuard
 
+### write_trust_record
+
+Pre: TrustGuard
+
 ### observe_damage
 
 ## States
@@ -50,9 +65,10 @@ Pre: BindGuard
 | State | Description |
 |---|---|
 | absent | Neither file exists; the directory is fresh |
-| incomplete | Exactly the intended allowed-signers file exists; only the owning publication may finish it |
-| configured | Both files exist and are digest-bound; the only state that authorizes signing or verification |
-| damaged | Mismatched, malformed, symlinked or non-private content; every authorizing operation refuses |
+| incomplete | Exactly an allowed-signers file exists; only the publication or the trust import whose intent it matches may finish it |
+| configured | A signer policy, digest-bound; authorizes signing, publication checks, verification and acceptance |
+| verifier | A verifier policy, digest-bound; authorizes verification and acceptance only |
+| damaged | Mismatched, malformed, symlinked, mixed or non-private content; every authorizing operation refuses |
 
 ## Transitions
 
@@ -60,9 +76,11 @@ Pre: BindGuard
 |---|---|---|---|---|
 | absent | incomplete | write_first_file | WriteGuard | |
 | incomplete | configured | write_second_file | BindGuard | |
+| incomplete | verifier | write_trust_record | TrustGuard | |
 | absent | damaged | observe_damage | | |
 | incomplete | damaged | observe_damage | | |
 | configured | damaged | observe_damage | | |
+| verifier | damaged | observe_damage | | |
 
 ## Diagram
 
@@ -71,6 +89,9 @@ stateDiagram-v2
   [*] --> absent
   absent --> incomplete: write_first_file
   incomplete --> configured: write_second_file
-  configured --> damaged: observe_damage
+  incomplete --> verifier: write_trust_record
+  absent --> damaged: observe_damage
   incomplete --> damaged: observe_damage
+  configured --> damaged: observe_damage
+  verifier --> damaged: observe_damage
 ```

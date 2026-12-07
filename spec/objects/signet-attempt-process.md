@@ -3,6 +3,9 @@ id: signet_attempt_process
 title: SignetAttemptProcess
 type: process
 object: process
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_operator_process', type: operates_on}
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: operates_on}
 ---
 # SignetAttemptProcess
 
@@ -45,12 +48,12 @@ self.replay_consumed implies self.verification_accepted
 
 | Step | Kind | Consumes | Emits | Description |
 |---|---|---|---|---|
-| select | command | | | Resolve local tool, exact identity and policy; validate strict request and immutable artifact manifest; establish the signer capability before any claim or session |
+| select | command | | | Resolve local tool, exact identity and policy; validate the strict Request being imported or the enrollment inputs, and the immutable artifact manifest; establish the signer capability before any claim or session |
 | claim | command | | | Persist the exact request digest claim and selected session UUID before creating a signable checkpoint; signing independently requires that exact claim ownership |
-| prepare_child | command | | | Decide every refusal that needs no child: capability, prompt route, terminal, deadline, platform, existing artifacts |
+| prepare_child | command | | | Decide every refusal that needs no child: capability, helper, prompt route, terminal, platform, existing artifacts |
 | checkpoint | command | | | Read every guard fact again under the session lock, then persist the begin transition before any key generation or signature |
 | release_terminal | command | | | Stop parent event reads and raw/alternate mode, then inherit the local terminal |
-| attempt | wait | | | Exactly one child attempt; batch software uses null streams and monotonic deadline |
+| attempt | wait | | | Exactly one child attempt under the monotonic wait limit; expiry kills and reaps it |
 | restore_terminal | compensation | | | Reap child and restore terminal on success, failure, signal or cancellation |
 | observe | event | | | Record child exit and, for signing, its failure class, independently from operator report and artifact evidence |
 | reconcile | decision | | | Inspect exact artifacts; never invoke generate/sign; verify signature or public identity |

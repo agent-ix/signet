@@ -3,10 +3,13 @@ id: signet_terminal_machine
 title: SignetTerminalView
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetTerminalView
 
-The terminal view is a driver of the core. It collects public input, shows what the core reports and calls core operations. It holds no guard: which sessions and operations are offered, and why one is refused, come from the core's offered-operation answer in the [session contract](signet-session-contract.md). The dashboard shows an overview, capability, result, session, evidence or error view with the same menu controls. Leaving with Back creates no session and changes none. Ctrl-C leaves from every state in which the parent reads the terminal. While a core operation is `working` the interrupt is held until the operation returns, so no save is cut short, and the view then leaves. While OpenSSH owns the terminal the interrupt goes to the child. Every path is listed in the [path matrix](../assurance/path-matrix.md).
+The terminal view is a driver of the core. It collects public input, shows what the core reports and calls core operations. It holds no guard: which sessions and operations are offered, and why one is refused, come from the core's offered-operation answer in the [session contract](signet-session-contract.md). The dashboard shows an overview, capability, result, session, evidence or error view with the same menu controls. Leaving with Back creates no session and changes none. Ctrl-C leaves from every state in which the parent reads the terminal. While a core operation is `working` the interrupt is held until the operation returns, so no save is cut short, and the view then leaves. While OpenSSH owns the terminal the interrupt goes to the child, and the wait limit of NFR-001-AC-3 ends a child that does not return. The view takes the terminal back only after the child is reaped, or when none was spawned. Every path is listed in the [path matrix](../assurance/path-matrix.md).
 
 ## Properties
 
@@ -16,6 +19,7 @@ The terminal view is a driver of the core. It collects public input, shows what 
 | input_present | Boolean | 1..1 | |
 | operator_confirmed | Boolean | 1..1 | |
 | child_requires_terminal | Boolean | 1..1 | |
+| child_spawned | Boolean | 1..1 | |
 | child_reaped | Boolean | 1..1 | |
 | operation_returned | Boolean | 1..1 | |
 | interrupt_pending | Boolean | 1..1 | |
@@ -50,6 +54,12 @@ self.operator_confirmed and self.child_requires_terminal
 
 ```quire
 self.child_reaped
+```
+
+### ChildGoneGuard
+
+```quire
+self.child_reaped or not self.child_spawned
 ```
 
 ### DeferredQuitGuard
@@ -129,7 +139,7 @@ Pre: DeferredQuitGuard
 | working | dashboard | fail | | |
 | handed_off | choosing | restore | RestoreGuard | |
 | handed_off | working | restore | RestoreGuard | |
-| handed_off | dashboard | fail | | |
+| handed_off | dashboard | fail | ChildGoneGuard | |
 | choosing | dashboard | back | | |
 | entering | dashboard | back | | |
 | confirming | dashboard | back | | |
@@ -150,7 +160,12 @@ stateDiagram-v2
   choosing --> entering: need_input
   entering --> confirming: ask_confirmation
   choosing --> confirming: ask_confirmation
+  choosing --> working: submit
+  entering --> entering: need_input
+  entering --> choosing: submit
   entering --> working: submit
+  working --> confirming: ask_confirmation
+  handed_off --> dashboard: fail [ChildGoneGuard]
   confirming --> working: confirm
   confirming --> handed_off: hand_off
   handed_off --> choosing: restore (report)
@@ -160,6 +175,9 @@ stateDiagram-v2
   entering --> dashboard: back
   confirming --> dashboard: back
   dashboard --> exited: quit
+  choosing --> exited: quit
+  entering --> exited: quit
+  confirming --> exited: quit
   working --> exited: deferred_quit
 ```
 
@@ -169,8 +187,9 @@ stateDiagram-v2
 |---|---|---|
 | Setup | working | capability report |
 | Enroll | choose route, enter principal and any import fields, confirm | enrollment preflight and create, then generate or import, then publish |
-| Create request | choose purpose, enter fields; or enter a request file path | create a signing request, or import one |
-| Sign | choose an offered session, confirm exact text, hand off, report | sign, then report |
+| Create request | choose purpose, enter fields and an output path | create a request file |
+| Sign | choose an offered session or enter a request file path, confirm exact text, hand off, report | import the request if given, sign, then report |
 | Verify | enter response path and audience | verify and accept |
 | Status and resume | choose a listed session, working, optionally confirm publication, retry or archive | list, reconcile, publish, retry, archive |
 | Export | choose an offered session, choose response or evidence, enter output path | response or evidence export |
+| Trust | choose export or import; enter the output path, or the file, expected fingerprint and mode, and confirm | trust export or trust import |

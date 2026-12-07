@@ -6,16 +6,19 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-004', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-012', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-013', type: realizes_requirement}
+  - {target: 'ix://agent-ix/signet/FR-014', type: realizes_requirement}
+  - {target: 'ix://agent-ix/signet/ADR-001', type: relates_to}
+  - {target: 'ix://agent-ix/signet/ADR-003', type: relates_to}
 ---
 # ADR-004: Core owned admission, evidence and recovery
 
 ## Status
 
-Proposed with EA-219; accepted when the pull request that carries it is accepted.
+Accepted.
 
 ## Context
 
-The command line and the terminal view each decided parts of admission. Refusals arrived after durable effects, some crash points had no way out, recorded claims could come from the operator's chosen mode, and a valid signature was accepted without the human presence the enrolled mode promises.
+Two drivers, the command line and the terminal view, share one set of saved operations. Admission decided in each driver lets them disagree, lets a refusal arrive after a durable effect and leaves crash points with no way out. A claim taken from the operator's chosen mode is not evidence, and a signature that verifies cryptographically does not by itself show the human presence the enrolled mode promises.
 
 ## Decision
 
@@ -25,17 +28,22 @@ Signing capability is a layered, observed value. Device facts are advisory and o
 
 Acceptance requires the presence flags of the receiver's enrolled mode.
 
-A signing attempt that produced no signature may be retried by an explicit human action while the request is unexpired. A verified session is terminal and reads change nothing. A session with no onward operation is archived, keeping its request claim.
+Creating a request is separate from creating a signing session: a requester needs no local identity, capability or session. A signer imports the request file. A receiver or requester obtains the signer's public enrollment and confirms it into its own verifier policy.
+
+A signing attempt that produced no signature may be retried by an explicit human action while the request is unexpired. Each attempt has its own request and signature files, so a child left by an earlier attempt cannot touch a later one. Every generation and signing wait is bounded. A verified session is terminal and reads change nothing. A session with no onward operation is archived, keeping its request claim.
 
 A signing child's stderr is passed through to the terminal and matched against fixed whole lines so a failure can name its layer; nothing but the class is kept.
 
+A security-key child runs the provider helper Signet checked. Generation and signing run only at a local terminal; the product has no batch signing mode.
+
 ## Consequences
 
-Saved-session and policy formats may change; before release the operator resets local state by hand. Receivers refuse signatures that earlier builds accepted without the required flags. Signing sessions have a retry and an archive operation; enrollment has archive only. A host whose OpenSSH has no loadable FIDO provider is refused before any PIN prompt, and can still verify.
+There is one saved-session and policy format; local state in any other form is reset by hand. Receivers refuse a signature without the required flags. Signing sessions have a retry and an archive operation; enrollment has archive only. A host whose OpenSSH has no loadable FIDO provider is refused before any PIN prompt, and can still verify.
 
 ## Alternatives Considered
 
 - Treating flags as evidence only leaves a silent signature accepted as a human approval.
+- A batch signing mode for tests would be a product path that exists for tests; a pseudo-terminal drives the real route instead.
 - Making every failed attempt final forces a new request from the requester for a mistyped PIN.
 - Gating on device queries would refuse hardware signing wherever the query tool is absent and would depend on state that changes between the query and the attempt.
 - Matching nothing on stderr leaves every signing failure indistinguishable, since each exits 255.

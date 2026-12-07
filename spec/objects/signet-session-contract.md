@@ -3,6 +3,11 @@ id: signet_session_contract
 title: SignetSessionContract
 type: interface
 object: interface
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_type_request', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_response', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_publicenrollment', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_errorcode', type: references}
 ---
 # SignetSessionContract
 
@@ -38,13 +43,33 @@ operations:
     output: Session
     semantics: move the session out of the listing; keep its request claim; remove nothing
   - name: offered
-    inputs: [session]
-    output: Session
-    semantics: the operations the current kind and stage admit, each admitted or with its typed refusal
-  - name: list
     inputs: [session_id]
-    output: Session
+    output: OfferedOperations
+    semantics: the operations the saved kind and stage offer, each admitted or with its typed refusal
+  - name: offered_home
+    inputs: [policy_directory]
+    output: OfferedOperations
+    semantics: the operations that need no session, keyed by the policy state, each admitted or with its typed refusal
+  - name: list
+    inputs: []
+    output: SessionEntry[]
     semantics: one entry per session directory without exclusive locking; an unreadable or busy entry is reported and never hides the others
+  - name: create_request
+    inputs: [statement, profile, output_path]
+    output: Request
+    semantics: build and write a Request; no policy, capability, claim or session
+  - name: import_request
+    inputs: [request, policy_directory]
+    output: Session
+    semantics: claim the exact request and create its signing session for the enrolled signer
+  - name: export_trust
+    inputs: [policy_directory, output_path]
+    output: PublicEnrollment
+    semantics: write the public form of a signer policy
+  - name: import_trust
+    inputs: [public_enrollment, expected_fingerprint, expected_mode, policy_directory]
+    output: PolicyState
+    semantics: create a verifier policy after the receiver's own expectations match
 invariants:
   - session_id never changes; operation_id changes only with a return to not_started
   - selected request, identity and tool/provider references never change
@@ -76,7 +101,9 @@ invariants:
 
 Returns: Session[1..1]
 
-`SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare `request.json` and `request.json.sig`. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
+An `OfferedOperations` answer lists each operation of the tables below with either admission or the typed refusal. A `SessionEntry` is a session id with either its summary (kind, stage, next action) or the typed refusal that made it unreadable or busy. `archive` returns the archived session id and location. `PolicyState` is the state of the local policy machine.
+
+`SessionRecord` version 1 persists operation kind, stage, exact UUIDs, tool/provider provenance and `ArtifactManifest`. Enrollment manifests declare `key` and `key.pub`; signing manifests declare the request and signature of one attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference before begin; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity and request already selected. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
 ### reconcile
 
@@ -108,7 +135,7 @@ File routing is `Request` in, `Response` out. Response cannot choose policy, exe
 
 Returns: Session[1..1]
 
-For interactive mode all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. For a signing child the parent passes the child's stderr through to the terminal unchanged as it arrives and matches whole lines against the failure classes of the signing machine; only the class is kept. No transcripts, secret pipes, credential environment or caches exist. Parent always regains/restores terminal ownership after success, failure, spawn error and Ctrl-C; child is reaped before return. Explicit batch software mode has null streams, empty fixture passphrase and a monotonic deadline. It cannot invoke devices or retry encrypted fixture prompts. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
+For generation and signing all three streams must be local terminals. Parent stops input reads and restores normal terminal mode before child spawn; OpenSSH owns masked passphrase/PIN and touch waits. For a signing child the parent passes the child's stderr through to the terminal unchanged as it arrives and matches whole lines against the failure classes of the signing machine; only the class is kept. No transcripts, secret pipes, credential environment or caches exist. The wait has the monotonic limit of NFR-001-AC-3. Parent always regains/restores terminal ownership after success, failure, spawn error, Ctrl-C and expiry; child is reaped before return. Native mode is unavailable outside measured macOS; trusted display is unavailable everywhere until qualified.
 
 ## Features
 
@@ -121,7 +148,7 @@ For interactive mode all three streams must be local terminals. Parent stops inp
 
 ## Offered Operations
 
-One core table answers this for every driver. Capability, window, policy, tool and flag guards of the lifecycle machines then decide admission. A dash means the operation is not offered. `status` and listing are offered for every session, including one that cannot be read.
+Two core tables answer this for every driver: one for saved sessions and one, below it, for operations that need no session. Capability, window, policy, tool and flag guards of the lifecycle machines then decide admission. A dash means the operation is not offered. `status` and listing are offered for every session, including one that cannot be read.
 
 | Kind and stage | sign | generate or import | reconcile | publish | report | response | evidence | retry | archive |
 |---|---|---|---|---|---|---|---|---|---|
@@ -139,3 +166,13 @@ One core table answers this for every driver. Capability, window, policy, tool a
 | unreadable or inconsistent session | - | - | - | - | - | - | - | - | offered |
 
 `status`, `list`, `response`, `evidence` and acceptance inspection are reads: they take no write lock on the session and change no byte. `reconcile` writes only when it applies a transition; on `verified` and `published` it reverifies and returns the observation without writing. `archive` moves the whole session directory under the home's archive directory, changes nothing inside it, keeps the request claim, and touches no key or policy. It is the way out of a session with no onward operation, and an explicit way to give up on one. A damaged policy directory is not a session and still needs the manual reset.
+
+Operations that need no session are keyed by the state of the selected policy directory:
+
+| Policy state | setup | enroll | create request | import request | verify | trust export | trust import |
+|---|---|---|---|---|---|---|---|
+| absent | offered | offered | offered | - | - | - | offered |
+| incomplete | offered | - | offered | - | - | - | offered |
+| configured | offered | - | offered | offered | offered | offered | - |
+| verifier | offered | - | offered | - | offered | - | - |
+| damaged | offered | - | offered | - | - | - | - |

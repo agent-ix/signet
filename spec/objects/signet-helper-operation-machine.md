@@ -3,6 +3,8 @@ id: signet_helper_operation_machine
 title: SignetHelperOperation
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetHelperOperation
 

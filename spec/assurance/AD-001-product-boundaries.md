@@ -9,6 +9,8 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-001', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-012', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-013', type: realizes}
+  - {target: 'ix://agent-ix/signet/FR-014', type: realizes}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
   - {target: 'ix://agent-ix/signet/FR-002', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-003', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-004', type: realizes}
@@ -30,7 +32,9 @@ relationships:
 
 ## System Boundary
 
-The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper currently establishes trusted display.
+The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper establishes trusted display.
+
+The hardware claim of an enrolled key stays declared. Proving it is out of scope: it would require a basic attestation with a certificate chain (self-attestation proves nothing) validated to a vendor root the receiver pins, with the intermediates supplied by the receiver; an allow-list of authenticator model identifiers; a fresh challenge chosen by the receiver and checked by it, since the stored attestation does not carry it; a match between the attested credential key and the enrolled public key; and a verifier for all of that. It would establish an authenticator model or batch at enrollment, not a person, one particular device or any later signature.
 
 ## Views
 
@@ -52,7 +56,7 @@ The process, two operation-kind state-machine views and internal contract are di
 
 Separate `ready_to_publish`/`published` enrollment states from signature `verified`, since a public key is not possession evidence. Preserve observed child exit independently when artifacts later reconcile successfully. Keep operator action as a bounded report with no inferred updates. Use one typed transition table rather than repeated stage assignments; exhaustive negative tests cover every kind/state/event combination against hand-derived allowed rows.
 
-Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Batch children have deadlines and kill/reap cleanup; interactive terminal waits remain deliberate. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
+Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Generation and signing waits are bounded, with kill and reap at expiry. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
 
 ## Risks
 

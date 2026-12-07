@@ -25,18 +25,18 @@ relationships:
 
 ## Context
 
-Actions: `sign --session` or `--request`, `--policy`, `--batch-fixture`, `--reported-action`, `--output`; `retry` and `archive`; writing a verified response again; the terminal sign flow with confirmation, handoff, report, request import and response output.
+Actions: `sign --session` or `--request`, `--policy`, `--reported-action`, `--output`; `retry` and `archive`; writing a verified response again; the terminal sign flow with confirmation, handoff, report, request import and response output.
 
 ## Acceptance Examples (Illustrative)
 
 - US-006-EX-1: One child signs, the signature is verified and the Response can be returned from either interface (FR-004-AC-3, FR-006-AC-8, FR-007-AC-11).
-- US-006-EX-2: An expired request, unavailable capability, changed tool or identity, missing claim or missing terminal refuses and the session stays ready (FR-004-AC-13, FR-004-AC-15, FR-004-AC-16).
+- US-006-EX-2: An expired request, a request naming another signer, an unavailable capability, a changed tool or identity, a missing claim or a missing terminal refuses without starting a child (FR-004-AC-13, FR-004-AC-15, FR-004-AC-16).
 - US-006-EX-3: Back at confirmation starts nothing (FR-007-AC-7).
-- US-006-EX-4: Cancel, wrong PIN, nonzero exit or batch timeout is reported as an attempt with its session and failure class, never as a storage fault, and is not repeated on its own (FR-012-AC-6, NFR-001-AC-3, FR-004-AC-2).
-- US-006-EX-7: After a failed attempt that left no signature I can retry the same request myself while it is unexpired (FR-004-AC-21).
-- US-006-EX-8: A signature without the touch or PIN my enrolled mode promises is refused (FR-003-AC-14).
+- US-006-EX-4: Cancel, a refused PIN, nonzero exit or an expired wait is reported as an attempt with its session and outcome, never as a storage fault, and is not repeated on its own (FR-012-AC-6, NFR-001-AC-3, FR-004-AC-2).
 - US-006-EX-5: My report is recorded only after the attempt began and never changes the evidence (FR-004-AC-5, FR-004-AC-20).
 - US-006-EX-6: Both interfaces refuse the same cases with the same code (FR-012-AC-2).
+- US-006-EX-7: After a failed attempt that left no signature I can retry the same request myself while it is unexpired (FR-004-AC-21).
+- US-006-EX-8: A signature without the touch or PIN my enrolled mode promises is refused (FR-003-AC-14).
 
 ## Traceability (Informative)
 

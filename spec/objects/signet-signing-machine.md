@@ -3,6 +3,10 @@ id: signet_signing_machine
 title: SignetSigningLifecycle
 type: state_machine
 object: state_machine
+relationships:
+  - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_key_capability_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetSigningLifecycle
 
@@ -19,7 +23,7 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 | exact_tool_matches | Boolean | 1..1 | |
 | signer_capability_available | Boolean | 1..1 | |
 | prompt_route_admissible | Boolean | 1..1 | |
-| signature_absent_before_attempt | Boolean | 1..1 | |
+| attempt_signature_absent | Boolean | 1..1 | |
 | spawn_failed | Boolean | 1..1 | |
 | signature_valid | Boolean | 1..1 | |
 | principal_trusted | Boolean | 1..1 | |
@@ -32,7 +36,7 @@ One typed transition table in `session` owns both operation-kind lifecycles. Thi
 ### BeginGuard
 
 ```quire
-self.exact_request_matches and self.request_claim_owned and self.request_window_open and self.exact_identity_matches and self.exact_tool_matches and self.signer_capability_available and self.prompt_route_admissible and self.signature_absent_before_attempt
+self.exact_request_matches and self.request_claim_owned and self.request_window_open and self.exact_identity_matches and self.exact_tool_matches and self.signer_capability_available and self.prompt_route_admissible and self.attempt_signature_absent
 ```
 
 ### NotSpawnedGuard
@@ -50,7 +54,7 @@ self.exact_request_matches and self.exact_identity_matches and self.render_bindi
 ### RetryGuard
 
 ```quire
-self.operator_requested and self.request_window_open and self.request_claim_owned and self.signature_absent_before_attempt
+self.operator_requested and self.request_window_open and self.request_claim_owned and self.attempt_signature_absent
 ```
 
 ## Operations
@@ -89,7 +93,7 @@ Pre: RetryGuard
 | awaiting_human | Durable checkpoint precedes exactly one child attempt |
 | observed_success | Child exit zero, artifacts not yet verified |
 | observed_failure | Child nonzero, or the verifier refused the observed signature |
-| unknown_interaction | Interrupted or attempted operation without a signature |
+| unknown_interaction | Interrupted, timed out or attempted operation without a signature |
 | verified | Signature, local identity and the enrolled mode's required flags verified; terminal; no human action inferred beyond those flags |
 
 ## Transitions
@@ -120,24 +124,29 @@ Pre: RetryGuard
 
 `operation_id` names one attempt. It is fixed from `begin` until the session returns to `not_started`. Both returns, `child_not_spawned` and `retry`, assign a new `operation_id` in the same save, so a ticket or completion bound to the earlier id is refused. `session_id` and the request claim do not change.
 
-A retry is a human action: one explicit command or menu choice, never a loop, a timer, a resume or a reconciliation. It is admitted only while the request window is open and no signature file exists. A signature that was produced and refused, including for a missing presence flag, ends the request: it can only be archived. The receiver consumes a request's nonce once, so a second attempt cannot produce a second acceptance.
+A retry is a human action: one explicit command or menu choice, never a loop, a timer, a resume or a reconciliation. It is admitted only while the request window is open and the current attempt has no signature. A signature that was produced and refused, including for a missing presence flag, ends the request: it can only be archived. The receiver consumes a request's nonce once, so a second attempt cannot produce a second acceptance.
 
-After a process death the earlier OpenSSH prompt may still be open. The operator is told so before the retry. Whichever child writes a signature, it is verified by the same guard.
+Each attempt signs its own copy of the request and writes its signature beside it, under its `operation_id`. After a process death the earlier OpenSSH prompt may still be open; the operator is told so before the retry. Whatever that child writes lands under the earlier id, which is never read again and never meets the new attempt's files.
+
+The wait limit of NFR-001-AC-3 ends an attempt by the `interrupted` trigger with code `timeout`.
 
 ## Failure Classes
 
-A signing child that exits nonzero yields one class. A class is read only from a whole stderr line equal to one of these, under Signet's own arguments, environment and verbosity. Any other output, and output matching two classes, is `unknown_failure`. A class informs the operator and selects no transition and no guard.
+A signing child that exits nonzero yields one class. Each stderr line is compared, after removing its line ending including a carriage return, as a whole line with the class lines below, under Signet's own arguments, environment and verbosity. Output holding exactly one distinct class line has that class, and its other lines are ignored. No class line, or two different ones, is `unknown_failure`. A class informs the operator and selects no transition and no guard.
 
 | Class | Whole line | Layer |
 |---|---|---|
 | provider_missing | `No FIDO SecurityKeyProvider specified` | provider |
 | provider_unsupported | `internal security key support not enabled` | provider |
 | device_not_found | `Couldn't sign message: device not found` | device |
-| secret_refused | `Couldn't sign message: incorrect passphrase supplied to decrypt private key` | device |
+| pin_or_action_refused | `Couldn't sign message: incorrect passphrase supplied to decrypt private key` | device |
 | unsupported_feature | `Couldn't sign message: requested feature not supported` | device |
-| unknown_failure | anything else, including a bare `Couldn't sign message: invalid format` | tool |
+| unknown_failure | no class line, for example `Couldn't sign message: invalid format` alone | tool |
 
-A wrong device for a PIN-protected key, a blocked PIN, a declined touch and a touch timeout are not separable: OpenSSH reports each as `invalid format`, which is `unknown_failure`. A wrong PIN spends one of the authenticator's retries each time.
+- `pin_or_action_refused` covers a wrong PIN and a refused user action: OpenSSH reports both with that one line. The operator is told the authenticator refused, not that the PIN was wrong, and that a wrong PIN spends one of its retries.
+- `device_not_found` covers no authenticator and, for a touch-only key, another authenticator.
+- Removing the device while it signs, a touch that times out on the device and a blocked PIN are all reported as `invalid format`, which is `unknown_failure` and cannot be told apart.
+- `provider_missing` is followed by an `invalid format` line, which is not a class line.
 
 ## Diagram
 
@@ -149,12 +158,18 @@ stateDiagram-v2
   awaiting_human --> observed_success: child_success
   awaiting_human --> observed_failure: child_failure
   awaiting_human --> unknown_interaction: interrupted
+  awaiting_human --> unknown_interaction: signature_absent
+  awaiting_human --> observed_failure: signature_rejected
   awaiting_human --> verified: signature_verified
   observed_success --> verified: signature_verified
   observed_failure --> verified: signature_verified
   unknown_interaction --> verified: signature_verified
   observed_success --> unknown_interaction: signature_absent
   observed_success --> observed_failure: signature_rejected
+  observed_failure --> observed_failure: signature_absent
+  observed_failure --> observed_failure: signature_rejected
+  unknown_interaction --> unknown_interaction: signature_absent
+  unknown_interaction --> observed_failure: signature_rejected
   observed_failure --> not_started: retry [RetryGuard]
   unknown_interaction --> not_started: retry [RetryGuard]
   verified --> [*]

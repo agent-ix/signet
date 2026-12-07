@@ -39,4 +39,4 @@ Actions: `status`, `status --session`, `resume`, `retry`, `archive`, `enroll --s
 
 ## Traceability (Informative)
 
-Transitions: signing and enrollment reconciliation events, signing `retry`, `publish_incomplete`, `publish_complete`, `revalidate_published`; policy `observe_damage`. Manual reset of a damaged policy has no product operation.
+Transitions: signing and enrollment reconciliation events, signing `retry`, `publish_incomplete`, `publish_complete`; policy `observe_damage`. Manual reset of a damaged policy has no product operation.
