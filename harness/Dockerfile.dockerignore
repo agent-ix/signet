@@ -1,0 +1,10 @@
+# Only what the image copies; the build context is the repository root.
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src
+!assets
+!tests
+!harness
+**/target
