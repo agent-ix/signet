@@ -570,7 +570,17 @@ fn a_refused_action_shows_the_core_code_and_layer() {
     assert!(!screen.contains("Set up signing"));
     assert!(!screen.contains("Sign request"));
     view.send("jjjj\r");
-    let screen = view.see("Local capabilities");
+    let summary = view.see("OPENSSH SUPPORT");
+    assert!(
+        summary.contains("Trusts") && summary.contains("› Verify response"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("policy/policy") && !summary.contains("ssh-keygen"),
+        "{summary}"
+    );
+    view.send("\x1bOQ");
+    let screen = view.see("UNAVAILABLE ACTIONS");
     assert!(
         screen.contains("policy/policy: enroll is not offered"),
         "{screen}"

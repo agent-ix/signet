@@ -328,7 +328,7 @@ fn empty_home_navigation_and_cancellation_are_read_only() {
     for (action, marker) in [
         (STATUS, "Enroll a signer or import"),
         (EXPORT, "No session has a result"),
-        (SUPPORT, "SSH-KEYGEN KEY TYPES"),
+        (SUPPORT, "OPENSSH SUPPORT"),
     ] {
         menu(&mut view, action);
         view.see(marker);
@@ -347,6 +347,45 @@ fn empty_home_navigation_and_cancellation_are_read_only() {
     assert!(view.ended());
     assert!(signer.journal().is_empty());
     assert!(!signer.path("home").exists());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make tui-harness"]
+#[trace(
+    "FR-007-AC-1",
+    "FR-007-AC-5",
+    "FR-007-AC-6",
+    "FR-007-AC-9",
+    "FR-007-AC-10"
+)]
+fn signer_support_survives_resize_scroll_and_return_without_changing_policy() {
+    let signer = enrolled(false);
+    let before = snapshot(&signer.path("home"));
+    let mut view = launch(&signer, &[]);
+    menu(&mut view, SUPPORT);
+    let summary = view.see("OPENSSH SUPPORT");
+    row(&summary, &["Configured as", "operator"]);
+    assert!(
+        summary.contains("› Create request") && !summary.contains("policy/policy"),
+        "{summary}"
+    );
+    view.resize(12, 48);
+    view.see_when("compact summary", |s| {
+        s.contains("OPENSSH SUPPORT") && s.contains("1/") && s.contains("Toggle details")
+    });
+    view.send(DETAILS);
+    view.step("OpenSSH details", "\x1b[6~");
+    view.step("2/", DETAILS);
+    let restored = view.see_when("summary at top", |s| {
+        s.contains("OPENSSH SUPPORT") && s.contains("1/")
+    });
+    row(&restored, &["Configured as", "operator"]);
+    assert!(
+        restored.contains("› Create request") && restored.contains("Toggle details"),
+        "{restored}"
+    );
+    quit(view);
+    assert_eq!(before, snapshot(&signer.path("home")));
 }
 
 #[test]
@@ -912,7 +951,18 @@ fn malformed_policy_and_a_missing_tool_do_not_start_enrollment() {
         assert!(!home.contains(unavailable), "{home}");
     }
     menu(&mut view, SUPPORT);
-    view.see("Local capabilities");
+    let summary = view.see("OPENSSH SUPPORT");
+    row(&summary, &["Local policy", "Needs attention"]);
+    assert!(
+        !summary.contains("Not set up") && !summary.contains("not offered"),
+        "{summary}"
+    );
+    view.send(DETAILS);
+    let details = view.see("UNAVAILABLE ACTIONS");
+    assert!(
+        details.contains("policy/policy: enroll is not offered"),
+        "{details}"
+    );
     quit(view);
     assert_eq!(before, snapshot(&damaged));
     let missing = signer.path("missing/ssh-keygen");
