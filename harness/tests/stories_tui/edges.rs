@@ -358,21 +358,29 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
     menu(&mut view, ENROLL);
     view.step("Signing method", &format!("\r{RIGHT}\ralice"));
     view.see("alice▏");
-    view.resize(12, 48);
-    view.see_when("compact signer name", |screen| {
-        screen.contains("› Signer name") && !screen.contains("SIGNING KEYS")
-    });
-    view.send("@work");
-    let small = view.see("alice@work▏");
-    assert!(!small.contains("SIGNING KEYS"), "{small}");
-    view.step("alice@work", DETAILS);
-    view.step("Esc Return to setup", "\x1b[6~");
-    view.see("2/");
-    view.resize(32, 100);
-    view.send(ESCAPE);
-    let restored = view.see("SIGNING KEYS");
-    row(&restored, &["Signer name", "alice@work"]);
-    row(&restored, &["Post-quantum", "On · hybrid key"]);
+    for suffix in ["@", "wo", "r", "k"] {
+        view.resize(12, 48);
+        view.see_when("compact signer name", |screen| {
+            screen.contains("› Signer name") && !screen.contains("SIGNING KEYS")
+        });
+        view.send(suffix);
+        let small = view.see(&format!("{suffix}▏"));
+        assert!(!small.contains("SIGNING KEYS"), "{small}");
+        view.send(DETAILS);
+        view.step("Esc Return to setup", "\x1b[6~");
+        view.see("PgUp/Dn  2/");
+        view.resize(40, 100);
+        // The PTY resize returns before the application receives SIGWINCH.
+        // Only a wide frame can contain this entire line without a wrap.
+        view.step(
+            "Tool support only. Devices are checked during enrollment.",
+            ESCAPE,
+        );
+        let restored = view.see("SIGNING KEYS");
+        row(&restored, &["› Signer name", &format!("{suffix}▏")]);
+        row(&restored, &["Post-quantum", "On · hybrid key"]);
+    }
+    view.see("alice@work▏");
     view.send("\r\r");
     view.step("Review signer setup", ESCAPE);
     view.see("Not configured");
