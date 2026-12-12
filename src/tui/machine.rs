@@ -276,3 +276,6 @@ mod tests {
         refused(State::HandedOff, State::Exited, both);
     }
 }
+
+#[cfg(any(test, kani))]
+mod properties;

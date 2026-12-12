@@ -361,3 +361,6 @@ fn details(
     }
     frame.render_widget(text, body);
 }
+
+#[cfg(test)]
+mod tests;

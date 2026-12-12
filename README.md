@@ -43,7 +43,10 @@ They cover setup, request review, signing, trust, verification, recovery and exp
 plus compact layouts, color, keyboard navigation and terminal restoration.
 The test containers run without network access or access to your authenticator.
 
-`make fido-harness` also runs these tests as part of the full Docker suite.
+Forced failure and recovery cases run alongside successful workflows.
+`make fido-harness` includes the terminal tests in the full Docker suite.
+Run `make tui-proof` separately with Kani installed to verify terminal transitions and child ownership.
+See the [coverage guide](docs/terminal-tests.md) for the test matrix and hardware limits.
 
 ## License
 

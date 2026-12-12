@@ -816,3 +816,66 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         app.selected,
     );
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-007-AC-1", "FR-007-AC-9", "FR-007-AC-10")]
+    fn every_nonempty_visibility_mask_forms_one_reversible_menu_cycle() {
+        let order = [1, 2, 3, 4, 5, 6, 7, 0, 8];
+        for mask in 1u16..(1 << order.len()) {
+            let hidden = std::array::from_fn(|i| mask & (1 << i) == 0);
+            let visible: Vec<_> = order.into_iter().filter(|&i| !hidden[i]).collect();
+            let mut app = Dashboard {
+                hidden,
+                selected: visible[0],
+                ..Default::default()
+            };
+            for (down, up) in [
+                (KeyCode::Down, KeyCode::Up),
+                (KeyCode::Char('j'), KeyCode::Char('k')),
+            ] {
+                for &index in &visible {
+                    assert_eq!(app.key(KeyCode::Enter), Some(index));
+                    assert_eq!(app.key(down), None);
+                    assert!(!app.hidden[app.selected]);
+                }
+                assert_eq!(app.selected, visible[0]);
+                for &index in visible.iter().rev() {
+                    assert_eq!(app.key(up), None);
+                    assert_eq!(app.selected, index);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-007-AC-6", "FR-017-AC-6")]
+    fn evidence_round_trips_preserve_exact_text_menu_and_verdict() {
+        let report = Screen::new(
+            ScreenKind::Result,
+            "Check only",
+            vec![Section::Text("Not accepted".into())],
+        );
+        let details = Screen::new(
+            ScreenKind::Evidence,
+            "Details",
+            vec![Section::ExactText("a  b\n\nq".into())],
+        );
+        let mut app = Dashboard {
+            selected: 4,
+            screen: report.clone(),
+            evidence: Some(details.clone()),
+            ..Default::default()
+        };
+        for expected in [&details, &report, &details, &report] {
+            app.key(KeyCode::PageDown);
+            assert_eq!(app.key(KeyCode::F(2)), None);
+            assert_eq!(&app.screen, expected);
+            assert_eq!((app.selected, app.scroll), (4, 0));
+        }
+    }
+}

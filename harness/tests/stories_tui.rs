@@ -4,6 +4,8 @@
 //! The stories from the terminal view: the release binary on a
 //! pseudo-terminal, read from the screen it draws. Run only in the harness image
 //! (`make fido-harness`).
+#[path = "stories_tui/edges.rs"]
+mod edges;
 mod support;
 // Signet's own screen reader; the view has no test seam.
 #[path = "../../tests/common/view.rs"]
