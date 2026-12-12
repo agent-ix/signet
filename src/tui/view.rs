@@ -646,7 +646,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         );
         return;
     }
-    let footer_height = if area.width < 72 { 2 } else { 1 };
+    // "F2 Toggle details" takes one more column than "PgUp/Dn Details".
+    let footer_width = if app.evidence.is_some() { 73 } else { 72 };
+    let footer_height = if area.width < footer_width { 2 } else { 1 };
     let regions = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
