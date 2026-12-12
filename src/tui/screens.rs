@@ -5,9 +5,10 @@
 //! shown by one function, with its code and failing layer.
 use ix_trace_rs::implements;
 
+use super::host::{Observations, Platform, Usb};
 use super::view::{MenuAction, Screen, ScreenKind, Section, Tone};
 use crate::acceptance::AcceptanceVerdict;
-use crate::capability::KeyCapability;
+use crate::capability::{KeyCapability, ProviderFact};
 use crate::enrollment::{EnrollmentPlan, EnrollmentRoute};
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::LocalPolicy;
@@ -131,10 +132,66 @@ fn route_row(label: &str, route: &workflow::RouteReport) -> Section {
     status(label, &format!("{value} ({})", route.tier.as_str()), tone)
 }
 
+pub(super) const COMPANION_NOTE: &str = "This platform key is tier classical_256. It needs a post-quantum companion key. Without both signatures the set is incomplete. A verifier may require a signature stronger than 256 bits.";
+
+#[implements("FR-007-AC-16")]
+fn version(text: &str) -> Option<&str> {
+    let number = text
+        .strip_prefix("OpenSSH_for_Windows_")
+        .or_else(|| text.strip_prefix("OpenSSH_"))?
+        .split([',', ' '])
+        .next()?;
+    (number.starts_with(|c: char| c.is_ascii_digit())
+        && number.len() <= 24
+        && number
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+    .then_some(number)
+}
+
+#[implements("FR-007-AC-16")]
+fn host_rows(report: &SetupReport, host: &Observations) -> [Section; 5] {
+    let title = match host.platform {
+        Platform::Mac => "THIS MAC",
+        Platform::Windows => "WINDOWS",
+        Platform::Linux => "LINUX",
+        Platform::Other => "THIS COMPUTER",
+    };
+    let device = match host.usb {
+        Usb::YubiKeyFido => status("YubiKey", "USB connected · FIDO advertised", Tone::Positive),
+        Usb::YubiKey => status("YubiKey", "USB connected", Tone::Positive),
+        Usb::Yubico => status("Yubico USB", "Connected · model unknown", Tone::Neutral),
+        Usb::Absent => status("YubiKey", "Not detected on USB", Tone::Negative),
+        Usb::Unknown => status("YubiKey", "USB scan unavailable", Tone::Caution),
+    };
+    let openssh = match version(&report.openssh_version) {
+        Some(number) => status("OpenSSH", number, Tone::Positive),
+        None => status("OpenSSH", "Version unknown", Tone::Caution),
+    };
+    let (value, tone) = match host.provider {
+        ProviderFact::BuiltIn => ("Built in · helper working", Tone::Positive),
+        ProviderFact::ExternalOnly => ("Not built into this OpenSSH", Tone::Negative),
+        ProviderFact::HelperBroken => ("Helper failed to load", Tone::Negative),
+        ProviderFact::HelperNotFound => ("Helper not found", Tone::Caution),
+        ProviderFact::Unanswered => ("Could not verify", Tone::Caution),
+    };
+    [
+        Section::Heading(title.into()),
+        device,
+        openssh,
+        status("FIDO provider", value, tone),
+        field("Using", report.keygen.display().to_string()),
+    ]
+}
+
 /// Summarize tool support only. Keep platform imports distinct from the
 /// identically named security key type checked with the built-in provider.
-#[implements("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
-pub(super) fn setup_summary(report: &SetupReport, mut sections: Vec<Section>) -> Screen {
+#[implements("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
+pub(super) fn setup_summary(
+    report: &SetupReport,
+    host: &Observations,
+    mut sections: Vec<Section>,
+) -> Screen {
     use KeyCapability::*;
     let capability = |key_type| {
         report
@@ -148,13 +205,13 @@ pub(super) fn setup_summary(report: &SetupReport, mut sections: Vec<Section>) ->
         let (value, tone) = match primary {
             Available if needs_companion => match companion {
                 Available => ("Supported with a companion", Tone::Positive),
-                Undetermined => ("Companion support unknown", Tone::Neutral),
-                Unsupported | NoFidoProvider => ("Needs post-quantum support", Tone::Neutral),
+                Undetermined => ("Companion support unknown", Tone::Caution),
+                Unsupported | NoFidoProvider => ("Needs post-quantum support", Tone::Negative),
             },
             Available => ("Supported", Tone::Positive),
-            NoFidoProvider => ("Needs OpenSSH with FIDO", Tone::Neutral),
-            Unsupported => ("Not supported", Tone::Neutral),
-            Undetermined => ("Support unknown", Tone::Neutral),
+            NoFidoProvider => ("Needs a FIDO provider", Tone::Negative),
+            Unsupported => ("Not supported", Tone::Negative),
+            Undetermined => ("Support unknown", Tone::Caution),
         };
         status(label, value, tone)
     };
@@ -171,35 +228,49 @@ pub(super) fn setup_summary(report: &SetupReport, mut sections: Vec<Section>) ->
             Unsupported => 0,
         })
         .unwrap_or(Undetermined);
+    sections.extend(host_rows(report, host));
     sections.extend([
-        Section::Heading("OPENSSH SUPPORT".into()),
+        Section::Heading("\nSIGNING OPTIONS".into()),
         support("Software key", report.software.capability, false),
+        support("YubiKey signing", yubikey, false),
         support("Post-quantum", companion, false),
-        support("YubiKey", yubikey, false),
-        if report.macos_native.capability == NoFidoProvider {
-            status(
-                "macOS identity",
-                "Native provider unavailable",
-                Tone::Neutral,
-            )
-        } else {
-            support("macOS identity", report.macos_native.capability, true)
-        },
-        support("Windows Hello", capability(KeyType::EcdsaSk), true),
-        Section::Note("\nDevices are checked during setup.".into()),
     ]);
+    match host.platform {
+        Platform::Mac if report.macos_native.capability == NoFidoProvider => sections.push(status(
+            "macOS identity",
+            "Native provider unavailable",
+            Tone::Negative,
+        )),
+        Platform::Mac => sections.push(support(
+            "macOS identity",
+            report.macos_native.capability,
+            true,
+        )),
+        Platform::Windows => {
+            sections.push(support("Windows Hello", capability(KeyType::EcdsaSk), true))
+        }
+        Platform::Linux | Platform::Other => {}
+    }
     Screen::new(ScreenKind::Setup, "Signing setup", sections)
 }
 
-#[implements("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17", "FR-007-AC-5")]
-pub(super) fn setup_details(report: &SetupReport) -> Screen {
+#[implements(
+    "FR-005-AC-6",
+    "FR-005-AC-10",
+    "FR-005-AC-17",
+    "FR-007-AC-5",
+    "FR-007-AC-16"
+)]
+pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen {
     let mut screen = Screen::new(
         ScreenKind::Setup,
         "OpenSSH details",
         vec![
-            Section::Text("Tool support only. Devices are checked during enrollment.".into()),
+            Section::Text(
+                "USB presence alone does not verify a security key. Enrollment checks the device."
+                    .into(),
+            ),
             route_row("Software", &report.software),
-            route_row("macOS identity", &report.macos_native),
             status(
                 "Trusted display",
                 if report.trusted_display {
@@ -212,6 +283,11 @@ pub(super) fn setup_details(report: &SetupReport) -> Screen {
             Section::Heading("SSH-KEYGEN KEY TYPES".into()),
         ],
     );
+    if platform == Platform::Mac {
+        screen
+            .sections
+            .insert(2, route_row("macOS identity", &report.macos_native));
+    }
     screen.sections.extend(
         report
             .key_types
@@ -222,7 +298,7 @@ pub(super) fn setup_details(report: &SetupReport) -> Screen {
     let mut reasons: Vec<&str> = Vec::new();
     for route in std::iter::once(&report.software)
         .chain(&report.key_types)
-        .chain(std::iter::once(&report.macos_native))
+        .chain((platform == Platform::Mac).then_some(&report.macos_native))
     {
         if let Some(reason) = route
             .reason
@@ -239,9 +315,9 @@ pub(super) fn setup_details(report: &SetupReport) -> Screen {
             .into_iter()
             .map(|reason| Section::Note(reason.into())),
     );
-    screen
-        .sections
-        .push(Section::Note(report.macos_native_requires.into()));
+    if matches!(platform, Platform::Mac | Platform::Windows) {
+        screen.sections.push(Section::Note(COMPANION_NOTE.into()));
+    }
     screen.sections.push(Section::Note(format!(
         "OpenSSH  {}\nTool     {}",
         report.openssh_version,
@@ -583,6 +659,14 @@ mod tests {
     use crate::keys::KeyRole;
     use crate::openssh::Flags;
 
+    fn host(platform: Platform) -> Observations {
+        Observations {
+            platform,
+            usb: Usb::Absent,
+            provider: ProviderFact::ExternalOnly,
+        }
+    }
+
     fn sample_report() -> SetupReport {
         let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
             mode: SignerMode::Software,
@@ -624,7 +708,7 @@ mod tests {
     #[test]
     #[trace("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17", "FR-007-AC-5")]
     fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
-        let screen = setup_details(&sample_report());
+        let screen = setup_details(&sample_report(), Platform::Mac);
         for (label, value, tone) in [
             ("Software", "Available (classical_256)", Tone::Neutral),
             (
@@ -658,11 +742,11 @@ mod tests {
                 .count()
         };
         assert_eq!(notes("missing provider"), 1);
-        assert_eq!(notes("needs a companion"), 1);
+        assert_eq!(notes(COMPANION_NOTE), 1);
     }
 
     #[test]
-    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
+    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
     fn every_support_summary_respects_companions_and_distinct_providers() {
         use KeyCapability::*;
         let states = [Available, Unsupported, Undetermined, NoFidoProvider];
@@ -687,42 +771,47 @@ mod tests {
                     _ => unreachable!(),
                 };
             }
-            let screen = setup_summary(&report, vec![]);
-            for (name, supported) in [
-                ("Software key", software == Available),
-                ("Post-quantum", companion == Available),
-                ("YubiKey", touch == Available || strong == Available),
-                (
-                    "macOS identity",
-                    native == Available && companion == Available,
-                ),
-                (
-                    "Windows Hello",
-                    hello == Available && companion == Available,
-                ),
-            ] {
-                let (value, tone) = screen
-                    .sections
-                    .iter()
-                    .find_map(|section| match section {
+            for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+                let screen = setup_summary(&report, &host(platform), vec![]);
+                for (name, supported) in [
+                    ("Software key", software == Available),
+                    ("Post-quantum", companion == Available),
+                    ("YubiKey signing", touch == Available || strong == Available),
+                    (
+                        "macOS identity",
+                        native == Available && companion == Available,
+                    ),
+                    (
+                        "Windows Hello",
+                        hello == Available && companion == Available,
+                    ),
+                ] {
+                    let found = screen.sections.iter().find_map(|section| match section {
                         Section::Status { label, value, tone } if label == name => {
                             Some((value, *tone))
                         }
                         _ => None,
-                    })
-                    .unwrap();
-                assert_eq!(tone == Tone::Positive, supported, "{name} {report:?}");
-                assert_eq!(
-                    value.starts_with("Supported"),
-                    supported,
-                    "{name} {report:?}"
-                );
+                    });
+                    if (name == "macOS identity" && platform != Platform::Mac)
+                        || (name == "Windows Hello" && platform != Platform::Windows)
+                    {
+                        assert!(found.is_none());
+                        continue;
+                    }
+                    let (value, tone) = found.unwrap();
+                    assert_eq!(tone == Tone::Positive, supported, "{name} {report:?}");
+                    assert_eq!(
+                        value.starts_with("Supported"),
+                        supported,
+                        "{name} {report:?}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
+    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
     fn macos_without_a_companion_explains_why_only_software_is_supported() {
         let mut report = sample_report();
         report.macos_native.capability = KeyCapability::Available;
@@ -733,20 +822,64 @@ mod tests {
             .find(|r| r.key_type == KeyType::COMPANION)
             .unwrap()
             .capability = KeyCapability::Unsupported;
-        let screen = setup_summary(&report, vec![]);
+        let mut local = host(Platform::Mac);
+        local.usb = Usb::YubiKeyFido;
+        let screen = setup_summary(&report, &local, vec![]);
+        assert!(screen.sections.contains(&status(
+            "YubiKey",
+            "USB connected · FIDO advertised",
+            Tone::Positive
+        )));
         assert!(screen
             .sections
             .contains(&status("Software key", "Supported", Tone::Positive)));
         for (name, reason) in [
-            ("YubiKey", "Needs OpenSSH with FIDO"),
+            ("YubiKey signing", "Needs a FIDO provider"),
             ("macOS identity", "Needs post-quantum support"),
-            ("Windows Hello", "Needs OpenSSH with FIDO"),
             ("Post-quantum", "Not supported"),
         ] {
             assert!(screen
                 .sections
-                .contains(&status(name, reason, Tone::Neutral)));
+                .contains(&status(name, reason, Tone::Negative)));
         }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-16", "FR-005-AC-9")]
+    fn provider_health_is_independent_of_version_and_usb_visibility() {
+        let mut report = sample_report();
+        report.openssh_version = "OpenSSH_for_Windows_9.5p1, LibreSSL".into();
+        for (provider, tone) in [
+            (ProviderFact::BuiltIn, Tone::Positive),
+            (ProviderFact::ExternalOnly, Tone::Negative),
+            (ProviderFact::HelperBroken, Tone::Negative),
+            (ProviderFact::HelperNotFound, Tone::Caution),
+            (ProviderFact::Unanswered, Tone::Caution),
+        ] {
+            for usb in [
+                Usb::Absent,
+                Usb::Unknown,
+                Usb::Yubico,
+                Usb::YubiKey,
+                Usb::YubiKeyFido,
+            ] {
+                let rows = host_rows(
+                    &report,
+                    &Observations {
+                        platform: Platform::Windows,
+                        provider,
+                        usb,
+                    },
+                );
+                assert!(rows.contains(&status("OpenSSH", "9.5p1", Tone::Positive)));
+                assert!(
+                    matches!(&rows[3], Section::Status{ label, tone: actual, .. } if label == "FIDO provider" && *actual == tone)
+                );
+            }
+        }
+        assert_eq!(version("OpenSSH_10.6p2, OpenSSL"), Some("10.6p2"));
+        assert_eq!(version("error"), None);
+        assert_eq!(version("OpenSSH_10.6\nSuccess"), None);
     }
 
     #[test]

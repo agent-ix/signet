@@ -48,6 +48,10 @@ impl ViewDriver {
         color: bool,
     ) -> Self {
         let mut command = portable_pty::CommandBuilder::new(program);
+        // Isolate automatically discovered settings from the developer's home.
+        // portable-pty defaults cwd to HOME, which may not exist until enrollment.
+        command.cwd(std::env::current_dir().unwrap());
+        command.env("HOME", home);
         command.arg("--home");
         command.arg(home);
         command.args(arguments);

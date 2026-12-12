@@ -178,7 +178,7 @@ fn the_helper_is_the_first_one_under_the_installation_prefix() {
     ];
     // Add from last to first: each addition takes over.
     for relative in order.iter().rev() {
-        let added = place(relative);
+        let added = place(&format!("{relative}{}", std::env::consts::EXE_SUFFIX));
         assert_eq!(find_helper(&keygen), Some(added));
     }
 }

@@ -24,13 +24,17 @@ fn screens() -> Vec<(&'static str, Screen)> {
         ("setup", Screen::new(ScreenKind::Setup, "Signing setup", vec![
             Section::Field { label: "Local signer".into(), value: "Not set up".into() },
             Section::Text("Choose Set up signing or Trust a signer.".into()),
-            Section::Heading("OPENSSH SUPPORT".into()),
+            Section::Heading("THIS MAC".into()),
+            Section::Status { label: "YubiKey".into(), value: "USB connected · FIDO advertised".into(), tone: Tone::Positive },
+            Section::Status { label: "OpenSSH".into(), value: "10.2p1".into(), tone: Tone::Positive },
+            Section::Status { label: "FIDO provider".into(), value: "Not built into this OpenSSH".into(), tone: Tone::Negative },
+            Section::Field { label: "Using".into(), value: "/usr/bin/ssh-keygen".into() },
+            Section::Heading("\nSIGNING OPTIONS".into()),
             Section::Status { label: "Software key".into(), value: "Supported".into(), tone: Tone::Positive },
-            Section::Status { label: "Post-quantum".into(), value: "Not supported".into(), tone: Tone::Neutral },
-            Section::Status { label: "YubiKey".into(), value: "Needs OpenSSH with FIDO".into(), tone: Tone::Neutral },
-            Section::Status { label: "macOS identity".into(), value: "Needs post-quantum support".into(), tone: Tone::Neutral },
-            Section::Status { label: "Windows Hello".into(), value: "Needs OpenSSH with FIDO".into(), tone: Tone::Neutral },
-            Section::Note("\nDevices are checked during setup.".into())])),
+            Section::Status { label: "YubiKey signing".into(), value: "Needs a FIDO provider".into(), tone: Tone::Negative },
+            Section::Status { label: "Post-quantum".into(), value: "Not supported".into(), tone: Tone::Negative },
+            Section::Status { label: "macOS identity".into(), value: "Needs post-quantum support".into(), tone: Tone::Negative },
+            ])),
         ("form", Screen::form("Expected verifier audience", "preview-audience")),
         ("choice", Screen::choice(ScreenKind::Choice, "Choose your signer", vec![],
             &["Software key", "YubiKey · touch", "YubiKey · user verification", "YubiKey · no required touch", "macOS native · existing identity"])),
@@ -77,7 +81,8 @@ fn text(buffer: &Buffer) -> String {
     "FR-007-AC-2",
     "FR-007-AC-5",
     "FR-007-AC-6",
-    "FR-007-AC-7"
+    "FR-007-AC-7",
+    "FR-007-AC-16"
 )]
 fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
     let directory = std::env::var_os("SIGNET_TUI_PREVIEW_DIR");
@@ -116,7 +121,22 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                 if screen.kind == ScreenKind::Setup {
                     assert!(visible.contains("Toggle details"));
                     if width >= 100 {
-                        assert!(visible.contains("Devices are checked during setup."));
+                        assert!(visible.contains("/usr/bin/ssh-keygen"));
+                        for (symbol, index) in [("✓", 78), ("×", 167)] {
+                            let mark = buffer
+                                .content()
+                                .iter()
+                                .find(|c| c.symbol() == symbol)
+                                .unwrap();
+                            assert_eq!(
+                                mark.fg,
+                                if color {
+                                    Color::Indexed(index)
+                                } else {
+                                    Color::Reset
+                                }
+                            );
+                        }
                         assert!(!visible.contains("PgUp/Dn"));
                     }
                 }

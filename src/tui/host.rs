@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Read-only observations for Check OpenSSH. No device is opened, no
+//! credential is inspected and none of these facts grants a capability.
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+#[cfg(any(target_os = "macos", windows))]
+use std::process::{Command, Stdio};
+#[cfg(any(target_os = "macos", windows))]
+use std::time::Duration;
+
+use ix_trace_rs::implements;
+
+use crate::capability::ProviderFact;
+use crate::openssh::OpenSsh;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Platform {
+    Mac,
+    Windows,
+    Linux,
+    Other,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) static SIMULATED: std::sync::OnceLock<Platform> = std::sync::OnceLock::new();
+
+#[implements("FR-007-AC-16")]
+pub(super) fn platform() -> Platform {
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(host) = SIMULATED.get() {
+        return *host;
+    }
+    match std::env::consts::OS {
+        "macos" => Platform::Mac,
+        "windows" => Platform::Windows,
+        "linux" => Platform::Linux,
+        _ => Platform::Other,
+    }
+}
+
+/// A USB product description is a hint, never proof of genuine hardware.
+/// Keep no names, paths or serial numbers from the inventory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum Usb {
+    Absent,
+    Unknown,
+    Yubico,
+    YubiKey,
+    YubiKeyFido,
+}
+
+#[implements("FR-007-AC-16")]
+fn product(name: &str) -> Usb {
+    if !name
+        .split_whitespace()
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("yubikey"))
+    {
+        Usb::Yubico
+    } else if name
+        .split([' ', '+', '\n'])
+        .any(|p| p.eq_ignore_ascii_case("fido"))
+    {
+        Usb::YubiKeyFido
+    } else {
+        Usb::YubiKey
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[implements("FR-007-AC-16")]
+fn mac_usb(output: &str) -> Usb {
+    // Reset both facts at each registry node so a name on another device
+    // cannot be associated with Yubico's vendor ID (0x1050).
+    let mut result = Usb::Unknown;
+    let mut vendor = false;
+    let mut name = "";
+    for line in output.lines() {
+        let line = line.trim_start_matches([' ', '|']);
+        if line.starts_with("+-o ") {
+            if result == Usb::Unknown && line.contains("IORegistryEntry") {
+                result = Usb::Absent;
+            }
+            vendor = false;
+            name = "";
+        } else if line == "\"idVendor\" = 4176" {
+            vendor = true;
+        } else if let Some(value) = line.strip_prefix("\"USB Product Name\" = ") {
+            name = value.trim_matches('"');
+        }
+        if vendor {
+            result = result.max(product(name));
+        }
+    }
+    result
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[implements("FR-007-AC-16")]
+fn linux_usb(root: &Path) -> Usb {
+    use std::fs;
+    let Ok(devices) = fs::read_dir(root) else {
+        return Usb::Unknown;
+    };
+    let mut result = Usb::Absent;
+    for entry in devices {
+        let Ok(device) = entry else {
+            result = result.max(Usb::Unknown);
+            continue;
+        };
+        // Interfaces (1-2:1.0) do not have device attributes.
+        if device.file_name().to_string_lossy().contains(':') {
+            continue;
+        }
+        match fs::read_to_string(device.path().join("idVendor")) {
+            Ok(vendor) if vendor.trim() == "1050" => {
+                let name = fs::read_to_string(device.path().join("product")).unwrap_or_default();
+                result = result.max(product(&name));
+            }
+            Ok(_) => {}
+            Err(_) => result = result.max(Usb::Unknown),
+        }
+    }
+    result
+}
+
+#[cfg(any(windows, test))]
+#[implements("FR-007-AC-16")]
+fn windows_usb(output: &str) -> Usb {
+    // PnP IDs are independent of the display language. A vendor ID alone
+    // cannot distinguish a YubiKey from a different Yubico product.
+    let inventory = output.replace('\0', "").to_ascii_uppercase();
+    if inventory.contains(r"USB\VID_1050&PID_") {
+        Usb::Yubico
+    } else if inventory.contains(r"USB\VID_") || inventory.contains(r"USB\ROOT_HUB") {
+        Usb::Absent
+    } else {
+        Usb::Unknown
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[implements("FR-007-AC-16")]
+fn inventory(tool: &OpenSsh, program: &str, args: &[&str], parse: fn(&str) -> Usb) -> Usb {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    match tool
+        .clone()
+        .with_limits(Duration::from_secs(2), 2_097_152)
+        .capture(command)
+    {
+        Ok((Some(0), out, _)) => parse(&String::from_utf8_lossy(&out)),
+        _ => Usb::Unknown,
+    }
+}
+
+#[implements("FR-007-AC-16")]
+fn usb(_tool: &OpenSsh) -> Usb {
+    #[cfg(all(test, target_os = "linux"))]
+    if SIMULATED.get().is_some() {
+        return Usb::YubiKeyFido;
+    }
+    #[cfg(target_os = "macos")]
+    return inventory(
+        _tool,
+        "/usr/sbin/ioreg",
+        &["-p", "IOUSB", "-l", "-w", "0"],
+        mac_usb,
+    );
+    #[cfg(windows)]
+    return inventory(
+        _tool,
+        r"C:\Windows\System32\pnputil.exe",
+        &["/enum-devices", "/connected", "/bus", "USB", "/deviceids"],
+        windows_usb,
+    );
+    #[cfg(target_os = "linux")]
+    return linux_usb(Path::new("/sys/bus/usb/devices"));
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    Usb::Unknown
+}
+
+pub(super) struct Observations {
+    pub platform: Platform,
+    pub usb: Usb,
+    pub provider: ProviderFact,
+}
+
+#[implements("FR-005-AC-9", "FR-007-AC-16")]
+pub(super) fn inspect(tool: &OpenSsh) -> Observations {
+    let provider = tool
+        .provider_fact()
+        .map_or(ProviderFact::Unanswered, |(fact, _)| fact);
+    Observations {
+        platform: platform(),
+        usb: usb(tool),
+        provider,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-007-AC-16", "NFR-002-AC-2")]
+    fn registry_does_not_combine_unrelated_names_and_vendors() {
+        let root = "+-o Root <class IORegistryEntry>\n";
+        let vendor = "  | \"idVendor\" = 4176\n";
+        let key = "  | \"USB Product Name\" = \"YubiKey OTP+FIDO+CCID\"\n";
+        assert_eq!(mac_usb(""), Usb::Unknown);
+        assert_eq!(mac_usb(root), Usb::Absent);
+        assert_eq!(mac_usb(&format!("{root}{key}")), Usb::Absent);
+        assert_eq!(
+            mac_usb(&format!("{root}{key}  | +-o Next\n{vendor}")),
+            Usb::Yubico
+        );
+        for data in [format!("{vendor}{key}"), format!("{key}{vendor}")] {
+            assert_eq!(
+                mac_usb(&format!("{root}  | +-o USB\n{data}")),
+                Usb::YubiKeyFido
+            );
+        }
+        assert_eq!(product("YubiKey OTP+CCID"), Usb::YubiKey);
+        assert_eq!(product("Yubico FIDO"), Usb::Yubico);
+    }
+
+    #[test]
+    #[trace("FR-007-AC-16", "NFR-002-AC-2")]
+    fn linux_inventory_handles_unmounted_sysfs_and_removal() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("1-2");
+        assert_eq!(linux_usb(&path), Usb::Unknown);
+        fs::create_dir(root.join("1-2:1.0")).unwrap();
+        assert_eq!(linux_usb(root), Usb::Absent);
+        fs::create_dir(&path).unwrap();
+        assert_eq!(linux_usb(root), Usb::Unknown);
+        fs::write(path.join("idVendor"), "1050\n").unwrap();
+        assert_eq!(linux_usb(root), Usb::Yubico);
+        fs::write(path.join("product"), "YubiKey OTP+FIDO\n").unwrap();
+        assert_eq!(linux_usb(root), Usb::YubiKeyFido);
+        fs::write(path.join("idVendor"), "0000\n").unwrap();
+        assert_eq!(linux_usb(root), Usb::Absent);
+    }
+
+    #[test]
+    #[trace("FR-007-AC-16", "NFR-002-AC-2")]
+    fn windows_usb_uses_pnp_ids_without_assuming_a_model() {
+        assert_eq!(windows_usb("unsupported arguments"), Usb::Unknown);
+        assert_eq!(windows_usb(r"USB\VID_0000&PID_0407 YubiKey"), Usb::Absent);
+        assert_eq!(windows_usb(r"USB\vid_1050&pid_0407"), Usb::Yubico);
+    }
+}

@@ -22,6 +22,7 @@ fn command_line(home: &Path, arguments: &[&str]) -> String {
         .arg(home)
         .arg("--json")
         .args(arguments)
+        .env("HOME", home)
         .env_remove("SIGNET_HOME")
         .env_remove("SIGNET_KEYGEN")
         .env_remove("SIGNET_VERIFIER_POLICY")
@@ -92,7 +93,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
     in_view(
         &home,
         text(&absent),
-        &[("Not configured", &down(5)), ("OPENSSH SUPPORT", "\x1bOQ")],
+        &[("Not configured", &down(5)), ("SIGNING OPTIONS", "\x1bOQ")],
         &format!("{pair}: trust_export is not offered"),
     );
 

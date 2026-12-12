@@ -52,7 +52,7 @@ struct Cli {
     /// Private state directory (flag > SIGNET_HOME > config > ~/.signet).
     #[arg(long, global = true)]
     home: Option<PathBuf>,
-    /// Explicit JSON config file; malformed/missing named config refuses.
+    /// Use this JSON file instead of ~/.ix/signet/config.json.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Selected ssh-keygen (flag > SIGNET_KEYGEN > config > /usr/bin/ssh-keygen).
@@ -339,22 +339,54 @@ fn oversized(message: &'static str) -> Error {
 fn unencodable(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
 }
-#[implements("FR-006-AC-3", "FR-006-AC-11")]
-fn settings(cli: &Cli) -> Result<Settings> {
-    let file: FileConfig = if let Some(path) = &cli.config {
-        let missing = || invalid("named config is missing");
-        if std::fs::metadata(path).map_err(|_| missing())?.len()
-            > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX)
-        {
-            return Err(oversized("config exceeds input bound"));
-        }
-        match config::load_json(path).map_err(|_| invalid("named JSON config is malformed"))? {
-            config::Loaded::Present(value) => value,
-            config::Loaded::Absent => return Err(missing()),
-        }
+/// Only discover settings in an absolute user home, never the current directory.
+#[implements("FR-006-AC-3", "FR-007-AC-12")]
+fn file_config(named: Option<&Path>) -> Result<FileConfig> {
+    let default;
+    let path = if let Some(path) = named {
+        path
     } else {
-        FileConfig::default()
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let Some(home) = config::xdg::honour_override(std::env::var_os(var).as_deref()) else {
+            return Ok(FileConfig::default());
+        };
+        default = home.join(".ix/signet/config.json");
+        if !default
+            .try_exists()
+            .map_err(|_| invalid("cannot inspect ~/.ix/signet/config.json"))?
+        {
+            return Ok(FileConfig::default());
+        }
+        &default
     };
+    let missing = || invalid("named config is missing");
+    let metadata = std::fs::metadata(path).map_err(|_| missing())?;
+    if !metadata.is_file() {
+        return Err(invalid("config must be a regular JSON file"));
+    }
+    if metadata.len() > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX) {
+        return Err(oversized("config exceeds input bound"));
+    }
+    let file: FileConfig = match config::load_json(path)
+        .map_err(|_| invalid("invalid JSON config (default ~/.ix/signet/config.json)"))?
+    {
+        config::Loaded::Present(value) => value,
+        config::Loaded::Absent => return Err(missing()),
+    };
+    if named.is_none()
+        && [&file.home, &file.keygen, &file.verifier_policy]
+            .into_iter()
+            .flatten()
+            .any(|p| !p.is_absolute())
+    {
+        return Err(invalid("use absolute paths in ~/.ix/signet/config.json"));
+    }
+    Ok(file)
+}
+
+#[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12")]
+fn settings(cli: &Cli) -> Result<Settings> {
+    let file = file_config(cli.config.as_deref())?;
     let default_home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|p| p.join(".signet"))

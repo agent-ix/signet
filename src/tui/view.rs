@@ -422,11 +422,11 @@ impl Palette {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
         }
     }
-    #[implements("FR-007-AC-1", "FR-007-AC-5")]
+    #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-16")]
     fn tone(&self, tone: Tone) -> (&'static str, Style) {
         let (glyph, color) = match tone {
             Tone::Neutral => ("·", Color::Indexed(67)),
-            Tone::Positive => ("✓", Color::Indexed(117)),
+            Tone::Positive => ("✓", Color::Indexed(78)),
             Tone::Caution => ("!", Color::Indexed(215)),
             Tone::Negative => ("×", Color::Indexed(167)),
         };
@@ -471,7 +471,11 @@ fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Lin
         .min(usize::from(width / 2));
     for section in sections {
         match section {
-            Section::Heading(text) => lines.push(Line::styled(safe_text(text), palette.heading())),
+            Section::Heading(text) => lines.extend(
+                safe_text(text)
+                    .split('\n')
+                    .map(|s| Line::styled(s.to_owned(), palette.heading())),
+            ),
             Section::Text(text) | Section::ExactText(text) => {
                 lines.extend(safe_text(text).split('\n').map(|s| Line::raw(s.to_owned())));
             }

@@ -7,6 +7,7 @@ use std::{path::Path, process::Command};
 fn command(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_signet"));
     cmd.args(["--home", home.to_str().unwrap()])
+        .env("HOME", home)
         .env("NO_COLOR", "1")
         .env_remove("SIGNET_HOME")
         .env_remove("SIGNET_KEYGEN");
@@ -531,4 +532,42 @@ fn trust_commands_and_reevaluation_report_payload_and_refusal() {
     assert_eq!(code, 1);
     assert_eq!(verdict.unwrap()["grade"], "untrusted");
     assert_eq!(named(&diagnostic), pair("identity", "policy"));
+}
+
+#[test]
+#[trace("FR-006-AC-3", "FR-007-AC-12")]
+fn automatic_ix_settings_respect_overrides_and_reject_bad_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let folder = home.join(".ix/signet");
+    let settings = folder.join("config.json");
+    let run = |args: &[&str], keygen: Option<&str>| {
+        let mut child = command(home);
+        if let Some(value) = keygen {
+            child.env("SIGNET_KEYGEN", value);
+        }
+        child.args(args).args(["--json", "setup"]).output().unwrap()
+    };
+    assert!(run(&[], None).status.success());
+    assert!(!folder.exists());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&settings, r#"{"keygen":"/does/not/exist"}"#).unwrap();
+    assert_eq!(run(&[], None).status.code(), Some(2));
+    assert!(run(&[], Some("/usr/bin/ssh-keygen")).status.success());
+    assert!(run(&["--keygen", "/usr/bin/ssh-keygen"], Some("/missing"))
+        .status
+        .success());
+    let explicit = home.join("selected.json");
+    std::fs::write(&explicit, "{}").unwrap();
+    for bad in [
+        "{",
+        r#"{"keygen":"./ssh-keygen"}"#,
+        r#"{"policy":"/unknown"}"#,
+    ] {
+        std::fs::write(&settings, bad).unwrap();
+        let output = run(&[], None);
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+        assert!(run(&["--config", text(&explicit)], None).status.success());
+    }
 }
