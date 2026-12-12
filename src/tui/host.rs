@@ -159,8 +159,12 @@ fn inventory(tool: &OpenSsh, program: &str, args: &[&str], parse: fn(&str) -> Us
 #[implements("FR-007-AC-16")]
 fn usb(_tool: &OpenSsh) -> Usb {
     #[cfg(all(test, target_os = "linux"))]
-    if SIMULATED.get().is_some() {
-        return Usb::YubiKeyFido;
+    match SIMULATED.get() {
+        Some(Platform::Mac) => return mac_usb(
+            "+-o USB\n  \"idVendor\" = 4176\n  \"USB Product Name\" = \"YubiKey OTP+FIDO+CCID\"",
+        ),
+        Some(Platform::Windows) => return windows_usb(r"USB\VID_1050&PID_0407"),
+        _ => {}
     }
     #[cfg(target_os = "macos")]
     return inventory(

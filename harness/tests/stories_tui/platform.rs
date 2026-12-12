@@ -803,7 +803,12 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
         let mut view = platform_terminal(&signer, native);
         menu(&mut view, SUPPORT);
         let screen = view.see("SIGNING OPTIONS");
-        row(&screen, &["✓ YubiKey", "USB connected"]);
+        if native {
+            row(&screen, &["✓ YubiKey", "USB connected", "FIDO advertised"]);
+        } else {
+            row(&screen, &["Yubico USB", "Connected", "model unknown"]);
+            assert!(!screen.contains("FIDO advertised"), "{screen}");
+        }
         row(&screen, &["✓ FIDO provider", "helper working"]);
         row(&screen, &[label, "Supported with a companion"]);
         assert!(!screen.contains(hidden), "{screen}");
