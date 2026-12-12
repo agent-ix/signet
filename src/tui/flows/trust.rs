@@ -40,6 +40,7 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     }
 }
 
+#[implements("FR-014-AC-1", "FR-007-AC-5")]
 fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::TrustExport)?;
     let output = view.ask(
@@ -79,9 +80,11 @@ struct Trust {
     companion: String,
 }
 impl Draft for Trust {
+    #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Trust a signer"
     }
+    #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
         "Compare with enrollment"
     }
@@ -132,6 +135,7 @@ impl Draft for Trust {
         }
         rows
     }
+    #[implements("FR-007-AC-5")]
     fn summary(&self) -> Vec<Section> {
         vec![Section::Text(
             "Confirm fingerprints, mode and class with the signer over a separate channel.".into(),

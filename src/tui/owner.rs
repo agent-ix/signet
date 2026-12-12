@@ -124,7 +124,7 @@ impl TerminalOwner {
 
         Ok(())
     }
-    #[implements("FR-007-AC-8")]
+    #[implements("FR-007-AC-3", "FR-007-AC-8")]
     fn restore(&mut self) -> Result<()> {
         terminal::enable_raw_mode().map_err(terminal_error)?;
         execute!(self.terminal.backend_mut(), cursor::Hide).map_err(terminal_error)?;
@@ -255,6 +255,7 @@ impl TerminalOwner {
             }
         }
     }
+    #[implements("FR-007-AC-7")]
     fn selected(app: &Dashboard) -> FlowResult<usize> {
         match app.screen.controls {
             Controls::Choices { selected, .. } => Ok(selected),

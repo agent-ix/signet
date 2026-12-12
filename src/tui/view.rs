@@ -336,7 +336,7 @@ impl Dashboard {
         .filter(|action| !self.hidden[action.index()])
     }
     /// Apply dashboard navigation; returns the selected action on Enter.
-    #[implements("FR-007-AC-1", "FR-007-AC-6")]
+    #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-10")]
     pub fn key(&mut self, key: KeyCode) -> Option<usize> {
         if key == KeyCode::F(2) {
             if let Some(screen) = self.evidence.as_mut() {

@@ -61,10 +61,12 @@ pub(in crate::tui) fn choice<'a>(
     }
 }
 impl Field<'_> {
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn group(mut self, title: &'static str) -> Self {
         self.group = Some(title);
         self
     }
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn fixed(
         name: &'static str,
         value: &'static str,
@@ -77,12 +79,14 @@ impl Field<'_> {
             value: Value::Fixed(value),
         }
     }
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn check(mut self, validate: fn(&str) -> Option<&'static str>) -> Self {
         if let Value::Text(_, check) = &mut self.value {
             *check = validate;
         }
         self
     }
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn atom(self) -> Self {
         self.check(|s| {
             crate::statement::validate_atom(s)
@@ -90,12 +94,14 @@ impl Field<'_> {
                 .map(|_| "Use 1-256 ASCII letters, digits or @ . _ : / + - without spaces.")
         })
     }
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn fingerprint(self) -> Self {
         self.check(|s| {
             (!crate::statement::is_fingerprint(s))
                 .then_some("Enter the full OpenSSH fingerprint beginning SHA256:")
         })
     }
+    #[implements("FR-007-AC-5")]
     fn issue(&self) -> Option<String> {
         let Value::Text(value, validate) = &self.value else {
             return None;

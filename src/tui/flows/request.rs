@@ -70,9 +70,11 @@ struct RequestDraft {
     output: String,
 }
 impl Draft for RequestDraft {
+    #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Create request"
     }
+    #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
         "Review request"
     }
@@ -139,6 +141,7 @@ impl Draft for RequestDraft {
         ]);
         rows
     }
+    #[implements("FR-007-AC-5")]
     fn summary(&self) -> Vec<Section> {
         if self.source == 0 {
             vec![field(
@@ -150,6 +153,7 @@ impl Draft for RequestDraft {
         }
     }
 }
+#[implements("FR-007-AC-5")]
 fn valid_text(s: &str) -> Option<&'static str> {
     crate::statement::validate_text(s)
         .err()

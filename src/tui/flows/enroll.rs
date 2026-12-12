@@ -115,9 +115,11 @@ impl Setup {
     }
 }
 impl Draft for Setup {
+    #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Set up signing"
     }
+    #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
         "Review setup"
     }
@@ -253,6 +255,7 @@ impl Draft for Setup {
                 .map(|reason| format!("{}/{}: {}", reason.code, reason.layer, reason.message))
         })
     }
+    #[implements("FR-007-AC-5")]
     fn details(&self) -> Option<&Screen> {
         Some(&self.details)
     }

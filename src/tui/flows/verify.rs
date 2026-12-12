@@ -19,9 +19,11 @@ struct Verify {
     mode: usize,
 }
 impl Draft for Verify {
+    #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Verify response"
     }
+    #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
         if self.mode == 0 {
             "Check response"
@@ -51,6 +53,7 @@ impl Draft for Verify {
             ),
         ]
     }
+    #[implements("FR-007-AC-5", "FR-017-AC-6")]
     fn summary(&self) -> Vec<Section> {
         vec![Section::Text(
             if self.mode == 0 {
