@@ -9,6 +9,7 @@ use ix_trace_rs::implements;
 
 use super::super::owner::FlowResult;
 use super::super::screens::{self, field};
+use super::super::view::form::{choice, text, Draft, Field};
 use super::super::view::{Screen, ScreenKind, Section};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
@@ -32,37 +33,36 @@ const CLASSES: [AuthenticatorClass; 4] = [
 
 #[implements("FR-007-AC-10", "FR-014-AC-1", "FR-014-AC-5")]
 pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
-    let import = view.pick(
-        "Hand a public enrollment over",
-        vec![
-            ("Export this signer's public enrollment".to_owned(), false),
-            ("Import a signer's public enrollment".to_owned(), true),
-        ],
-    )?;
-    if import {
+    if view.require(HomeOperation::TrustExport).is_err() {
         receive(view)
     } else {
         export(view)
     }
 }
 
+#[implements("FR-014-AC-1", "FR-007-AC-5")]
 fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::TrustExport)?;
-    let output = view.ask("Fresh public enrollment output path", "")?;
+    let output = view.ask(
+        "Save enrollment to",
+        "Choose a new file for your public identity. Compare fingerprints separately.",
+    )?;
     let policy = &view.selected.policy;
     let public = view.progress("Writing the public enrollment…", || {
         workflow::export_trust(policy, Path::new(&output))
     })?;
     let mut sections = vec![
-        field("Principal", public.principal().to_owned()),
+        field("Signer name", public.principal().to_owned()),
         field("Output", output),
     ];
-    sections.extend(
-        public
-            .keys()
-            .iter()
-            .map(|key| field("Fingerprint", key.fingerprint.clone())),
-    );
+    for key in public.keys().iter() {
+        sections.push(Section::Heading(
+            format!("{:?} KEY", key.role).to_uppercase(),
+        ));
+        sections.push(field("Mode", key.mode.as_str()));
+        sections.push(field("Declared class", key.declared_class.as_str()));
+        sections.push(field("Fingerprint", &key.fingerprint));
+    }
     Ok(screens::result(
         "Public enrollment written",
         sections,
@@ -70,60 +70,109 @@ fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     ))
 }
 
+#[derive(Default)]
+struct Trust {
+    file: String,
+    fingerprint: String,
+    mode: usize,
+    class: usize,
+    dual: usize,
+    companion: String,
+}
+impl Draft for Trust {
+    #[implements("FR-007-AC-5")]
+    fn title(&self) -> &'static str {
+        "Trust a signer"
+    }
+    #[implements("FR-007-AC-5")]
+    fn submit(&self) -> &'static str {
+        "Compare with enrollment"
+    }
+    #[implements("FR-007-AC-5", "FR-014-AC-2", "FR-014-AC-5")]
+    fn fields(&mut self) -> Vec<Field<'_>> {
+        let dual = self.dual == 1;
+        let mut rows = vec![
+            text(
+                "Enrollment file",
+                &mut self.file,
+                "Use the public enrollment file you received.",
+            ),
+            text(
+                "Primary fingerprint",
+                &mut self.fingerprint,
+                "Enter the full fingerprint confirmed independently with the signer.",
+            )
+            .fingerprint()
+            .group("EXPECTED DETAILS"),
+            choice(
+                "Expected mode",
+                &mut self.mode,
+                MODES.map(SignerMode::as_str),
+                "How the signer uses the primary key.",
+            ),
+            choice(
+                "Declared class",
+                &mut self.class,
+                CLASSES.map(AuthenticatorClass::as_str),
+                "The signer declares this class. It cannot prove the hardware model.",
+            ),
+            choice(
+                "Companion",
+                &mut self.dual,
+                ["None", "Expected"],
+                "Check whether a second software key signs each request.",
+            ),
+        ];
+        if dual {
+            rows.push(
+                text(
+                    "Companion fingerprint",
+                    &mut self.companion,
+                    "Use the separately confirmed companion key fingerprint.",
+                )
+                .fingerprint(),
+            );
+        }
+        rows
+    }
+    #[implements("FR-007-AC-5")]
+    fn summary(&self) -> Vec<Section> {
+        vec![Section::Text(
+            "Confirm fingerprints, mode and class with the signer over a separate channel.".into(),
+        )]
+    }
+}
 #[implements("FR-014-AC-2", "FR-014-AC-5")]
 fn receive(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::TrustImport)?;
-    let file = view.ask("Public enrollment file path", "")?;
-    let fingerprint = view.ask(
-        "Expected primary fingerprint, obtained apart from the file",
-        "",
-    )?;
-    let mode = view.pick(
-        "Expected signer mode of the primary key",
-        MODES
-            .iter()
-            .map(|&mode| (mode.as_str().to_owned(), mode))
-            .collect(),
-    )?;
-    let declared_class = view.pick(
-        "Expected declared class of the primary key",
-        CLASSES
-            .iter()
-            .map(|&class| (class.as_str().to_owned(), class))
-            .collect(),
-    )?;
-    let with_companion = view.pick(
-        "Is a companion key expected?",
-        vec![
-            ("No companion key".to_owned(), false),
-            ("A companion key".to_owned(), true),
-        ],
-    )?;
-    let companion = with_companion
-        .then(|| view.ask("Expected companion fingerprint", ""))
-        .transpose()?;
-    let expectation = Expectation {
-        fingerprint: &fingerprint,
-        mode,
-        declared_class,
-        companion_fingerprint: companion.as_deref(),
-    };
+    let mut draft = Trust::default();
     let tool = view.selected.tool()?;
     let policy = &view.selected.policy;
-    let preview = view.progress("Checking the file against what you expect…", || {
-        workflow::preview_trust(policy, &tool, Path::new(&file), &expectation)
-    })?;
-    view.confirm(Screen::choice(
-        ScreenKind::Confirm,
-        "Trust these keys",
-        screens::trust_sections(&preview),
-        &["Trust this signer", "Back"],
-    ))?;
+    let (preview, expectation) = loop {
+        view.edit(&mut draft)?;
+        let expectation = Expectation {
+            fingerprint: &draft.fingerprint,
+            mode: MODES[draft.mode],
+            declared_class: CLASSES[draft.class],
+            companion_fingerprint: (draft.dual == 1).then_some(draft.companion.as_str()),
+        };
+        let preview = view.progress("Checking the file against what you expect…", || {
+            workflow::preview_trust(policy, &tool, Path::new(&draft.file), &expectation)
+        })?;
+        if view.review(Screen::choice(
+            ScreenKind::Confirm,
+            "Trust these keys",
+            screens::trust_sections(&preview),
+            &["Trust this signer", "Edit expected details"],
+        ))? {
+            break (preview, expectation);
+        }
+    };
     let imported = view.progress("Writing the verifier policy…", || {
         workflow::import_trust(
             policy,
             &tool,
-            Path::new(&file),
+            Path::new(&draft.file),
             &expectation,
             &preview.digest,
         )

@@ -240,13 +240,13 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
     assert!(visible.contains("A long option"));
     assert!(visible.contains("END"), "selected option was clipped");
     app.screen = Screen::new(ScreenKind::Overview, "Start", vec![]);
-    app.selected = 0;
+    app.selected = 8;
     assert_eq!(app.key(KeyCode::Down), None);
     assert_eq!(app.selected, 1);
-    assert!(text(&render(&app, 48, 12)).contains("Enroll a signer"));
+    assert!(text(&render(&app, 48, 12)).contains("Set up signing"));
     app.key(KeyCode::Char('k'));
-    assert_eq!(app.selected, 0);
-    assert_eq!(app.key(KeyCode::Enter), Some(0));
+    assert_eq!(app.selected, 8);
+    assert_eq!(app.key(KeyCode::Enter), Some(8));
     assert_eq!(app.key(KeyCode::Esc), Some(8));
 }
 
@@ -544,7 +544,7 @@ fn signet_shimmer_keeps_fixed_masks_and_hides_undersized_art_without_covering_co
             .all(|c| c.fg == Color::Reset && c.bg == Color::Reset));
     }
     for (principal, selected, keycap) in [
-        ("Not configured", 1, "Enroll"),
+        ("Not configured", 1, "Set up signing"),
         ("preview-operator", 2, "Create request"),
     ] {
         let app = Dashboard {

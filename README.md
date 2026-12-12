@@ -35,6 +35,16 @@ Enable `runtime` for process, statement and session APIs; the default `cli` feat
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
 
+## Terminal tests
+
+Run `make tui-harness` with Docker running to exercise Signet in a pseudo-terminal.
+The tests drive the release binary with real OpenSSH and a simulated security key.
+They cover setup, request review, signing, trust, verification, recovery and export,
+plus compact layouts, color, keyboard navigation and terminal restoration.
+The test containers run without network access or access to your authenticator.
+
+`make fido-harness` also runs these tests as part of the full Docker suite.
+
 ## License
 
 <!-- vale AgentIX.RequirementIdInProse = NO -->

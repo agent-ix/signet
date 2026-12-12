@@ -51,12 +51,13 @@ pub(super) struct View<'v, 'a> {
     pub(super) selected: &'v Selected<'a>,
 }
 impl View<'_, '_> {
-    fn ask(&mut self, label: &str, default: &str) -> FlowResult<String> {
-        self.owner.ask(self.app, label, default)
+    #[implements("FR-007-AC-5", "FR-007-AC-7")]
+    fn edit(&mut self, draft: &mut impl super::view::form::Draft) -> FlowResult<()> {
+        self.owner.edit(self.app, draft)
     }
-    /// Choose one of `options`, each a label and its value.
-    fn pick<T>(&mut self, title: &str, options: Vec<(String, T)>) -> FlowResult<T> {
-        self.pick_from(ScreenKind::Choice, title, Vec::new(), options)
+    #[implements("FR-007-AC-5")]
+    fn ask(&mut self, label: &str, hint: &str) -> FlowResult<String> {
+        self.owner.ask(self.app, label, hint)
     }
     fn pick_from<T>(
         &mut self,
@@ -70,6 +71,10 @@ impl View<'_, '_> {
         let screen = Screen::choice(kind, title, sections, &labels);
         let index = self.owner.choose_screen(self.app, screen)?;
         values.into_iter().nth(index).ok_or(FlowError::Back)
+    }
+    #[implements("FR-007-AC-7")]
+    fn review(&mut self, screen: Screen) -> FlowResult<bool> {
+        self.owner.review(self.app, screen)
     }
     fn confirm(&mut self, screen: Screen) -> FlowResult<()> {
         self.owner.confirm(self.app, screen)
@@ -137,7 +142,13 @@ fn session_notes(entries: &[SessionEntry]) -> Vec<Section> {
         .filter_map(|entry| match (&entry.summary, &entry.refusal) {
             (Some(summary), _) => Some(Section::Note(format!(
                 "{}  {}",
-                entry.session_id, summary.next_action
+                entry
+                    .session_id
+                    .simple()
+                    .to_string()
+                    .get(..8)
+                    .unwrap_or_default(),
+                summary.next_action
             ))),
             (None, Some(refusal)) => Some(screens::refusal_section(
                 &entry.session_id.to_string(),
@@ -172,6 +183,7 @@ pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Scr
         MenuAction::Exit => Err(FlowError::Back),
     }
 }
+#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-10")]
 fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Setup)?;
     let tool = view.selected.tool()?;
@@ -181,6 +193,13 @@ fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let (local, next) = screens::overview(&view.selected.policy);
     view.app.selected = next.index();
     let mut screen = screens::setup_screen(&report, next);
+    for (_, offer) in workflow::home_offers(&view.selected.policy) {
+        if let Err(error) = offer {
+            screen
+                .sections
+                .push(screens::error_section("Local policy", &error));
+        }
+    }
     if local.kind == ScreenKind::Error {
         screen.sections.extend(local.sections);
     }

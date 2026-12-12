@@ -200,9 +200,10 @@ const ALLOWED: &[Allowed] = &[
         "terminal_refusal(\"worker ended without a result\")",
         "the view lost its worker thread",
     ),
-    allowed(
+    repeated(
         "src/tui/owner.rs",
         "key.kind != KeyEventKind::Press",
+        2,
         "a key event's kind",
     ),
     allowed(
@@ -248,7 +249,7 @@ const ALLOWED: &[Allowed] = &[
     repeated(
         "src/tui/view.rs",
         "app.screen.kind",
-        4,
+        3,
         "layout and palette of the view shown",
     ),
 ];

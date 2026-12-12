@@ -42,7 +42,10 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         }
         None => {
             view.require(HomeOperation::ImportRequest)?;
-            let path = view.ask("Request file path", "")?;
+            let path = view.ask(
+                "Request file path",
+                "Open the file you received. You will review its exact contents before signing.",
+            )?;
             let request = Request::decode(&read_bounded(Path::new(&path), ErrorLayer::Request)?)?;
             let tool = view.selected.tool()?;
             let policy = &view.selected.policy;
@@ -72,23 +75,32 @@ pub(super) fn sign(
     let policy = &view.selected.policy;
     loop {
         let text = workflow::signing_text(session)?;
-        view.confirm(screens::signing_confirmation(&text))?;
+        let summary = workflow::summary(session);
+        let mut confirmation = screens::signing_confirmation(&text);
+        if let Some(role) = summary.role {
+            confirmation
+                .sections
+                .insert(0, field("Signing now", format!("{role:?} key")));
+        }
+        view.confirm(confirmation)?;
+        let heading = screens::prompt_heading("Sign request", &summary);
         let attempt = view.owner.hand_off(|| {
-            println!("{text}\nOpenSSH owns secret entry. Local file passphrase, FIDO PIN/biometric and touch are distinct.\n");
+            screens::prompt(&heading, Some(&text), view.app.color)?;
             workflow::sign_step(session, tool, policy, OperatorAction::Unknown)
         })?;
         if attempt.reportable() {
             let report = view.pick_from(
                 ScreenKind::Choice,
-                "Report your interaction",
-                vec![Section::Note(
-                    "This report never changes cryptographic evidence.".into(),
-                )],
+                "Optional interaction note",
                 vec![
-                    (
-                        "Unknown / do not record a claim".to_owned(),
-                        OperatorAction::Unknown,
-                    ),
+                    match &attempt.refusal {
+                        Some(error) => screens::error_section("Attempt", error),
+                        None => Section::Text("OpenSSH completed this step.".into()),
+                    },
+                    Section::Note("Your note cannot change the signature checks.".into()),
+                ],
+                vec![
+                    ("Skip note".to_owned(), OperatorAction::Unknown),
                     (
                         "I completed the requested interaction".to_owned(),
                         OperatorAction::Confirmed,
@@ -123,13 +135,23 @@ pub(super) fn sign(
 fn finished(view: &mut View<'_, '_>, session: &Session) -> FlowResult<Screen> {
     let response = workflow::response(session)?;
     let summary = workflow::summary(session);
-    let signed = screens::session_screen(&summary, None);
+    let mut signed = screens::session_screen(&summary, None);
+    signed.sections.splice(
+        0..0,
+        screens::request_summary(response.request().statement()),
+    );
+    signed.sections.insert(
+        0,
+        Section::Text(
+            "Verified locally. The requester decides whether to accept the response.".into(),
+        ),
+    );
     let write = view.pick_from(
         ScreenKind::Session,
         "Signed and verified",
         signed.sections.clone(),
         vec![
-            ("Write the Response to a file".to_owned(), true),
+            ("Save response for requester".to_owned(), true),
             ("Finish".to_owned(), false),
         ],
     );
@@ -138,7 +160,10 @@ fn finished(view: &mut View<'_, '_>, session: &Session) -> FlowResult<Screen> {
         Ok(false) | Err(FlowError::Back) => return Ok(signed),
         Err(other) => return Err(other),
     }
-    let path = match view.ask("Fresh Response output path", "") {
+    let path = match view.ask(
+        "Save response to",
+        "Choose a new file to return to the requester.",
+    ) {
         Ok(path) => path,
         Err(FlowError::Back) => return Ok(signed),
         Err(other) => return Err(other),
@@ -146,12 +171,11 @@ fn finished(view: &mut View<'_, '_>, session: &Session) -> FlowResult<Screen> {
     view.progress("Writing the verified Response…", || {
         FreshOutput::reserve(Path::new(&path))?.write(&response)
     })?;
+    let mut sections = screens::request_summary(response.request().statement());
+    sections.push(field("Output", path));
     Ok(screens::result(
         "Response written",
-        vec![
-            field("Session", summary.session_id.to_string()),
-            field("Output", path),
-        ],
+        sections,
         "Return the file to your requester.",
     ))
 }

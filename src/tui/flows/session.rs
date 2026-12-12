@@ -57,6 +57,14 @@ fn choose(view: &mut View<'_, '_>, title: &str, entries: &[SessionEntry]) -> Flo
     view.pick_from(ScreenKind::Choice, title, session_notes(entries), options)
 }
 
+#[implements("FR-007-AC-5")]
+fn subject(saved: &SessionView) -> Vec<Section> {
+    let (principal, statement) = workflow::session_subject(saved);
+    match statement {
+        Some(request) => screens::request_summary(request),
+        None => vec![field("Signer name", principal)],
+    }
+}
 /// Reconcile the chosen session, then offer what the core still admits.
 #[implements("FR-007-AC-5", "FR-007-AC-10", "FR-012-AC-5")]
 pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
@@ -87,7 +95,11 @@ pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let offered = admitted(&root, id);
     // An unreadable session has only its refusal to show.
     let shown = match SessionView::read(&root, id) {
-        Ok(saved) => screens::session_screen(&workflow::summary(&saved), observed.as_ref()),
+        Ok(saved) => {
+            let mut screen = screens::session_screen(&workflow::summary(&saved), observed.as_ref());
+            screen.sections.splice(0..0, subject(&saved));
+            screen
+        }
         Err(error) => Screen::new(
             ScreenKind::Session,
             "Saved operation",
@@ -201,16 +213,33 @@ pub(super) fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let id = choose(view, "Choose a session to export", &entries)?;
     let offered = admitted(&root, id);
     let options = [
-        (Operation::Response, Artifact::Response, "The Response"),
-        (Operation::Evidence, Artifact::Evidence, "Public evidence"),
+        (
+            Operation::Response,
+            Artifact::Response,
+            "Requester · signed response",
+        ),
+        (
+            Operation::Evidence,
+            Artifact::Evidence,
+            "Reviewer · public evidence",
+        ),
     ]
     .into_iter()
     .filter(|(operation, ..)| offered.contains(operation))
     .map(|(_, artifact, label)| (label.to_owned(), artifact))
     .collect();
-    let artifact = view.pick("What should be written?", options)?;
     let saved = SessionView::read(&root, id)?;
-    let path = view.ask("Fresh public output path", "")?;
+    let mut sections = subject(&saved);
+    let artifact = view.pick_from(
+        ScreenKind::Choice,
+        "What should be written?",
+        sections.clone(),
+        options,
+    )?;
+    let path = view.ask(
+        "Save export to",
+        "Choose a new file. Signet preserves existing files.",
+    )?;
     // The output is checked before anything is reverified.
     let output = FreshOutput::reserve(Path::new(&path))?;
     match artifact {
@@ -237,13 +266,17 @@ pub(super) fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
             )?;
         }
     }
+    sections.push(field("Output", path));
+    let next = match artifact {
+        Artifact::Response => "Return this signed response to the requester for verification.",
+        Artifact::Evidence => {
+            "Send this public evidence to the reviewer. Keep trust records separately."
+        }
+    };
+    sections.push(Section::Text(next.into()));
     Ok(Screen::new(
         ScreenKind::Evidence,
         "Public artifact exported",
-        vec![
-            field("Output", path),
-            Section::Text("Only the public request, signature and observations are in it.".into()),
-            Section::Note("Keep local trust anchors independently.".into()),
-        ],
+        sections,
     ))
 }

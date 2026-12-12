@@ -12,11 +12,13 @@ use ratatui::{
     Frame,
 };
 
+pub(super) mod form;
+
 struct Action {
     label: &'static str,
     verb: &'static str,
 }
-/// The menu in display order; the dashboard's selection indexes it.
+/// Stable action indices. The visible order depends on local policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MenuAction {
     Setup,
@@ -47,36 +49,36 @@ impl MenuAction {
 }
 const ACTIONS: [Action; 9] = [
     Action {
-        label: "Setup & capabilities",
-        verb: "Setup",
+        label: "Check OpenSSH",
+        verb: "Check OpenSSH",
     },
     Action {
-        label: "Enroll a signer",
-        verb: "Enroll",
+        label: "Set up signing",
+        verb: "Set up signing",
     },
     Action {
-        label: "Create a request",
+        label: "Create request",
         verb: "Create request",
     },
     Action {
-        label: "Sign a request",
+        label: "Sign request",
         verb: "Sign",
     },
     Action {
-        label: "Verify a response",
+        label: "Verify response",
         verb: "Verify",
     },
     Action {
-        label: "Status & resume",
+        label: "Saved sessions",
         verb: "Resume",
     },
     Action {
-        label: "Export evidence",
+        label: "Export results",
         verb: "Export",
     },
     Action {
-        label: "Trust hand-over",
-        verb: "Trust",
+        label: "Trust a signer",
+        verb: "Identity",
     },
     Action {
         label: "Exit",
@@ -225,11 +227,8 @@ impl Screen {
     pub fn form(label: &str, value: &str) -> Self {
         Self {
             kind: ScreenKind::Form,
-            title: "Public field".into(),
-            sections: vec![
-                Section::Heading(label.into()),
-                Section::Text("Enter a public value, then continue.".into()),
-            ],
+            title: label.into(),
+            sections: Vec::new(),
             controls: Controls::Input {
                 value: value.into(),
             },
@@ -254,6 +253,12 @@ impl Screen {
 pub struct Dashboard {
     /// Selected dashboard action index.
     pub selected: usize,
+    /// Actions hidden because the selected local policy does not offer them.
+    pub hidden: [bool; 9],
+    /// This policy can share the local signing identity.
+    pub can_share: bool,
+    /// Alternate verification view toggled by F2.
+    pub evidence: Option<Screen>,
     /// Typed current workflow view.
     pub screen: Screen,
     /// Whether explicit foreground/background colors are permitted.
@@ -305,18 +310,54 @@ impl Dashboard {
         }
         true
     }
+    #[implements("FR-007-AC-1", "FR-007-AC-9")]
+    fn label(&self, index: usize) -> &'static str {
+        if index == MenuAction::Trust.index() && self.can_share {
+            "Share signer"
+        } else {
+            ACTIONS[index.min(ACTIONS.len() - 1)].label
+        }
+    }
+    #[implements("FR-007-AC-1", "FR-007-AC-10")]
+    fn menu(&self) -> impl Iterator<Item = MenuAction> + '_ {
+        use MenuAction::*;
+        [
+            Enroll,
+            CreateRequest,
+            Sign,
+            Verify,
+            Status,
+            Export,
+            Trust,
+            Setup,
+            Exit,
+        ]
+        .into_iter()
+        .filter(|action| !self.hidden[action.index()])
+    }
     /// Apply dashboard navigation; returns the selected action on Enter.
-    #[implements("FR-007-AC-1", "FR-007-AC-6")]
+    #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-10")]
     pub fn key(&mut self, key: KeyCode) -> Option<usize> {
+        if key == KeyCode::F(2) {
+            if let Some(screen) = self.evidence.as_mut() {
+                std::mem::swap(screen, &mut self.screen);
+                self.scroll = 0;
+            }
+            return None;
+        }
         if self.scroll_key(key) {
             return None;
         }
         match key {
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1) % ACTIONS.len()
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.selected = (self.selected + ACTIONS.len() - 1) % ACTIONS.len()
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
+                let rows: Vec<_> = self.menu().map(MenuAction::index).collect();
+                let current = rows.iter().position(|i| *i == self.selected)?;
+                let delta = if matches!(key, KeyCode::Down | KeyCode::Char('j')) {
+                    1
+                } else {
+                    rows.len() - 1
+                };
+                self.selected = rows[(current + delta) % rows.len()];
             }
             KeyCode::Enter => return Some(self.selected),
             KeyCode::Esc | KeyCode::Char('q') => return Some(MenuAction::Exit.index()),
@@ -504,6 +545,10 @@ fn help(
         ],
         Controls::Wait => vec![("…", "Working · please wait")],
     };
+    draw_keys(frame, area, keys, palette);
+}
+#[implements("FR-007-AC-1", "FR-007-AC-5")]
+fn draw_keys(frame: &mut Frame<'_>, area: Rect, keys: Vec<(&str, &str)>, palette: &Palette) {
     let mut lines = Vec::new();
     let mut spans = Vec::new();
     let mut used = 0;
@@ -544,7 +589,7 @@ fn draw_controls(
             frame.render_widget(
                 Paragraph::new(format!("› {tail}▏"))
                     .style(palette.selected())
-                    .block(palette.block(" EDIT PUBLIC VALUE ".into())),
+                    .block(palette.block(format!(" {} ", safe_text(title)))),
                 area,
             );
         }
@@ -621,50 +666,53 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         Paragraph::new(vec![
             header,
             if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
-                Line::styled(
-                    format!(" › {}", ACTIONS[app.selected.min(ACTIONS.len() - 1)].label),
-                    palette.heading(),
-                )
+                Line::styled(format!(" › {}", app.label(app.selected)), palette.heading())
             } else {
-                Line::styled("   Human presence · exact meaning", palette.label())
+                Line::styled(format!("   {}", app.label(app.selected)), palette.label())
             },
         ]),
         regions[0],
     );
-    let detail = if area.width >= 90 {
-        let columns =
-            Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).split(regions[1]);
-        let items: Vec<_> = ACTIONS
-            .iter()
-            .enumerate()
-            .map(|(i, name)| ListItem::new(format!("{:02} {}", i + 1, name.label)))
-            .collect();
-        let mut state = ListState::default();
-        state.select(Some(app.selected.min(ACTIONS.len() - 1)));
-        frame.render_stateful_widget(
-            List::new(items)
-                .highlight_symbol("› ")
-                .highlight_style(palette.selected())
-                .block(palette.block(String::new())),
-            columns[0],
-            &mut state,
-        );
-        if area.width >= 100
-            && area.height >= 24
-            && !matches!(app.screen.kind, ScreenKind::Overview | ScreenKind::Progress)
-        {
-            let art = Rect::new(
-                columns[0].x + 1,
-                columns[0].y + 11,
-                columns[0].width.saturating_sub(2),
-                columns[0].height.saturating_sub(12),
+    let detail =
+        if area.width >= 90 && matches!(app.screen.controls, Controls::Menu | Controls::Wait) {
+            let columns =
+                Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).split(regions[1]);
+            let mut items = Vec::new();
+            let mut selected = 0;
+            for action in app.menu() {
+                let group = match action {
+                    MenuAction::Enroll | MenuAction::CreateRequest if items.is_empty() => {
+                        Some("SIGNING")
+                    }
+                    MenuAction::Status => Some("ACTIVITY"),
+                    MenuAction::Trust => Some("IDENTITY"),
+                    MenuAction::Setup if app.hidden[MenuAction::Trust.index()] => Some("IDENTITY"),
+                    _ => None,
+                };
+                if let Some(group) = group {
+                    if !items.is_empty() {
+                        items.push(ListItem::new(""));
+                    }
+                    items.push(ListItem::new(group).style(palette.heading()));
+                }
+                if action.index() == app.selected {
+                    selected = items.len();
+                }
+                items.push(ListItem::new(app.label(action.index())));
+            }
+            let mut state = ListState::default().with_selected(Some(selected));
+            frame.render_stateful_widget(
+                List::new(items)
+                    .highlight_symbol("› ")
+                    .highlight_style(palette.selected())
+                    .block(palette.block(String::new())),
+                columns[0],
+                &mut state,
             );
-            super::signet_art::draw(frame, art, app.tick, app.color);
-        }
-        columns[1]
-    } else {
-        regions[1]
-    };
+            columns[1]
+        } else {
+            regions[1]
+        };
     if app.screen.sections.is_empty() && matches!(app.screen.controls, Controls::Choices { .. }) {
         draw_controls(
             frame,
@@ -749,7 +797,17 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         paragraph.scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         text_area,
     );
-    draw_controls(frame, panels[1], &app.screen.controls, &palette, "CHOOSE");
+    draw_controls(
+        frame,
+        panels[1],
+        &app.screen.controls,
+        &palette,
+        if matches!(app.screen.controls, Controls::Input { .. }) {
+            "File path"
+        } else {
+            "Choose"
+        },
+    );
     help(
         frame,
         regions[2],
