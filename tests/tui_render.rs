@@ -21,13 +21,16 @@ fn screens() -> Vec<(&'static str, Screen)> {
         ("overview-unconfigured", Screen::new(ScreenKind::Overview, "", vec![
             Section::Field { label: "Configured as".into(), value: "Not configured".into() },
             Section::Text("Enroll a signer to create your first request.".into())])),
-        ("setup", Screen::new(ScreenKind::Setup, "Local capabilities", vec![
-            Section::Status { label: "Software".into(), value: "Ready".into(), tone: Tone::Positive },
-            Section::Status { label: "Security key".into(), value: "Requirements not checked".into(), tone: Tone::Neutral },
-            Section::Status { label: "macOS identity".into(), value: "Import existing identity".into(), tone: Tone::Neutral },
-            Section::Status { label: "Trusted display".into(), value: "Unavailable".into(), tone: Tone::Caution },
-            Section::Note("OpenSSH  fixture-version\nTool     /preview/keygen".into()),
-            Section::Text("Enroll a signer.".into())])),
+        ("setup", Screen::new(ScreenKind::Setup, "Signing setup", vec![
+            Section::Field { label: "Local signer".into(), value: "Not set up".into() },
+            Section::Text("Choose Set up signing or Trust a signer.".into()),
+            Section::Heading("OPENSSH SUPPORT".into()),
+            Section::Status { label: "Software key".into(), value: "Supported".into(), tone: Tone::Positive },
+            Section::Status { label: "Post-quantum".into(), value: "Not supported".into(), tone: Tone::Neutral },
+            Section::Status { label: "YubiKey".into(), value: "Needs OpenSSH with FIDO".into(), tone: Tone::Neutral },
+            Section::Status { label: "macOS identity".into(), value: "Needs post-quantum support".into(), tone: Tone::Neutral },
+            Section::Status { label: "Windows Hello".into(), value: "Needs OpenSSH with FIDO".into(), tone: Tone::Neutral },
+            Section::Note("\nDevices are checked during setup.".into())])),
         ("form", Screen::form("Expected verifier audience", "preview-audience")),
         ("choice", Screen::choice(ScreenKind::Choice, "Choose your signer", vec![],
             &["Software key", "YubiKey · touch", "YubiKey · user verification", "YubiKey · no required touch", "macOS native · existing identity"])),
@@ -80,7 +83,7 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
     let directory = std::env::var_os("SIGNET_TUI_PREVIEW_DIR");
     let mut gallery = String::from("<!doctype html><meta charset=utf-8><title>Signet renderer previews</title><style>body{background:#0a101c;color:#dde7f6;font:14px monospace}section{display:inline-block;margin:16px;vertical-align:top}svg{max-width:100%;height:auto}h2{color:#87d7ff}</style><h1>Signet production renderer · public fixtures</h1><h2>Supplied signet-ring reference</h2><img src=reference.png style=width:440px;height:auto>");
     for (name, screen) in screens() {
-        for (width, height) in [(100, 32), (120, 40), (48, 12)] {
+        for (width, height) in [(100, 32), (120, 40), (73, 12), (72, 12), (48, 12)] {
             for color in [true, false] {
                 let app = Dashboard {
                     selected: match screen.kind {
@@ -99,6 +102,7 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                         ScreenKind::Setup => 1,
                         ScreenKind::Progress => 0,
                     },
+                    evidence: (screen.kind == ScreenKind::Setup).then(Screen::default),
                     screen: screen.clone(),
                     color,
                     ..Dashboard::default()
@@ -109,6 +113,13 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                     visible.contains("S I G N E T"),
                     "{name}/{width}: header missing"
                 );
+                if screen.kind == ScreenKind::Setup {
+                    assert!(visible.contains("Toggle details"));
+                    if width >= 100 {
+                        assert!(visible.contains("Devices are checked during setup."));
+                        assert!(!visible.contains("PgUp/Dn"));
+                    }
+                }
                 assert!(!visible.contains("WORKFLOW"));
                 assert!(!visible.contains("Start a workflow"));
                 assert!(!visible.contains("Secrets stay in OpenSSH"));

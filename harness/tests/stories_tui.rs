@@ -389,7 +389,8 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, SUPPORT);
-    let setup = view.see("Local capabilities");
+    view.step("OPENSSH SUPPORT", DETAILS);
+    let setup = view.see("SSH-KEYGEN KEY TYPES");
     row(&setup, &["ecdsa384-sk", "Not supported"]);
 
     menu(&mut view, ENROLL);
@@ -745,18 +746,57 @@ fn quit(mut view: ViewDriver) {
 /// US-002 from the view.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("FR-005-AC-6", "FR-007-AC-12", "FR-007-AC-9")]
+#[trace(
+    "FR-005-AC-1",
+    "FR-005-AC-6",
+    "FR-007-AC-5",
+    "FR-007-AC-12",
+    "FR-007-AC-9",
+    "FR-007-AC-10"
+)]
 fn us002_setup_reports_each_route_tui() {
     let installation = Installation::new();
     let mut view = launch(&installation, &[]);
     view.see("Not configured");
     menu(&mut view, SUPPORT);
-    let screen = view.see("SSH-KEYGEN KEY TYPES");
+    let summary = view.see("Toggle details");
+    row(&summary, &["Local signer", "Not set up"]);
+    row(&summary, &["Software key", "Supported"]);
+    row(&summary, &["Post-quantum", "Supported"]);
+    row(&summary, &["YubiKey", "Supported"]);
+    row(&summary, &["macOS identity", "Native provider unavailable"]);
+    row(&summary, &["Windows Hello", "Supported with a companion"]);
+    assert!(summary.contains("› Set up signing"), "{summary}");
+    for diagnostic in [
+        "classical_",
+        "ssh-keygen",
+        "policy/policy",
+        "not offered",
+        "mldsa",
+        "×",
+    ] {
+        assert!(!summary.contains(diagnostic), "{summary}");
+    }
+    view.send(DETAILS);
+    let screen = view.see("UNAVAILABLE ACTIONS");
+    for action in ["import_request", "verify", "reevaluate", "trust_export"] {
+        assert!(
+            screen.contains(&format!("policy/policy: {action} is not offered")),
+            "{screen}"
+        );
+    }
     for key_type in ["ed25519-sk", "ecdsa-sk", "mldsa44-ed25519"] {
         let row = screen.lines().find(|line| line.contains(key_type)).unwrap();
         assert!(row.contains("Available"), "{screen}");
     }
+    view.send(DETAILS);
+    let restored = view.see("OPENSSH SUPPORT");
+    assert!(
+        restored.contains("› Set up signing") && !restored.contains("policy/policy"),
+        "{restored}"
+    );
     quit(view);
+    assert!(installation.journal().is_empty());
     assert!(!installation.path("home").exists());
 }
 

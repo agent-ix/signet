@@ -257,7 +257,7 @@ pub struct Dashboard {
     pub hidden: [bool; 9],
     /// This policy can share the local signing identity.
     pub can_share: bool,
-    /// Alternate verification view toggled by F2.
+    /// Alternate diagnostic or verification view toggled by F2.
     pub evidence: Option<Screen>,
     /// Typed current workflow view.
     pub screen: Screen,
@@ -517,18 +517,16 @@ fn row_lines(
     }
 }
 #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-9")]
-fn help(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    controls: &Controls,
-    palette: &Palette,
-    selected: usize,
-) {
-    let keys = match controls {
+fn help(frame: &mut Frame<'_>, area: Rect, app: &Dashboard, palette: &Palette) {
+    let keys = match &app.screen.controls {
         Controls::Menu => vec![
             ("↑↓/jk", "Move"),
-            ("Enter", ACTIONS[selected.min(ACTIONS.len() - 1)].verb),
-            ("PgUp/Dn", "Details"),
+            ("Enter", ACTIONS[app.selected.min(ACTIONS.len() - 1)].verb),
+            if app.evidence.is_some() {
+                ("F2", "Toggle details")
+            } else {
+                ("PgUp/Dn", "Details")
+            },
             ("Esc/q", "Exit"),
         ],
         Controls::Input { .. } => vec![
@@ -648,7 +646,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         );
         return;
     }
-    let footer_height = if area.width < 72 { 2 } else { 1 };
+    // "F2 Toggle details" takes one more column than "PgUp/Dn Details".
+    let footer_width = if app.evidence.is_some() { 73 } else { 72 };
+    let footer_height = if area.width < footer_width { 2 } else { 1 };
     let regions = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -721,13 +721,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             &palette,
             &app.screen.title,
         );
-        help(
-            frame,
-            regions[2],
-            &app.screen.controls,
-            &palette,
-            app.selected,
-        );
+        help(frame, regions[2], app, &palette);
         return;
     }
     let controls_height = match &app.screen.controls {
@@ -808,13 +802,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
             "Choose"
         },
     );
-    help(
-        frame,
-        regions[2],
-        &app.screen.controls,
-        &palette,
-        app.selected,
-    );
+    help(frame, regions[2], app, &palette);
 }
 
 #[cfg(test)]

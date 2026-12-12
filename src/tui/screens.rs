@@ -8,9 +8,10 @@ use ix_trace_rs::implements;
 use super::view::{MenuAction, Screen, ScreenKind, Section, Tone};
 use crate::acceptance::AcceptanceVerdict;
 use crate::capability::KeyCapability;
-use crate::enrollment::EnrollmentPlan;
+use crate::enrollment::{EnrollmentPlan, EnrollmentRoute};
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::LocalPolicy;
+use crate::keys::{KeyType, SignerMode};
 use crate::session::OperatorAction;
 use crate::statement::{Purpose, Statement};
 use crate::workflow::{
@@ -129,11 +130,72 @@ fn route_row(label: &str, route: &workflow::RouteReport) -> Section {
     };
     status(label, &format!("{value} ({})", route.tier.as_str()), tone)
 }
-#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-9")]
-pub(super) fn setup_screen(report: &SetupReport, next: MenuAction) -> Screen {
+
+/// Summarize tool support only. Keep platform imports distinct from the
+/// identically named security key type checked with the built-in provider.
+#[implements("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
+pub(super) fn setup_summary(report: &SetupReport, mut sections: Vec<Section>) -> Screen {
+    use KeyCapability::*;
+    let capability = |key_type| {
+        report
+            .key_types
+            .iter()
+            .find(|r| r.key_type == key_type)
+            .map_or(Undetermined, |r| r.capability)
+    };
+    let companion = capability(KeyType::COMPANION);
+    let support = |label, primary, needs_companion| {
+        let (value, tone) = match primary {
+            Available if needs_companion => match companion {
+                Available => ("Supported with a companion", Tone::Positive),
+                Undetermined => ("Companion support unknown", Tone::Neutral),
+                Unsupported | NoFidoProvider => ("Needs post-quantum support", Tone::Neutral),
+            },
+            Available => ("Supported", Tone::Positive),
+            NoFidoProvider => ("Needs OpenSSH with FIDO", Tone::Neutral),
+            Unsupported => ("Not supported", Tone::Neutral),
+            Undetermined => ("Support unknown", Tone::Neutral),
+        };
+        status(label, value, tone)
+    };
+    // Either eligible primary type suffices. A missing provider explains
+    // more than an unsupported alternative, but never implies a missing device.
+    let yubikey = EnrollmentRoute::new(SignerMode::YubikeyTouch)
+        .key_types()
+        .into_iter()
+        .map(capability)
+        .max_by_key(|answer| match answer {
+            Available => 3,
+            NoFidoProvider => 2,
+            Undetermined => 1,
+            Unsupported => 0,
+        })
+        .unwrap_or(Undetermined);
+    sections.extend([
+        Section::Heading("OPENSSH SUPPORT".into()),
+        support("Software key", report.software.capability, false),
+        support("Post-quantum", companion, false),
+        support("YubiKey", yubikey, false),
+        if report.macos_native.capability == NoFidoProvider {
+            status(
+                "macOS identity",
+                "Native provider unavailable",
+                Tone::Neutral,
+            )
+        } else {
+            support("macOS identity", report.macos_native.capability, true)
+        },
+        support("Windows Hello", capability(KeyType::EcdsaSk), true),
+        Section::Note("\nDevices are checked during setup.".into()),
+    ]);
+    Screen::new(ScreenKind::Setup, "Signing setup", sections)
+}
+
+#[implements("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17", "FR-007-AC-5")]
+pub(super) fn setup_details(report: &SetupReport) -> Screen {
     let mut screen = Screen::new(
         ScreenKind::Setup,
-        "Local capabilities",
+        "OpenSSH details",
         vec![
             Section::Text("Tool support only. Devices are checked during enrollment.".into()),
             route_row("Software", &report.software),
@@ -180,27 +242,11 @@ pub(super) fn setup_screen(report: &SetupReport, next: MenuAction) -> Screen {
     screen
         .sections
         .push(Section::Note(report.macos_native_requires.into()));
-    screen.sections.extend([
-        Section::Note(format!(
-            "OpenSSH  {}\nTool     {}",
-            report.openssh_version,
-            report.keygen.display()
-        )),
-        Section::Text(
-            match next {
-                MenuAction::Enroll => "Enroll a signer.",
-                MenuAction::CreateRequest => "Create a request.",
-                MenuAction::Verify => "Verify a response.",
-                MenuAction::Setup
-                | MenuAction::Sign
-                | MenuAction::Status
-                | MenuAction::Export
-                | MenuAction::Trust
-                | MenuAction::Exit => "Inspect local policy before continuing.",
-            }
-            .into(),
-        ),
-    ]);
+    screen.sections.push(Section::Note(format!(
+        "OpenSSH  {}\nTool     {}",
+        report.openssh_version,
+        report.keygen.display()
+    )));
     screen
 }
 
@@ -534,12 +580,10 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::keys::{KeyRole, KeyType, SignerMode};
+    use crate::keys::KeyRole;
     use crate::openssh::Flags;
 
-    #[test]
-    #[trace("FR-007-AC-5", "FR-007-AC-9")]
-    fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
+    fn sample_report() -> SetupReport {
         let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
             mode: SignerMode::Software,
             key_type,
@@ -551,7 +595,7 @@ mod tests {
                 message: message.to_owned(),
             }),
         };
-        let report = SetupReport {
+        SetupReport {
             keygen: "/preview/keygen".into(),
             openssh_version: "preview-version".into(),
             software: route(KeyType::Ed25519, KeyCapability::Available, None),
@@ -563,6 +607,8 @@ mod tests {
                 ),
                 route(KeyType::Ecdsa384Sk, KeyCapability::Unsupported, None),
                 route(KeyType::Mldsa44Ed25519, KeyCapability::Undetermined, None),
+                route(KeyType::EcdsaSk, KeyCapability::NoFidoProvider, None),
+                route(KeyType::Mldsa87P384, KeyCapability::Unsupported, None),
             ],
             macos_native: route(
                 KeyType::EcdsaSk,
@@ -572,8 +618,13 @@ mod tests {
             macos_native_requires: "needs a companion",
             trusted_display: false,
             next_action: "unused upstream explanation",
-        };
-        let screen = setup_screen(&report, MenuAction::Enroll);
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-6", "FR-005-AC-10", "FR-005-AC-17", "FR-007-AC-5")]
+    fn setup_states_do_not_claim_security_key_presence_or_native_enrollment() {
+        let screen = setup_details(&sample_report());
         for (label, value, tone) in [
             ("Software", "Available (classical_256)", Tone::Neutral),
             (
@@ -608,6 +659,94 @@ mod tests {
         };
         assert_eq!(notes("missing provider"), 1);
         assert_eq!(notes("needs a companion"), 1);
+    }
+
+    #[test]
+    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
+    fn every_support_summary_respects_companions_and_distinct_providers() {
+        use KeyCapability::*;
+        let states = [Available, Unsupported, Undetermined, NoFidoProvider];
+        let mut report = sample_report();
+        // Vary all six observations independently, including refused and
+        // inconclusive probes. ML-DSA-87 can never replace the companion.
+        for mut n in 0..4usize.pow(6) {
+            let [software, touch, strong, companion, hello, native] = std::array::from_fn(|_| {
+                let answer = states[n % 4];
+                n /= 4;
+                answer
+            });
+            report.software.capability = software;
+            report.macos_native.capability = native;
+            for route in &mut report.key_types {
+                route.capability = match route.key_type {
+                    KeyType::Ed25519Sk => touch,
+                    KeyType::Ecdsa384Sk => strong,
+                    KeyType::EcdsaSk => hello,
+                    KeyType::Mldsa44Ed25519 => companion,
+                    KeyType::Mldsa87P384 => Available,
+                    _ => unreachable!(),
+                };
+            }
+            let screen = setup_summary(&report, vec![]);
+            for (name, supported) in [
+                ("Software key", software == Available),
+                ("Post-quantum", companion == Available),
+                ("YubiKey", touch == Available || strong == Available),
+                (
+                    "macOS identity",
+                    native == Available && companion == Available,
+                ),
+                (
+                    "Windows Hello",
+                    hello == Available && companion == Available,
+                ),
+            ] {
+                let (value, tone) = screen
+                    .sections
+                    .iter()
+                    .find_map(|section| match section {
+                        Section::Status { label, value, tone } if label == name => {
+                            Some((value, *tone))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(tone == Tone::Positive, supported, "{name} {report:?}");
+                assert_eq!(
+                    value.starts_with("Supported"),
+                    supported,
+                    "{name} {report:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-015-AC-2")]
+    fn macos_without_a_companion_explains_why_only_software_is_supported() {
+        let mut report = sample_report();
+        report.macos_native.capability = KeyCapability::Available;
+        report.macos_native.reason = None;
+        report
+            .key_types
+            .iter_mut()
+            .find(|r| r.key_type == KeyType::COMPANION)
+            .unwrap()
+            .capability = KeyCapability::Unsupported;
+        let screen = setup_summary(&report, vec![]);
+        assert!(screen
+            .sections
+            .contains(&status("Software key", "Supported", Tone::Positive)));
+        for (name, reason) in [
+            ("YubiKey", "Needs OpenSSH with FIDO"),
+            ("macOS identity", "Needs post-quantum support"),
+            ("Windows Hello", "Needs OpenSSH with FIDO"),
+            ("Post-quantum", "Not supported"),
+        ] {
+            assert!(screen
+                .sections
+                .contains(&status(name, reason, Tone::Neutral)));
+        }
     }
 
     #[test]

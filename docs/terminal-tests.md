@@ -15,7 +15,7 @@ Run `make tui-proof` with Kani installed to check the Rust terminal state machin
 
 | Flow | Paths exercised | What to check on a regression |
 |---|---|---|
-| Home and capability check | Fresh, signer, verifier, damaged policy, missing tool, unsupported key, no sessions or exports | Available actions, initial selection, precise refusal and no new policy or device call |
+| Home and capability check | Fresh, signer, verifier, damaged policy, missing tool, unsupported key, no sessions or exports | Local identity, initial selection, concise support summary, F2 diagnostics and return after scrolling, no new policy or device call |
 | Set up signing | Software, single hybrid, touch, verification, no-touch, dual, platform choices, edits, blocked routes, name validation | Key order, role, fingerprint, conditional fields, no identity before confirmation |
 | Request | All four purposes, local policy and public enrollment, switching sources, digest, lifetime and path validation | Separate drafts, exact review, lifetime and single-use semantics |
 | Sign | Import, duplicate claim, saved operation, decline, dual resume, malformed input, closed and future windows | Session identity, retained signatures, separate confirmations and no unexpected provider calls |
@@ -39,6 +39,7 @@ All four combinations of user presence and user verification run through setup, 
 - [Mock signatures](../harness/src/authenticator.rs) cover every reported flag byte for both Ed25519 and P-256 under all four touch and verification settings. Each signature is verified against the enrolled public key. [Key requirements](../tests/keys_contract.rs) check all 256 diagnostic bytes and absent diagnostics for both roles and every mode.
 - [Machine properties](../src/tui/machine/properties.rs) check 7 source states × 7 destinations × 256 guard inputs against a separate decision function. Every refused step must return a terminal error and preserve the prior state. The [table comparison](../src/tui/machine.rs) checks the declared events and guards against the [terminal contract](../spec/objects/signet-terminal-machine.md).
 - The two Kani proofs check the step relation and exclusive ownership while a child is live. The unwind bound covers the transition table. The proofs skip destruction of diagnostics. They assume the facts passed into the machine and do not establish that the operating system delivered a signal or reaped a process.
+- [OpenSSH summary tests](../src/tui/screens.rs) combine all four probe outcomes across six inputs (4,096 combinations). The macOS and Windows Hello rows need both primary and companion support. The native provider and built-in security key provider are independent.
 - [Menu tests](../src/tui/view.rs) traverse every nonempty action mask in both directions. [Form tests](../src/tui/view/form/tests.rs) check navigation, conditional validation, direct submission, details, printable input, length and fingerprint boundaries.
 - [Rendering](../tests/tui_render.rs), [terminal flows](../tests/tui_flow.rs), [PTY contracts](../tests/pty_contract.rs), [driver audit](../tests/driver_audit.rs) and [CLI parity](../tests/driver_parity.rs) cover layout, restoration, terminal requirements, deferred interrupts, policy ownership and refusal codes.
 

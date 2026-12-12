@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::owner::{FlowError, FlowResult, TerminalOwner};
 use super::screens;
-use super::view::{Dashboard, MenuAction, Screen, ScreenKind, Section};
+use super::view::{Dashboard, MenuAction, Screen, ScreenKind, Section, Tone};
 use crate::acceptance::PolicySources;
 use crate::identity::LocalPolicy;
 use crate::openssh::OpenSsh;
@@ -192,16 +192,33 @@ fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     })?;
     let (local, next) = screens::overview(&view.selected.policy);
     view.app.selected = next.index();
-    let mut screen = screens::setup_screen(&report, next);
+    let mut details = screens::setup_details(&report);
+    let summary = if local.kind == ScreenKind::Error {
+        details.sections.splice(..0, local.sections);
+        vec![
+            screens::status("Local policy", "Needs attention", Tone::Negative),
+            Section::Text("Press F2 to see what needs repair.".into()),
+        ]
+    } else if next == MenuAction::Enroll {
+        vec![
+            screens::field("Local signer", "Not set up"),
+            Section::Text("Choose Set up signing or Trust a signer.".into()),
+        ]
+    } else {
+        local.sections
+    };
+    let mut refusals = Vec::new();
     for (_, offer) in workflow::home_offers(&view.selected.policy) {
         if let Err(error) = offer {
-            screen
-                .sections
-                .push(screens::error_section("Local policy", &error));
+            refusals.push(screens::error_section("Local policy", &error));
         }
     }
-    if local.kind == ScreenKind::Error {
-        screen.sections.extend(local.sections);
+    if !refusals.is_empty() {
+        details
+            .sections
+            .push(Section::Heading("UNAVAILABLE ACTIONS".into()));
+        details.sections.extend(refusals);
     }
-    Ok(screen)
+    view.app.evidence = Some(details);
+    Ok(screens::setup_summary(&report, summary))
 }

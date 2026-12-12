@@ -92,7 +92,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
     in_view(
         &home,
         text(&absent),
-        &[("Not configured", &down(5))],
+        &[("Not configured", &down(5)), ("OPENSSH SUPPORT", "\x1bOQ")],
         &format!("{pair}: trust_export is not offered"),
     );
 

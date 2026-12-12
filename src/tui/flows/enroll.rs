@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use super::super::owner::FlowResult;
 use super::super::screens::{self, field};
 use super::super::view::form::{choice, text, Draft, Field};
-use super::super::view::{MenuAction, Screen, Section, Tone};
+use super::super::view::{Screen, Section, Tone};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
 use crate::enrollment::EnrollmentRoute;
@@ -273,7 +273,7 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
     let mut draft = Setup {
-        details: screens::setup_screen(&report, MenuAction::Enroll),
+        details: screens::setup_details(&report),
         report,
         method: 0,
         hybrid: 0,

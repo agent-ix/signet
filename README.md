@@ -27,6 +27,9 @@ cargo build --locked -j 4
 ```
 
 The last command opens the guided interface on a local terminal.
+Choose **Check OpenSSH** to see your local setup and which signing options the selected tools support.
+Press **F2** to see key types, provider diagnostics and why some actions are unavailable. Press **F2** again to return.
+Signet checks devices during enrollment.
 The [source protocol contract](docs/protocol.md) and [golden vectors](spec/assurance/golden-vectors-v2.json)
 define the request and response boundary.
 
