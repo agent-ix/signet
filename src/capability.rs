@@ -646,6 +646,7 @@ impl OpenSsh {
             },
         })
     }
+    #[implements("FR-005-AC-11")]
     fn native_fact(&self) -> Result<(NativeFact, Option<PathBuf>)> {
         let present = cfg!(target_os = "macos") && Path::new(NATIVE_PROVIDER).is_file();
         #[cfg(all(test, target_os = "linux", feature = "cli"))]
