@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     #[trace("NFR-002-AC-7")]
-    fn honest_flags_follow_the_key_options_and_a_script_replaces_them() {
+    fn honest_flags_follow_the_key_options() {
         let key = key(ALG_ED25519);
         for (flags, pin, expected) in [
             (0, None, 0x00),
@@ -320,14 +320,68 @@ mod tests {
             .unwrap();
             assert_eq!(signed.flags, expected);
         }
-        for byte in [0x00, 0x01, 0x04, 0x05, 0x21] {
-            let scenario = Scenario {
-                reported_flags: Some(byte),
-                ..Scenario::default()
-            };
-            let signed =
-                sign(&scenario, assertion(&key, ALG_ED25519, USER_PRESENCE, None)).unwrap();
-            assert_eq!(signed.flags, byte);
+    }
+
+    #[test]
+    #[trace("NFR-002-AC-7")]
+    fn the_provider_signs_every_reported_byte_under_each_option_and_algorithm() {
+        use ed25519_dalek::Verifier;
+
+        for algorithm in [ALG_ED25519, ALG_ECDSA] {
+            for options in [0, USER_PRESENCE, USER_VERIFICATION, BOTH] {
+                let pin = b"123456".as_slice();
+                let key = enroll(
+                    &Scenario::default(),
+                    algorithm,
+                    b"challenge",
+                    options,
+                    Some(pin),
+                )
+                .unwrap();
+                let request = assertion(
+                    &key,
+                    algorithm,
+                    options,
+                    (options & USER_VERIFICATION != 0).then_some(pin),
+                );
+                for byte in 0..=u8::MAX {
+                    let scenario = Scenario {
+                        reported_flags: Some(byte),
+                        ..Scenario::default()
+                    };
+                    let signed = sign(&scenario, request).unwrap();
+                    assert_eq!(signed.flags, byte);
+                    // Reconstruct the bytes OpenSSH verifies using the requested
+                    // application, the scripted byte and the original message.
+                    let mut data = Sha256::digest(request.application).to_vec();
+                    data.push(byte);
+                    data.extend(signed.counter.to_be_bytes());
+                    data.extend(Sha256::digest(request.data));
+                    match algorithm {
+                        ALG_ED25519 => {
+                            let public = ed25519_dalek::VerifyingKey::from_bytes(
+                                key.public_key.as_slice().try_into().unwrap(),
+                            )
+                            .unwrap();
+                            assert!(signed.sig_s.is_empty());
+                            let signature =
+                                ed25519_dalek::Signature::from_slice(&signed.sig_r).unwrap();
+                            public.verify_strict(&data, &signature).unwrap();
+                        }
+                        ALG_ECDSA => {
+                            let public =
+                                p256::ecdsa::VerifyingKey::from_sec1_bytes(&key.public_key)
+                                    .unwrap();
+                            let signature = p256::ecdsa::Signature::from_slice(
+                                &[signed.sig_r, signed.sig_s].concat(),
+                            )
+                            .unwrap();
+                            public.verify(&data, &signature).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
         }
     }
 

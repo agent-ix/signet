@@ -6,6 +6,8 @@
 //! (`make fido-harness`).
 #[path = "stories_tui/edges.rs"]
 mod edges;
+#[path = "stories_tui/platform.rs"]
+mod platform;
 mod support;
 // Signet's own screen reader; the view has no test seam.
 #[path = "../../tests/common/view.rs"]
@@ -85,6 +87,19 @@ fn menu(view: &mut ViewDriver, entry: &str) {
 }
 fn run(installation: &Installation, arguments: &[&str]) -> Finished {
     Terminal::spawn(&installation.signet(arguments)).converse(PASSPHRASE, PIN)
+}
+fn enroll_security_key(view: &mut ViewDriver, method: usize) {
+    menu(view, ENROLL);
+    view.step(
+        "Signing method",
+        &format!("{}\r\r\roperator\r\r", RIGHT.repeat(method)),
+    );
+    view.step("Continue to OpenSSH", ENTER);
+    view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
+    view.prompt("Enter PIN for", &typed(PIN));
+    view.prompt("(empty for no passphrase): ", ENTER);
+    view.prompt("Enter same passphrase again: ", ENTER);
+    view.see("Signer enrolled");
 }
 fn enrolled(companion: bool) -> Installation {
     let installation = Installation::new();
@@ -1055,17 +1070,7 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
     for (method, flags, observed) in [(2, 0x05, "yes"), (3, 0x00, "no")] {
         let signer = Installation::new();
         let mut view = launch(&signer, &[]);
-        menu(&mut view, ENROLL);
-        view.step(
-            "Signing method",
-            &format!("{}\r\r\roperator\r\r", RIGHT.repeat(method)),
-        );
-        view.step("Continue to OpenSSH", ENTER);
-        view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
-        view.prompt("Enter PIN for", &typed(PIN));
-        view.prompt("(empty for no passphrase): ", ENTER);
-        view.prompt("Enter same passphrase again: ", ENTER);
-        view.see("Signer enrolled");
+        enroll_security_key(&mut view, method);
         let request = requested(&signer, "flags");
         let response = signer.path("response.json");
         let before = signer.journal().len();

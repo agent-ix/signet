@@ -206,7 +206,7 @@ fn key_lists_order_the_companion_first_and_keep_never_sole_keys_paired() {
 }
 
 #[test]
-#[trace("FR-003-AC-14")]
+#[trace("FR-003-AC-3", "FR-003-AC-14")]
 fn each_role_and_mode_requires_exactly_its_flags() {
     for (mode, user_present, user_verified) in [
         (SignerMode::Software, false, false),
@@ -227,12 +227,20 @@ fn each_role_and_mode_requires_exactly_its_flags() {
             (companion.user_present, companion.user_verified),
             (false, false)
         );
-        // Unknown flags satisfy no requirement.
-        for raw in [None, Some(0x00), Some(0x01), Some(0x04), Some(0x05)] {
+        // Include every extra bit and distinguish missing diagnostics from zero.
+        for raw in std::iter::once(None).chain((0..=u8::MAX).map(Some)) {
+            let diagnostic = raw.map_or_else(String::new, |byte| {
+                format!(
+                    "debug2: sig_verify: signature details: counter = 7, flags = 0x{byte:02x}\r\n"
+                )
+            });
+            let flags = Flags::from_verify_stderr(diagnostic.as_bytes());
+            assert_eq!(flags.raw, raw);
+            assert!(companion.satisfied_by(flags));
             let present = raw.is_some_and(|value| value & 1 != 0);
             let verified = raw.is_some_and(|value| value & 4 != 0);
             assert_eq!(
-                required.satisfied_by(Flags { raw }),
+                required.satisfied_by(flags),
                 (!user_present || present) && (!user_verified || verified),
                 "{mode:?} {raw:?}"
             );

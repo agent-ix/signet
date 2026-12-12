@@ -47,6 +47,19 @@ impl ViewDriver {
         cols: u16,
         color: bool,
     ) -> Self {
+        let mut command = portable_pty::CommandBuilder::new(program);
+        command.arg("--home");
+        command.arg(home);
+        command.args(arguments);
+        Self::spawn(command, rows, cols, color)
+    }
+    pub fn launch_fixture(program: &Path, root: &Path, arguments: &[&str]) -> Self {
+        let mut command = portable_pty::CommandBuilder::new(program);
+        command.cwd(root);
+        command.args(arguments);
+        Self::spawn(command, ROWS, COLUMNS, false)
+    }
+    fn spawn(mut command: portable_pty::CommandBuilder, rows: u16, cols: u16, color: bool) -> Self {
         assert!(rows <= ROWS && cols <= COLUMNS);
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
@@ -56,10 +69,6 @@ impl ViewDriver {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = portable_pty::CommandBuilder::new(program);
-        command.arg("--home");
-        command.arg(home);
-        command.args(arguments);
         command.env("TERM", "xterm-256color");
         if color {
             command.env_remove("NO_COLOR");

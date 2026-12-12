@@ -646,8 +646,12 @@ impl OpenSsh {
             },
         })
     }
+    #[implements("FR-005-AC-11")]
     fn native_fact(&self) -> Result<(NativeFact, Option<PathBuf>)> {
-        if !cfg!(target_os = "macos") || !Path::new(NATIVE_PROVIDER).is_file() {
+        let present = cfg!(target_os = "macos") && Path::new(NATIVE_PROVIDER).is_file();
+        #[cfg(all(test, target_os = "linux", feature = "cli"))]
+        let present = present || simulated_native::matches(self.path());
+        if !present {
             return Ok((NativeFact::Absent, None));
         }
         Ok(match find_helper(self.path()) {
@@ -875,5 +879,42 @@ mod tests {
                 String::from_utf8_lossy(stderr)
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "cli"))]
+mod simulated_native {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::OnceLock;
+
+    use super::*;
+    use ix_trace_rs::trace;
+
+    // One isolated test process per installation. Only the platform/library
+    // observation is substituted. The helper still has to load successfully.
+    static KEYGEN: OnceLock<PathBuf> = OnceLock::new();
+
+    pub(super) fn matches(path: &Path) -> bool {
+        KEYGEN.get().is_some_and(|keygen| keygen == path)
+    }
+
+    /// PTY child of the platform stories. Only the image's hard-linked
+    /// stand-in can supply the simulated native provider.
+    #[test]
+    #[ignore = "driven by the Docker platform stories inside a private installation"]
+    #[trace("NFR-002-AC-2", "FR-007-AC-12")]
+    fn terminal() {
+        let root = std::env::current_dir().unwrap();
+        let tool = root.join("bin/ssh-keygen");
+        let installed = std::fs::symlink_metadata(&tool).unwrap();
+        let fixture = std::fs::metadata("/opt/signet-harness/bin/ssh-keygen-stand-in").unwrap();
+        assert!(installed.is_file());
+        assert_eq!(
+            (installed.dev(), installed.ino()),
+            (fixture.dev(), fixture.ino())
+        );
+        KEYGEN.set(tool.clone()).unwrap();
+        let home = root.join("home");
+        crate::tui::run(&home, &tool, &home.join("policy"), &Default::default()).unwrap();
     }
 }

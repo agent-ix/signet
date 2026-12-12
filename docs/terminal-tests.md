@@ -26,8 +26,17 @@ Run `make tui-proof` with Kani installed to check the Rust terminal state machin
 | Export | Save, defer, write again, existing file, symlink, missing parent, public evidence | Preserve existing bytes, reproducible responses, no additional signing or leaked private paths |
 | Layout and navigation | Compact and wide screens, live resize during input, details and return, color and monochrome, Esc, Ctrl-C and quit | Focus, draft values, scroll position, readable highlights and terminal restoration |
 
+## Simulated platform keys
+
+[Platform stories](../harness/tests/stories_tui/platform.rs) run the Windows Hello declaration against the release binary. For macOS import, a Linux unit-test child runs the TUI with the native library reported present for one isolated installation. It checks that the selected tool is the image's stand-in. The real helper check, OpenSSH commands, identity checks and session writes still run. The same identity must fail setup in the Linux release binary. The ignored child runs inside the platform stories and is not an extra standalone test.
+
+The stories cover importing an existing P-256 security key, rejecting wrong key types, symlinks, directories and mismatched fingerprints, and recovering after a public file changes during setup. Both platform routes require the post-quantum companion. A separate verifier imports the public enrollment and checks both signatures. For each route, refusal, timeout, removal, absence and a different authenticator require explicit retry and must preserve the completed companion signature.
+
+All four combinations of user presence and user verification run through setup, signing and verification for touch, verified, no-touch, macOS import and Windows Hello. When Signet refuses to export, the test constructs a response from the retained signatures and checks the verifier independently.
+
 ## What the Rust checks establish
 
+- [Mock signatures](../harness/src/authenticator.rs) cover every reported flag byte for both Ed25519 and P-256 under all four touch and verification settings. Each signature is verified against the enrolled public key. [Key requirements](../tests/keys_contract.rs) check all 256 diagnostic bytes and absent diagnostics for both roles and every mode.
 - [Machine properties](../src/tui/machine/properties.rs) check 7 source states × 7 destinations × 256 guard inputs against a separate decision function. Every refused step must return a terminal error and preserve the prior state. The [table comparison](../src/tui/machine.rs) checks the declared events and guards against the [terminal contract](../spec/objects/signet-terminal-machine.md).
 - The two Kani proofs check the step relation and exclusive ownership while a child is live. The unwind bound covers the transition table. The proofs skip destruction of diagnostics. They assume the facts passed into the machine and do not establish that the operating system delivered a signal or reaped a process.
 - [Menu tests](../src/tui/view.rs) traverse every nonempty action mask in both directions. [Form tests](../src/tui/view/form/tests.rs) check navigation, conditional validation, direct submission, details, printable input, length and fingerprint boundaries.
