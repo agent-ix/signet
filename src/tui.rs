@@ -14,6 +14,7 @@ use crate::identity::LocalPolicy;
 use crate::Result;
 
 mod flows;
+pub(crate) mod host;
 mod machine;
 mod owner;
 mod screens;

@@ -33,6 +33,7 @@ While an interactive terminal is available, Signet SHALL guide the operator with
 | FR-007-AC-13 | Ctrl-C leaves from dashboard, choice, field and confirmation states without typing a character or changing durable state. During a working state it is held until the core operation returns and then leaves; during a handoff it reaches the child. | Test |
 | FR-007-AC-14 | The report after an attempt is optional: Back records unknown, and the view goes on to what the core offers next without losing the attempt's refusal. | Test |
 | FR-007-AC-15 | The result of a terminal enrollment shows the principal and, for each published key in key order, its role and fingerprint. | Test |
+| FR-007-AC-16 | Check OpenSSH refreshes the selected version, FIDO provider and helper, USB presence and signing options on demand. USB observations come from OS inventory only, never prove authenticity or readiness and do not affect admission. Missing support uses a red cross, confirmed support a green check, and inconclusive checks stay distinct. Local options show macOS import only on macOS and Windows Hello only on Windows. Trust import can describe any remote signer. Only the installation selected for this run is probed and its resolved ssh-keygen path is visible. F2 retains tool and policy diagnostics. | Test |
 
 ## Dependencies
 

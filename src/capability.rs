@@ -114,7 +114,7 @@ pub fn find_helper(keygen: &Path) -> Option<PathBuf> {
     let prefix = keygen.parent()?.parent()?;
     HELPER_LOCATIONS
         .iter()
-        .map(|location| prefix.join(location))
+        .map(|location| prefix.join(format!("{location}{}", std::env::consts::EXE_SUFFIX)))
         .find(|path| path.is_file())
 }
 
@@ -626,7 +626,9 @@ impl OpenSsh {
     /// The provider question, asked of the `ssh` beside the resolved tool only.
     #[implements("FR-005-AC-9")]
     pub fn provider_fact(&self) -> Result<(ProviderFact, Option<PathBuf>)> {
-        let ssh = self.path().with_file_name("ssh");
+        let ssh = self
+            .path()
+            .with_file_name(if cfg!(windows) { "ssh.exe" } else { "ssh" });
         if !ssh.is_file() {
             return Ok((ProviderFact::Unanswered, None));
         }
@@ -904,6 +906,17 @@ mod simulated_native {
     #[ignore = "driven by the Docker platform stories inside a private installation"]
     #[trace("NFR-002-AC-2", "FR-007-AC-12")]
     fn terminal() {
+        run(crate::tui::host::Platform::Mac);
+    }
+
+    #[test]
+    #[ignore = "driven by the Docker platform stories inside a private installation"]
+    #[trace("NFR-002-AC-2", "FR-007-AC-16")]
+    fn windows_terminal() {
+        run(crate::tui::host::Platform::Windows);
+    }
+
+    fn run(platform: crate::tui::host::Platform) {
         let root = std::env::current_dir().unwrap();
         let tool = root.join("bin/ssh-keygen");
         let installed = std::fs::symlink_metadata(&tool).unwrap();
@@ -913,7 +926,10 @@ mod simulated_native {
             (installed.dev(), installed.ino()),
             (fixture.dev(), fixture.ino())
         );
-        KEYGEN.set(tool.clone()).unwrap();
+        if platform == crate::tui::host::Platform::Mac {
+            KEYGEN.set(tool.clone()).unwrap();
+        }
+        crate::tui::host::SIMULATED.set(platform).unwrap();
         let home = root.join("home");
         crate::tui::run(&home, &tool, &home.join("policy"), &Default::default()).unwrap();
     }

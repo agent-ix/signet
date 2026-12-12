@@ -27,9 +27,9 @@ cargo build --locked -j 4
 ```
 
 The last command opens the guided interface on a local terminal.
-Choose **Check OpenSSH** to see your local setup and which signing options the selected tools support.
-Press **F2** to see key types, provider diagnostics and why some actions are unavailable. Press **F2** again to return.
-Signet checks devices during enrollment.
+Choose **Check OpenSSH** to refresh the selected tool's version, resolved path, FIDO helper and signing options. USB presence comes from the operating system. Signet checks the key itself during enrollment.
+Press **F2** to see key types, provider diagnostics and unavailable actions. Press **F2** again to return.
+
 The [source protocol contract](docs/protocol.md) and [golden vectors](spec/assurance/golden-vectors-v2.json)
 define the request and response boundary.
 
@@ -37,6 +37,20 @@ Library consumers can disable default features for the pure shared observation/e
 Enable `runtime` for process, statement and session APIs; the default `cli` feature adds the terminal product.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
+
+## Selecting OpenSSH
+
+The CLI and TUI use the same settings. To choose an OpenSSH installation, put its absolute `ssh-keygen` path in `~/.ix/signet/config.json`. For example, on an Apple Silicon Mac with Homebrew OpenSSH installed, use
+
+```json
+{
+  "keygen": "/opt/homebrew/opt/openssh/bin/ssh-keygen"
+}
+```
+
+`--keygen` takes precedence over `SIGNET_KEYGEN`, then the config file, then the system default. `--config` selects a different file in place of the default. The optional `home` and `verifier_policy` fields also take absolute paths. The default state directory remains `~/.signet`.
+
+Choose post-quantum protection separately when setting up a signer. Local setup offers macOS identities on macOS and Windows Hello on Windows. A verifier can trust a signer from another platform.
 
 ## Terminal tests
 

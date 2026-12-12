@@ -115,8 +115,23 @@ const ALLOWED: &[Allowed] = &[
     ),
     allowed(
         "src/main.rs",
-        "invalid(\"named JSON config is malformed\")",
-        "the config file named on the command line",
+        "invalid(\"cannot inspect ~/.ix/signet/config.json\")",
+        "loading local settings",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"config must be a regular JSON file\")",
+        "loading local settings",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"invalid JSON config (default ~/.ix/signet/config.json)\")",
+        "loading local settings",
+    ),
+    allowed(
+        "src/main.rs",
+        "invalid(\"use absolute paths in ~/.ix/signet/config.json\")",
+        "loading local settings",
     ),
     allowed(
         "src/main.rs",

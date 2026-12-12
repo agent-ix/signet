@@ -2,14 +2,18 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Simulated platform keys. All cryptographic work uses the image's OpenSSH.
-//! The Windows declaration uses the regular binary. For the macOS import path
-//! a library test child supplies the single native-library availability fact.
+//! Library test children simulate each local platform. The receiver uses
+//! the unmodified Linux release and can trust either platform's signer.
 use super::*;
 use ix_signet::{authenticator::AuthenticatorClass, keys::SignerMode};
 use signet_fido_harness::scenario::{Failure, Operation, Pin, Touch};
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
 fn native_terminal(signer: &Installation) -> ViewDriver {
+    platform_terminal(signer, true)
+}
+
+fn platform_terminal(signer: &Installation, native: bool) -> ViewDriver {
     assert_contained();
     // Ask Cargo for the exact unit-test executable, never search by filename.
     static DRIVER: OnceLock<PathBuf> = OnceLock::new();
@@ -54,7 +58,11 @@ fn native_terminal(signer: &Installation) -> ViewDriver {
         &[
             "--ignored",
             "--exact",
-            "capability::simulated_native::terminal",
+            if native {
+                "capability::simulated_native::terminal"
+            } else {
+                "capability::simulated_native::windows_terminal"
+            },
             "--nocapture",
             "--test-threads=1",
         ],
@@ -100,7 +108,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     let (steps, method) = if existing.is_some() {
         (4, "macOS · import")
     } else {
-        (5, "Windows Hello")
+        (4, "Windows Hello")
     };
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
@@ -212,11 +220,7 @@ fn finish(view: &mut ViewDriver, path: &Path) {
 
 fn platform_signer(signer: &Installation, native: bool) -> ViewDriver {
     let existing = native.then(|| identity(signer, "existing", "ecdsa-sk"));
-    let mut view = if native {
-        native_terminal(signer)
-    } else {
-        launch(signer, &[])
-    };
+    let mut view = platform_terminal(signer, native);
     enroll(signer, &mut view, existing.as_ref());
     view
 }
@@ -526,25 +530,44 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
 
 #[test]
 #[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-005-AC-11", "FR-005-AC-7", "FR-007-AC-7", "NFR-002-AC-2")]
+#[trace("FR-005-AC-11", "FR-005-AC-7", "NFR-002-AC-2")]
 fn linux_release_refuses_the_same_identity_the_test_child_can_import() {
     let signer = Installation::new();
     let id = identity(&signer, "existing", "ecdsa-sk");
     let before = signer.journal().len();
-    let mut view = launch(&signer, &[]);
-    configure(&mut view, Some(&id));
-    let refusal = view.see("× Check");
-    assert!(refusal.contains("unavailable/provider:"));
-    view.step("Review setup", ESCAPE);
-    view.see("ACTIVITY");
+    // The Linux UI now hides native enrollment. Ask the release CLI for
+    // the identical plan to keep testing the core's independent refusal.
+    let refused = run(
+        &signer,
+        &[
+            "--plain",
+            "enroll",
+            "--principal",
+            "operator",
+            "--mode",
+            "macos-native",
+            "--companion",
+            "--handle",
+            text(&id.handle),
+            "--public-key",
+            text(&id.public),
+            "--identity",
+            "fixture.identity",
+            "--fingerprint",
+            &id.fingerprint,
+        ],
+    );
+    assert_ne!(refused.exit, 0);
     assert!(
-        refusal.contains("macOS FIDO security key provider"),
-        "{refusal}"
+        refused
+            .transcript
+            .contains("macOS FIDO security key provider"),
+        "{}",
+        refused.transcript
     );
     assert!(workflow::list(&signer.sessions()).unwrap().is_empty());
     assert!(!signer.path("home/policy/enrollment.json").exists());
     assert!(signer.calls_since(before).is_empty());
-    quit(view);
     let mut view = native_terminal(&signer);
     enroll(&signer, &mut view, Some(&id));
     quit(view);
@@ -740,7 +763,7 @@ fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generatio
         ),
     ] {
         let signer = Installation::new();
-        let mut view = launch(&signer, &[]);
+        let mut view = platform_terminal(&signer, false);
         review(&mut view, None);
         signer.script(&scenario);
         companion(&mut view);
@@ -765,5 +788,44 @@ fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generatio
         assert_eq!(signer.journal().len(), before);
         assert!(!signer.path("home/policy/enrollment.json").exists());
         quit(view);
+    }
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make tui-harness"]
+#[trace("FR-007-AC-16", "FR-007-AC-5", "FR-015-AC-2", "NFR-002-AC-2")]
+fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
+    for (native, label, method, hidden) in [
+        (true, "macOS identity", "macOS · import", "Windows Hello"),
+        (false, "Windows Hello", "Windows Hello", "macOS"),
+    ] {
+        let signer = Installation::new();
+        let mut view = platform_terminal(&signer, native);
+        menu(&mut view, SUPPORT);
+        let screen = view.see("SIGNING OPTIONS");
+        if native {
+            row(&screen, &["✓ YubiKey", "USB connected", "FIDO advertised"]);
+        } else {
+            row(&screen, &["Yubico USB", "Connected", "model unknown"]);
+            assert!(!screen.contains("FIDO advertised"), "{screen}");
+        }
+        row(&screen, &["✓ FIDO provider", "helper working"]);
+        row(&screen, &[label, "Supported with a companion"]);
+        assert!(!screen.contains(hidden), "{screen}");
+        view.send(DETAILS);
+        let details = view.see("UNAVAILABLE ACTIONS");
+        assert!(!details.contains(hidden), "{details}");
+        menu(&mut view, ENROLL);
+        view.step("Signing method", "\x1b[D");
+        let last = view.see(method);
+        row(&last, &["Post-quantum", "Required"]);
+        assert_eq!(last.contains("CTK reference"), native);
+        assert!(!last.contains(hidden));
+        view.send(RIGHT);
+        view.step("Software key", ESCAPE);
+        view.see("Not configured");
+        quit(view);
+        assert!(signer.journal().is_empty());
+        assert!(!signer.path("home").exists());
     }
 }

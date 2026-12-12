@@ -50,6 +50,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_signet"));
     command.arg("--home");
     command.arg(home.path());
+    command.env("HOME", home.path());
     command.env("TERM", "xterm-256color");
     command.env_remove("NO_COLOR");
     let mut child = pair.slave.spawn_command(command).unwrap();
@@ -82,7 +83,14 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("key type ed25519, tier", "\x1b"),
         ("Not configured", "\r"),
         ("Signing method", "\x1b[D"),
-        ("Required · companion", "\x1b"),
+        (
+            if cfg!(any(target_os = "macos", windows)) {
+                "Required · companion"
+            } else {
+                "YubiKey · no required touch"
+            },
+            "\x1b",
+        ),
         ("Not configured", "jj\r"),
         ("Choose a session", "\x1b"),
         ("Not configured", "\x1b"),
@@ -570,13 +578,13 @@ fn a_refused_action_shows_the_core_code_and_layer() {
     assert!(!screen.contains("Set up signing"));
     assert!(!screen.contains("Sign request"));
     view.send("jjjj\r");
-    let summary = view.see("OPENSSH SUPPORT");
+    let summary = view.see("SIGNING OPTIONS");
     assert!(
         summary.contains("Trusts") && summary.contains("› Verify response"),
         "{summary}"
     );
     assert!(
-        !summary.contains("policy/policy") && !summary.contains("ssh-keygen"),
+        !summary.contains("policy/policy") && summary.contains("ssh-keygen"),
         "{summary}"
     );
     view.send("\x1bOQ");

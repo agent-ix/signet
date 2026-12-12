@@ -183,16 +183,16 @@ pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Scr
         MenuAction::Exit => Err(FlowError::Back),
     }
 }
-#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-10")]
+#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-10", "FR-007-AC-16")]
 fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Setup)?;
     let tool = view.selected.tool()?;
-    let report = view.progress("Inspecting OpenSSH and provider availability…", || {
-        workflow::setup(&tool)
+    let (report, host) = view.progress("Checking OpenSSH, FIDO and USB devices…", || {
+        Ok((workflow::setup(&tool)?, super::host::inspect(&tool)))
     })?;
     let (local, next) = screens::overview(&view.selected.policy);
     view.app.selected = next.index();
-    let mut details = screens::setup_details(&report);
+    let mut details = screens::setup_details(&report, host.platform);
     let summary = if local.kind == ScreenKind::Error {
         details.sections.splice(..0, local.sections);
         vec![
@@ -220,5 +220,5 @@ fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         details.sections.extend(refusals);
     }
     view.app.evidence = Some(details);
-    Ok(screens::setup_summary(&report, summary))
+    Ok(screens::setup_summary(&report, &host, summary))
 }

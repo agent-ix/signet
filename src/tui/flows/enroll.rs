@@ -6,6 +6,7 @@ use std::path::Path;
 
 use ix_trace_rs::implements;
 
+use super::super::host::{platform, Platform};
 use super::super::owner::FlowResult;
 use super::super::screens::{self, field};
 use super::super::view::form::{choice, text, Draft, Field};
@@ -22,7 +23,8 @@ use crate::workflow::{self, NextStep};
 
 /// The enrollment routes of the dashboard, software first. A platform P-256
 /// key is never preselected and always has a companion.
-const ROUTES: [(&str, SignerMode, Option<AuthenticatorClass>); 6] = [
+type Method = (&'static str, SignerMode, Option<AuthenticatorClass>);
+const ROUTES: [Method; 6] = [
     ("Software key", SignerMode::Software, None),
     ("YubiKey · touch", SignerMode::YubikeyTouch, None),
     (
@@ -47,6 +49,18 @@ const ROUTES: [(&str, SignerMode, Option<AuthenticatorClass>); 6] = [
     ),
 ];
 
+#[implements("FR-007-AC-16")]
+fn methods(host: Platform) -> Vec<Method> {
+    ROUTES
+        .into_iter()
+        .filter(|(_, mode, class)| match (mode, class) {
+            (SignerMode::MacosNative, _) => host == Platform::Mac,
+            (_, Some(AuthenticatorClass::WindowsHelloTpm)) => host == Platform::Windows,
+            _ => true,
+        })
+        .collect()
+}
+
 fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute {
     let mut route = EnrollmentRoute {
         class,
@@ -58,6 +72,7 @@ fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute
 struct Setup {
     report: SetupReport,
     details: Screen,
+    methods: Vec<Method>,
     method: usize,
     hybrid: usize,
     companion: usize,
@@ -69,7 +84,7 @@ struct Setup {
 impl Setup {
     #[implements("FR-005-AC-17", "FR-015-AC-1", "FR-007-AC-5")]
     fn selected(&self) -> EnrollmentRoute {
-        let (_, mode, class) = ROUTES[self.method];
+        let (_, mode, class) = self.methods[self.method];
         let mut chosen = route(mode, class);
         let types = chosen.key_types();
         match chosen.companion_rule() {
@@ -140,7 +155,7 @@ impl Draft for Setup {
         let mut rows = vec![choice(
             "Signing method",
             &mut self.method,
-            ROUTES.iter().map(|r| r.0),
+            self.methods.iter().map(|r| r.0),
             hint,
         )
         .group("SIGNING KEYS")];
@@ -236,7 +251,7 @@ impl Draft for Setup {
         }
         rows.push(Section::Note(
             match selected.companion_rule() {
-                CompanionRule::Required => self.report.macos_native_requires,
+                CompanionRule::Required => screens::COMPANION_NOTE,
                 _ if selected.companion => {
                     "Both keys must sign each request. The software companion signs first."
                 }
@@ -266,14 +281,16 @@ impl Draft for Setup {
     "FR-007-AC-5",
     "FR-007-AC-7",
     "FR-005-AC-17",
-    "FR-007-AC-10"
+    "FR-007-AC-10",
+    "FR-007-AC-16"
 )]
 pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
     let mut draft = Setup {
-        details: screens::setup_details(&report),
+        details: screens::setup_details(&report, platform()),
+        methods: methods(platform()),
         report,
         method: 0,
         hybrid: 0,

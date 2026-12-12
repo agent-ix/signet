@@ -389,7 +389,7 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, SUPPORT);
-    view.step("OPENSSH SUPPORT", DETAILS);
+    view.step("SIGNING OPTIONS", DETAILS);
     let setup = view.see("SSH-KEYGEN KEY TYPES");
     row(&setup, &["ecdsa384-sk", "Not supported"]);
 
@@ -752,7 +752,8 @@ fn quit(mut view: ViewDriver) {
     "FR-007-AC-5",
     "FR-007-AC-12",
     "FR-007-AC-9",
-    "FR-007-AC-10"
+    "FR-007-AC-10",
+    "FR-007-AC-16"
 )]
 fn us002_setup_reports_each_route_tui() {
     let installation = Installation::new();
@@ -763,22 +764,32 @@ fn us002_setup_reports_each_route_tui() {
     row(&summary, &["Local signer", "Not set up"]);
     row(&summary, &["Software key", "Supported"]);
     row(&summary, &["Post-quantum", "Supported"]);
-    row(&summary, &["YubiKey", "Supported"]);
-    row(&summary, &["macOS identity", "Native provider unavailable"]);
-    row(&summary, &["Windows Hello", "Supported with a companion"]);
+    row(&summary, &["✓ YubiKey signing", "Supported"]);
+    row(&summary, &["✓ OpenSSH", "10.6p2"]);
+    row(&summary, &["✓ FIDO provider", "helper working"]);
+    row(&summary, &["Using", text(&installation.keygen())]);
+    assert!(
+        summary.contains("LINUX") && !summary.contains("USB connected"),
+        "{summary}"
+    );
     assert!(summary.contains("› Set up signing"), "{summary}");
     for diagnostic in [
         "classical_",
-        "ssh-keygen",
+        "macOS identity",
+        "Windows Hello",
         "policy/policy",
         "not offered",
         "mldsa",
-        "×",
+        "× Local policy",
     ] {
         assert!(!summary.contains(diagnostic), "{summary}");
     }
     view.send(DETAILS);
     let screen = view.see("UNAVAILABLE ACTIONS");
+    assert!(
+        !screen.contains("macOS") && !screen.contains("windows_hello_tpm"),
+        "{screen}"
+    );
     for action in ["import_request", "verify", "reevaluate", "trust_export"] {
         assert!(
             screen.contains(&format!("policy/policy: {action} is not offered")),
@@ -790,7 +801,7 @@ fn us002_setup_reports_each_route_tui() {
         assert!(row.contains("Available"), "{screen}");
     }
     view.send(DETAILS);
-    let restored = view.see("OPENSSH SUPPORT");
+    let restored = view.see("SIGNING OPTIONS");
     assert!(
         restored.contains("› Set up signing") && !restored.contains("policy/policy"),
         "{restored}"
@@ -992,8 +1003,8 @@ fn setup_edits_stay_local_until_confirmation() {
 
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("FR-007-AC-5", "FR-007-AC-7", "FR-005-AC-17", "FR-015-AC-2")]
-fn every_hardware_method_explains_the_second_key_rule() {
+#[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-16")]
+fn linux_cycles_only_through_software_and_yubikey_methods() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, ENROLL);
@@ -1007,15 +1018,12 @@ fn every_hardware_method_explains_the_second_key_rule() {
         row(&screen, &["Post-quantum", "Off", "YubiKey only"]);
         view.send(RIGHT);
     }
-    let native = view.see("CTK reference");
-    row(&native, &["Post-quantum", "Required"]);
-    assert!(native.contains("Handle path") && native.contains("Public key file"));
-    view.send(RIGHT);
-    let platform = view.see("Windows Hello");
-    assert!(!platform.contains("CTK reference"));
-    row(&platform, &["Post-quantum", "Required"]);
-    view.send(RIGHT);
-    view.step("Software key", ESCAPE);
+    let wrapped = view.see("Software key");
+    assert!(
+        !wrapped.contains("Windows Hello") && !wrapped.contains("CTK reference"),
+        "{wrapped}"
+    );
+    view.send(ESCAPE);
     view.see("Not configured");
     quit(view);
     assert!(signer.journal().is_empty());

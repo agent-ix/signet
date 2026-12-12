@@ -328,7 +328,7 @@ fn empty_home_navigation_and_cancellation_are_read_only() {
     for (action, marker) in [
         (STATUS, "Enroll a signer or import"),
         (EXPORT, "No session has a result"),
-        (SUPPORT, "OPENSSH SUPPORT"),
+        (SUPPORT, "LINUX"),
     ] {
         menu(&mut view, action);
         view.see(marker);
@@ -363,7 +363,7 @@ fn signer_support_survives_resize_scroll_and_return_without_changing_policy() {
     let before = snapshot(&signer.path("home"));
     let mut view = launch(&signer, &[]);
     menu(&mut view, SUPPORT);
-    let summary = view.see("OPENSSH SUPPORT");
+    let summary = view.see("LINUX");
     row(&summary, &["Configured as", "operator"]);
     assert!(
         summary.contains("› Create request") && !summary.contains("policy/policy"),
@@ -371,13 +371,13 @@ fn signer_support_survives_resize_scroll_and_return_without_changing_policy() {
     );
     view.resize(12, 48);
     view.see_when("compact summary", |s| {
-        s.contains("OPENSSH SUPPORT") && s.contains("1/") && s.contains("Toggle details")
+        s.contains("LINUX") && s.contains("1/") && s.contains("Toggle details")
     });
     view.send(DETAILS);
     view.step("OpenSSH details", "\x1b[6~");
     view.step("2/", DETAILS);
     let restored = view.see_when("summary at top", |s| {
-        s.contains("OPENSSH SUPPORT") && s.contains("1/")
+        s.contains("LINUX") && s.contains("1/")
     });
     row(&restored, &["Configured as", "operator"]);
     assert!(
@@ -412,7 +412,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
         // The PTY resize returns before the application receives SIGWINCH.
         // Only a wide frame can contain this entire line without a wrap.
         view.step(
-            "Tool support only. Devices are checked during enrollment.",
+            "USB presence alone does not verify a security key. Enrollment checks the device.",
             ESCAPE,
         );
         let restored = view.see("SIGNING KEYS");
@@ -951,7 +951,7 @@ fn malformed_policy_and_a_missing_tool_do_not_start_enrollment() {
         assert!(!home.contains(unavailable), "{home}");
     }
     menu(&mut view, SUPPORT);
-    let summary = view.see("OPENSSH SUPPORT");
+    let summary = view.see("LINUX");
     row(&summary, &["Local policy", "Needs attention"]);
     assert!(
         !summary.contains("Not set up") && !summary.contains("not offered"),
@@ -1002,4 +1002,46 @@ fn interrupt_each_public_form_without_creating_or_mutating_durable_state() {
         assert!(view.ended());
         assert_eq!(snapshot(&installation.path("home")), before);
     }
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make tui-harness"]
+#[trace("FR-006-AC-3", "FR-007-AC-12", "FR-007-AC-16", "FR-005-AC-9")]
+fn status_follows_the_configured_tool_refreshes_and_honors_a_flag() {
+    let selected = Installation::new();
+    let other = Installation::new();
+    let home = selected.path("home");
+    let settings = home.join(".ix/signet");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("config.json"),
+        serde_json::json!({"keygen":selected.keygen()}).to_string(),
+    )
+    .unwrap();
+    let before = snapshot(&home);
+    let mut view = ViewDriver::launch(image::SIGNET, &home, &[]);
+    menu(&mut view, SUPPORT);
+    let screen = view.see("SIGNING OPTIONS");
+    row(&screen, &["Using", text(&selected.keygen())]);
+    row(&screen, &["✓ FIDO provider", "helper working"]);
+    std::fs::rename(
+        selected.path("libexec/ssh-sk-helper"),
+        selected.path("removed"),
+    )
+    .unwrap();
+    menu(&mut view, SUPPORT);
+    let changed = view.see("Helper not found");
+    row(&changed, &["! FIDO provider", "Helper not found"]);
+    row(&changed, &["YubiKey signing", "Support unknown"]);
+    quit(view);
+
+    let mut view = ViewDriver::launch(image::SIGNET, &home, &["--keygen", text(&other.keygen())]);
+    menu(&mut view, SUPPORT);
+    let screen = view.see("SIGNING OPTIONS");
+    row(&screen, &["Using", text(&other.keygen())]);
+    row(&screen, &["✓ FIDO provider", "helper working"]);
+    assert!(!screen.contains(text(&selected.keygen())));
+    quit(view);
+    assert_eq!(before, snapshot(&home));
+    assert!(selected.journal().is_empty() && other.journal().is_empty());
 }
