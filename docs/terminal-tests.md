@@ -1,0 +1,38 @@
+---
+type: guide
+description: Coverage of terminal workflows, guard invariants and their environment limits.
+---
+
+# Testing the Signet terminal
+
+Run `make tui-harness` to test the terminal in Docker. Run `make fido-harness` for the full Docker suite including these tests, the command line, the core, interrupted writes and the Linux bridge contract. The full run executes the four image-only workflow tests separately after the ordinary library tests.
+
+Run `make tui-proof` with Kani installed to check the Rust terminal state machine symbolically. This is a separate host check. The Docker tests do not require Kani.
+
+## What runs through the terminal
+
+[Workflow stories](../harness/tests/stories_tui.rs) and [edge cases](../harness/tests/stories_tui/edges.rs) launch the release binary under a pseudo-terminal. They send keys, read rendered frames, wait for prompts and check the saved state or provider calls. The simulated provider runs behind OpenSSH. Some stories use the library or command line to arrange a starting state or independently verify the result.
+
+| Flow | Paths exercised | What to check on a regression |
+|---|---|---|
+| Home and capability check | Fresh, signer, verifier, damaged policy, missing tool, unsupported key, no sessions or exports | Available actions, initial selection, precise refusal and no new policy or device call |
+| Set up signing | Software, single hybrid, touch, verification, no-touch, dual, platform choices, edits, blocked routes, name validation | Key order, role, fingerprint, conditional fields, no identity before confirmation |
+| Request | All four purposes, local policy and public enrollment, switching sources, digest, lifetime and path validation | Separate drafts, exact review, lifetime and single-use semantics |
+| Sign | Import, duplicate claim, saved operation, decline, dual resume, malformed input, closed and future windows | Session identity, retained signatures, separate confirmations and no unexpected provider calls |
+| OpenSSH handoff | PIN, passphrase, absent, foreign, removed, blocked and unresponsive devices, missing PIN, unsupported protocol, declined or timed-out touch, interrupt, corrupt signature | Child ownership, return to a usable view, typed failure, no false publication or response, optional note cannot override evidence |
+| Verify | Check only, acceptance, replay, audience, wrong request, either dual signature absent, stricter receiver policies and regrading | All nine grades, independent trust, type and presence observations, failed checks leave acceptance available |
+| Trust and sharing | Single and dual preview, independent fingerprint, mode and class mismatch, missing companion, edit, changed file, cancel and confirm | No verifier policy until the exact preview is confirmed, no overwrite |
+| Saved sessions | Continue enrollment, publish a recovered key, sign, retry, archive, cancel, contention, damaged record, stale selection | Preserve healthy entries, avoid silent retries, keep existing key identity |
+| Export | Save, defer, write again, existing file, symlink, missing parent, public evidence | Preserve existing bytes, reproducible responses, no additional signing or leaked private paths |
+| Layout and navigation | Compact and wide screens, live resize during input, details and return, color and monochrome, Esc, Ctrl-C and quit | Focus, draft values, scroll position, readable highlights and terminal restoration |
+
+## What the Rust checks establish
+
+- [Machine properties](../src/tui/machine/properties.rs) check 7 source states × 7 destinations × 256 guard inputs against a separate decision function. Every refused step must return a terminal error and preserve the prior state. The [table comparison](../src/tui/machine.rs) checks the declared events and guards against the [terminal contract](../spec/objects/signet-terminal-machine.md).
+- The two Kani proofs check the step relation and exclusive ownership while a child is live. The unwind bound covers the transition table. The proofs skip destruction of diagnostics. They assume the facts passed into the machine and do not establish that the operating system delivered a signal or reaped a process.
+- [Menu tests](../src/tui/view.rs) traverse every nonempty action mask in both directions. [Form tests](../src/tui/view/form/tests.rs) check navigation, conditional validation, direct submission, details, printable input, length and fingerprint boundaries.
+- [Rendering](../tests/tui_render.rs), [terminal flows](../tests/tui_flow.rs), [PTY contracts](../tests/pty_contract.rs), [driver audit](../tests/driver_audit.rs) and [CLI parity](../tests/driver_parity.rs) cover layout, restoration, terminal requirements, deferred interrupts, policy ownership and refusal codes.
+
+## Limits
+
+The Linux container cannot exercise a physical authenticator, biometric reader, macOS CryptoTokenKit identity or Windows Hello TPM. A visible platform option or simulated device response does not qualify that hardware. Use the [macOS qualification procedure](../helpers/macos/qualification/README.md) for native checks. The pseudo-terminal reader checks text and selected control sequences. It does not emulate every terminal, font, input method or possible signal timing.

@@ -16,6 +16,7 @@ help:
 	@echo "  make deny             - cargo deny check licenses"
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
 	@echo "  make fido-harness     - Signet test suite and authenticator scenarios in local Docker"
+	@echo "  make tui-proof        - Prove terminal state and child ownership invariants with Kani"
 	@echo "  make tui-harness      - Terminal workflows, rendering and PTY checks in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
@@ -85,6 +86,10 @@ HARNESS_RUN := docker run --rm --network none --cap-drop ALL --security-opt no-n
 .PHONY: harness-image
 harness-image:
 	docker build -f harness/Dockerfile -t $(HARNESS_IMAGE) .
+
+.PHONY: tui-proof
+tui-proof:
+	$(CARGO) kani -j 4 --lib --output-format=terse --harness tui::machine::properties::
 
 .PHONY: tui-harness
 tui-harness: harness-image

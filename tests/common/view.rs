@@ -19,7 +19,7 @@ pub const CLEAR: &str = "\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f";
 
 pub struct ViewDriver {
     child: Box<dyn portable_pty::Child + Send + Sync>,
-    _master: Box<dyn portable_pty::MasterPty + Send>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     chunks: mpsc::Receiver<Vec<u8>>,
     output: Vec<u8>,
@@ -84,12 +84,24 @@ impl ViewDriver {
         });
         Self {
             child,
-            _master: pair.master,
+            master: pair.master,
             writer,
             chunks,
             output: Vec::new(),
             seen: 0,
         }
+    }
+    /// Simulate a live terminal resize while the child still owns this PTY.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        assert!(rows <= ROWS && cols <= COLUMNS);
+        self.master
+            .resize(portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
     }
     /// The last completely drawn screen.
     pub fn screen(&self) -> String {
@@ -112,10 +124,14 @@ impl ViewDriver {
     }
     /// Wait until the screen shows `marker`, and return it.
     pub fn see(&mut self, marker: &str) -> String {
+        self.see_when(marker, |screen| screen.contains(marker))
+    }
+    /// Wait for all assertions about a frame to hold simultaneously.
+    pub fn see_when(&mut self, marker: &str, ready: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let screen = self.screen();
-            if screen.contains(marker) {
+            if ready(&screen) {
                 return screen;
             }
             if Instant::now() >= deadline {
