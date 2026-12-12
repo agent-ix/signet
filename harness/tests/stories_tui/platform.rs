@@ -107,8 +107,19 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     row(&screen, &["Post-quantum", "Required"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
-    // Neither horizontal key may turn a mandatory companion off.
-    view.send(&format!("\r{RIGHT}\x1b[D\roperator\r"));
+    // Check each direction on its own. Returning to the name field ensures
+    // we read the frame after the key, even when nothing should change.
+    view.send(ENTER);
+    for arrow in [RIGHT, "\x1b[D"] {
+        view.step("› Post-quantum", &format!("{arrow}{ENTER}"));
+        let name = view.see("› Signer name");
+        row(&name, &["Post-quantum", "Required"]);
+        row(&name, &["Companion", "mldsa44-ed25519"]);
+        if arrow == RIGHT {
+            view.send("\x1b[A");
+        }
+    }
+    view.send("operator\r");
     if let Some(id) = existing {
         view.step("› Handle path", &typed(text(&id.handle)));
         view.step("› Public key file", &typed(text(&id.public)));
