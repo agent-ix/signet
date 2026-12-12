@@ -200,7 +200,9 @@ fn dual_mode_from_the_view() {
     view.step("Review the exact request", ENTER);
     view.prompt("Enter passphrase", &typed(PASSPHRASE));
     view.step("Report your interaction", &down(1));
-    view.step("Review the exact request", ENTER);
+    view.see("Review the exact request");
+    view.skip_received_prompts();
+    view.send(ENTER);
     view.see_prompt("Confirm user presence");
     view.step("Report your interaction", &down(1));
     view.step("Signed and verified", ENTER);

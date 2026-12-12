@@ -128,6 +128,10 @@ impl ViewDriver {
         self.see(marker);
         self.send(keys);
     }
+    /// Start the next prompt search after all output received so far.
+    pub fn skip_received_prompts(&mut self) {
+        self.seen = self.output.len();
+    }
     /// Wait for a child's next prompt in the raw output.
     pub fn see_prompt(&mut self, prompt: &str) {
         let deadline = Instant::now() + PATIENCE;
