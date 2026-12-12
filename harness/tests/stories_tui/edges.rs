@@ -611,7 +611,13 @@ fn signature_for_another_request_fails_before_single_use_consumption() {
     sign_file(&mut view, &request, &response);
     let mut json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&response).unwrap()).unwrap();
-    json["request"] = serde_json::from_slice(&std::fs::read(different).unwrap()).unwrap();
+    // Keep the request and nonce identical across both acceptance attempts.
+    let other = signer.path("other-response.json");
+    sign_file(&mut view, &different, &other);
+    let mut other: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(other).unwrap()).unwrap();
+    assert_ne!(json["signatures"], other["signatures"]);
+    json["signatures"] = other["signatures"].take();
     let swapped = signer.path("swapped.json");
     std::fs::write(&swapped, json.to_string()).unwrap();
     assert!(!verify_file(&mut view, &swapped, ACCEPT));
@@ -902,18 +908,18 @@ fn malformed_policy_and_a_missing_tool_do_not_start_enrollment() {
     quit(view);
     assert_eq!(before, snapshot(&damaged));
     let missing = signer.path("missing/ssh-keygen");
-    let mut view = ViewDriver::launch(
-        image::SIGNET,
-        &signer.path("home"),
-        &["--keygen", text(&missing)],
-    );
-    view.see("Not configured");
     for action in [ENROLL, SUPPORT] {
+        let mut view = ViewDriver::launch(
+            image::SIGNET,
+            &signer.path("home"),
+            &["--keygen", text(&missing)],
+        );
+        view.see("Not configured");
         menu(&mut view, action);
         let refused = view.see("Operation needs attention");
         assert!(refused.contains("/tool:"), "{refused}");
+        quit(view);
     }
-    quit(view);
     assert!(signer.journal().is_empty());
     assert!(!signer.path("home").exists());
 }
