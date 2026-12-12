@@ -11,6 +11,8 @@ use crate::capability::KeyCapability;
 use crate::enrollment::EnrollmentPlan;
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::LocalPolicy;
+use crate::session::OperatorAction;
+use crate::statement::{Purpose, Statement};
 use crate::workflow::{
     self, Condition, Refusal, SessionSummary, SetupReport, TrustPreview, TrustedKey,
 };
@@ -93,7 +95,7 @@ pub(super) fn overview(policy: &LocalPolicy) -> (Screen, MenuAction) {
             view(
                 "Configured as",
                 "Not configured".into(),
-                "Enroll a signer to create your first request.",
+                "Set up signing here or import a public enrollment to trust another signer.",
             ),
             MenuAction::Enroll,
         ),
@@ -133,6 +135,7 @@ pub(super) fn setup_screen(report: &SetupReport, next: MenuAction) -> Screen {
         ScreenKind::Setup,
         "Local capabilities",
         vec![
+            Section::Text("Tool support only. Devices are checked during enrollment.".into()),
             route_row("Software", &report.software),
             route_row("macOS identity", &report.macos_native),
             status(
@@ -201,6 +204,170 @@ pub(super) fn setup_screen(report: &SetupReport, next: MenuAction) -> Screen {
     screen
 }
 
+/// Static handoff. Leave room for the child's own prompts and retries.
+#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6")]
+pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::Result<()> {
+    use crossterm::style::{Color, Stylize};
+    use std::io::{self, Write};
+    let write = || -> io::Result<()> {
+        let mut output = io::stdout().lock();
+        if color {
+            writeln!(output, " {}\n", heading.with(Color::AnsiValue(117)).bold())?;
+        } else {
+            writeln!(output, " {heading}\n")?;
+        }
+        if let Some(request) = exact {
+            writeln!(output, "{request}")?;
+        }
+        writeln!(
+            output,
+            " A passphrase protects the file. A PIN or biometric verifies you."
+        )?;
+        writeln!(
+            output,
+            " Touch confirms presence. OpenSSH hides typed secrets.\n"
+        )?;
+        output.flush()
+    };
+    write().map_err(super::owner::terminal_error)
+}
+
+#[implements("FR-007-AC-3", "FR-007-AC-4")]
+pub(super) fn prompt_heading(action: &str, summary: &SessionSummary) -> String {
+    let key = summary
+        .role
+        .map(|role| format!("  /  {role:?} key"))
+        .unwrap_or_default();
+    format!("S I G N E T  /  {action}{key}  /  OpenSSH")
+}
+
+#[implements("FR-007-AC-5", "FR-007-AC-11")]
+pub(super) fn request_summary(statement: &Statement) -> Vec<Section> {
+    let fields = statement.fields();
+    let (purpose, first, second) = match &fields.purpose {
+        Purpose::EaApproval {
+            repository,
+            record_id,
+        } => (
+            "EA approval",
+            field("Repository", repository),
+            field("Record", record_id),
+        ),
+        Purpose::ManualAttestation {
+            criterion,
+            record_id,
+        } => (
+            "Manual attestation",
+            field("Criterion", criterion),
+            field("Record", record_id),
+        ),
+        Purpose::CliApproval {
+            command,
+            working_directory,
+        } => (
+            "CLI command",
+            field("Command", command),
+            field("Directory", working_directory),
+        ),
+        Purpose::RelayInstruction {
+            destination,
+            instruction,
+        } => (
+            "Relay instruction",
+            field("Destination", destination),
+            field("Instruction", instruction),
+        ),
+    };
+    vec![
+        field("Purpose", purpose),
+        first,
+        second,
+        field("Signer name", &fields.principal),
+        field("Audience", &fields.audience),
+    ]
+}
+
+#[implements("FR-007-AC-5", "FR-017-AC-6")]
+pub(super) fn report(
+    verdict: &AcceptanceVerdict,
+    statement: &Statement,
+    receipt: workflow::Receipt,
+) -> Screen {
+    let (title, guide) = if verdict.accepted() {
+        (
+            "Response accepted",
+            if statement.fields().purpose.single_use() {
+                "This single-use request has been consumed."
+            } else {
+                "This purpose permits repeated verification."
+            },
+        )
+    } else if verdict.grade() == Grade::Approved {
+        (
+            "Passed current policy",
+            "Check only. No acceptance recorded or single use consumed.",
+        )
+    } else {
+        match verdict.grade() {
+            Grade::Incomplete => (
+                "Missing signature",
+                "Ask the signer for a response containing every required signature.",
+            ),
+            Grade::Untrusted => (
+                "Signer is not trusted",
+                "Check the expected signer and public enrollment independently.",
+            ),
+            Grade::PresenceMissing => (
+                "Device evidence missing",
+                "The primary signature lacks required presence or verification.",
+            ),
+            _ => (
+                "Response failed verification",
+                "Review the failing check before requesting a new response.",
+            ),
+        }
+    };
+    let mut sections = vec![Section::Text(guide.into())];
+    sections.extend(request_summary(statement));
+    sections.push(field(
+        "Operation",
+        if receipt == workflow::Receipt::Accept {
+            "Accept if approved"
+        } else {
+            "Check only"
+        },
+    ));
+    sections.push(field(
+        "Time window",
+        if verdict.window_open() {
+            "Open"
+        } else {
+            "Closed"
+        },
+    ));
+    for sig in verdict.signatures() {
+        let (result, tone) = if !sig.present {
+            ("Missing", Tone::Negative)
+        } else if !sig.signature_valid {
+            ("Invalid signature", Tone::Negative)
+        } else if !sig.key_type_matches {
+            ("Key type mismatch", Tone::Negative)
+        } else if !sig.principal_trusted {
+            ("Untrusted key", Tone::Negative)
+        } else if !sig.required_flags_met {
+            ("Required device flags missing", Tone::Negative)
+        } else {
+            ("Valid · trusted · type matches", Tone::Positive)
+        };
+        sections.push(status(&format!("{:?} signature", sig.role), result, tone));
+    }
+    if let Some(error) = verdict.refusal() {
+        sections.push(error_section("Reason", &error));
+    }
+    sections.push(Section::Note("F2  Show evidence and exact request".into()));
+    Screen::new(ScreenKind::Evidence, title, sections)
+}
+
 /// The receiver's independent facts about one response.
 #[implements("FR-007-AC-5")]
 fn verification_facts(
@@ -265,10 +432,17 @@ pub(super) fn session_sections(summary: &SessionSummary, refusal: Option<&Error>
         Condition::Open => Tone::Neutral,
     };
     let mut sections = vec![
-        field("Session", summary.session_id.to_string()),
         field("Kind", summary.kind_name()),
         status("Stage", summary.stage_name(), tone),
-        field("Human report", format!("{:?}", summary.operator_action)),
+        field(
+            "Your note",
+            match summary.operator_action {
+                OperatorAction::Unknown => "No note",
+                OperatorAction::Confirmed => "Completed the interaction",
+                OperatorAction::CancelAttempted => "Tried to cancel",
+            },
+        ),
+        field("Session ID", summary.session_id.to_string()),
     ];
     if let Some(refusal) = refusal {
         sections.push(error_section("Observation", refusal));
@@ -292,7 +466,7 @@ pub(super) fn signing_confirmation(text: &str) -> Screen {
         vec![
             Section::Heading("EXACT REQUEST".into()),
             Section::ExactText(text.into()),
-            Section::Note("OpenSSH will mask file passphrase/PIN; touch is separate.".into()),
+            Section::Note("OpenSSH hides typed input. Touch is a separate physical action.".into()),
         ],
         &["Sign this exact request", "Back"],
     )
@@ -305,9 +479,15 @@ const HANDOFF_NOTE: &str =
 /// What the operator confirms before any key of the plan is created.
 #[implements("FR-005-AC-17", "FR-007-AC-5")]
 pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
-    let mut sections: Vec<Section> = plan.statement().into_iter().map(Section::Text).collect();
+    let mut sections = vec![field("Signer name", plan.principal())];
+    sections.extend(plan.statement().into_iter().map(Section::Text));
     sections.push(Section::Note(HANDOFF_NOTE.into()));
-    handoff_choice(sections)
+    Screen::choice(
+        ScreenKind::Confirm,
+        "Review signer setup",
+        sections,
+        &["Continue to OpenSSH", "Edit setup"],
+    )
 }
 /// A confirmation that gives OpenSSH the terminal.
 pub(super) fn handoff_choice(sections: Vec<Section>) -> Screen {
@@ -342,7 +522,7 @@ fn trusted_key(key: &TrustedKey) -> [Section; 6] {
 /// Who and what an import would trust.
 #[implements("FR-014-AC-5")]
 pub(super) fn trust_sections(preview: &TrustPreview) -> Vec<Section> {
-    std::iter::once(field("Principal", preview.principal.clone()))
+    std::iter::once(field("Signer name", preview.principal.clone()))
         .chain(preview.keys.iter().flat_map(trusted_key))
         .collect()
 }

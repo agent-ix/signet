@@ -8,7 +8,8 @@ use ix_trace_rs::implements;
 
 use super::super::owner::FlowResult;
 use super::super::screens::{self, field};
-use super::super::view::{Screen, Section};
+use super::super::view::form::{choice, text, Draft, Field};
+use super::super::view::{MenuAction, Screen, Section, Tone};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
 use crate::enrollment::EnrollmentRoute;
@@ -16,8 +17,8 @@ use crate::identity::NativeImport;
 use crate::keys::{CompanionRule, KeyType, SignerMode};
 use crate::openssh::OpenSsh;
 use crate::session::{HomeOperation, OperatorAction, Session};
+use crate::workflow::SetupReport;
 use crate::workflow::{self, NextStep};
-use crate::Result;
 
 /// The enrollment routes of the dashboard, software first. A platform P-256
 /// key is never preselected and always has a companion.
@@ -35,12 +36,12 @@ const ROUTES: [(&str, SignerMode, Option<AuthenticatorClass>); 6] = [
         None,
     ),
     (
-        "macOS native · import exact existing identity, with companion",
+        "macOS · import existing identity",
         SignerMode::MacosNative,
         None,
     ),
     (
-        "Windows Hello TPM security key · touch, with companion",
+        "Windows Hello TPM · touch",
         SignerMode::YubikeyTouch,
         Some(AuthenticatorClass::WindowsHelloTpm),
     ),
@@ -54,24 +55,207 @@ fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute
     route.companion = route.companion_rule() == CompanionRule::Required;
     route
 }
-fn typed(key_type: KeyType) -> String {
-    format!(
-        "{} · tier {}",
-        key_type.keygen_name(),
-        key_type.tier().as_str()
-    )
+struct Setup {
+    report: SetupReport,
+    details: Screen,
+    method: usize,
+    hybrid: usize,
+    companion: usize,
+    primary: usize,
+    name: String,
+    native: [String; 4],
 }
-/// The tier a companion on this route would have.
-fn companion_label(route: EnrollmentRoute) -> Result<String> {
-    let plan = EnrollmentRoute {
-        companion: true,
-        ..route
+
+impl Setup {
+    #[implements("FR-005-AC-17", "FR-015-AC-1", "FR-007-AC-5")]
+    fn selected(&self) -> EnrollmentRoute {
+        let (_, mode, class) = ROUTES[self.method];
+        let mut chosen = route(mode, class);
+        let types = chosen.key_types();
+        match chosen.companion_rule() {
+            CompanionRule::Optional => {
+                chosen.companion = self.companion == 1;
+                chosen.key_type = types.get(self.primary).copied();
+            }
+            CompanionRule::Forbidden if self.hybrid == 1 => {
+                chosen.key_type = Some(KeyType::COMPANION)
+            }
+            CompanionRule::Required | CompanionRule::Forbidden => {}
+        }
+        chosen
     }
-    .plan("operator")?;
-    Ok(plan.keys().companion().map_or_else(
-        || "Add a companion key".to_owned(),
-        |key| format!("Add a companion key · {}", typed(key.key_type())),
-    ))
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10")]
+    fn routes(&self) -> Vec<(&'static str, &workflow::RouteReport)> {
+        let selected = self.selected();
+        let mut keys = Vec::new();
+        if selected.companion {
+            if let Some(route) = self
+                .report
+                .key_types
+                .iter()
+                .find(|r| r.key_type == KeyType::COMPANION)
+            {
+                keys.push(("Companion", route));
+            }
+        }
+        let key_type = selected.key_type.unwrap_or_else(|| selected.key_types()[0]);
+        let primary = match selected.mode {
+            SignerMode::MacosNative => Some(&self.report.macos_native),
+            SignerMode::Software if key_type == KeyType::Ed25519 => Some(&self.report.software),
+            _ => self
+                .report
+                .key_types
+                .iter()
+                .find(|r| r.key_type == key_type),
+        };
+        if let Some(route) = primary {
+            keys.push(("Primary", route));
+        }
+        keys
+    }
+}
+impl Draft for Setup {
+    fn title(&self) -> &'static str {
+        "Set up signing"
+    }
+    fn submit(&self) -> &'static str {
+        "Review setup"
+    }
+    #[implements("FR-007-AC-5", "FR-005-AC-17", "FR-007-AC-4")]
+    fn fields(&mut self) -> Vec<Field<'_>> {
+        let selected = self.selected();
+        let hint = match selected.mode {
+            SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
+            SignerMode::YubikeyTouch => "Touch your security key to confirm physical presence.",
+            SignerMode::YubikeyUv => {
+                "Confirm presence and verify yourself with a PIN or biometric."
+            }
+            SignerMode::YubikeyNoTouch => {
+                "Signing can proceed without evidence of physical presence."
+            }
+            SignerMode::MacosNative => "Import an existing macOS identity.",
+        };
+        let mut rows = vec![choice(
+            "Signing method",
+            &mut self.method,
+            ROUTES.iter().map(|r| r.0),
+            hint,
+        )
+        .group("SIGNING KEYS")];
+        match selected.companion_rule() {
+            CompanionRule::Forbidden => rows.push(choice(
+                "Post-quantum",
+                &mut self.hybrid,
+                ["Off · Ed25519", "On · hybrid key"],
+                "Use one classical key or a single hybrid key combining ML-DSA-44 and Ed25519.",
+            )),
+            CompanionRule::Optional => {
+                rows.push(choice(
+                    "Post-quantum",
+                    &mut self.companion,
+                    ["Off · YubiKey only", "On · software companion"],
+                    "The software companion signs first, then the YubiKey.",
+                ));
+                rows.push(choice(
+                    "Primary key type",
+                    &mut self.primary,
+                    selected.key_types().into_iter().map(KeyType::keygen_name),
+                    "Choose a type supported by the device and verifier.",
+                ));
+            }
+            CompanionRule::Required => rows.push(Field::fixed(
+                "Post-quantum",
+                "Required · companion",
+                "This platform identity requires a second signature from a software key.",
+            )),
+        }
+        rows.push(
+            text(
+                "Signer name",
+                &mut self.name,
+                "Your public name appears in requests and trust records. \
+            Use the name your verifier expects, e.g. peter@example.org.",
+            )
+            .atom()
+            .group("PUBLIC IDENTITY"),
+        );
+        if selected.mode == SignerMode::MacosNative {
+            let [handle, public, reference, fingerprint] = &mut self.native;
+            rows.extend([
+                text(
+                    "Handle path",
+                    handle,
+                    "Path to the existing local native key handle.",
+                )
+                .group("EXISTING IDENTITY"),
+                text(
+                    "Public key file",
+                    public,
+                    "Choose the matching public key file.",
+                ),
+                text(
+                    "CTK reference",
+                    reference,
+                    "Enter the exact CryptoTokenKit identity reference.",
+                ),
+                text(
+                    "Fingerprint",
+                    fingerprint,
+                    "Expected SHA256 fingerprint of this identity.",
+                )
+                .fingerprint(),
+            ]);
+        }
+        rows
+    }
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5")]
+    fn summary(&self) -> Vec<Section> {
+        let selected = self.selected();
+        let mut rows = vec![Section::Heading("YOUR SETUP".into())];
+        for (label, route) in self.routes() {
+            rows.push(field(
+                label,
+                format!(
+                    "{} · {}",
+                    route.key_type.keygen_name(),
+                    route.tier.as_str().replace('_', " ")
+                ),
+            ));
+            if let Some(reason) = &route.reason {
+                rows.push(screens::refusal_section("OpenSSH", reason));
+            }
+        }
+        if self.blocked().is_none() {
+            rows.push(screens::status(
+                "OpenSSH",
+                "Supports this selection",
+                Tone::Positive,
+            ));
+        }
+        rows.push(Section::Note(
+            match selected.companion_rule() {
+                CompanionRule::Required => self.report.macos_native_requires,
+                _ if selected.companion => {
+                    "Both keys must sign each request. The software companion signs first."
+                }
+                _ => "One key signs each request.",
+            }
+            .into(),
+        ));
+        rows
+    }
+    #[implements("FR-007-AC-10", "FR-005-AC-6")]
+    fn blocked(&self) -> Option<String> {
+        self.routes().iter().find_map(|(_, route)| {
+            route
+                .reason
+                .as_ref()
+                .map(|reason| format!("{}/{}: {}", reason.code, reason.layer, reason.message))
+        })
+    }
+    fn details(&self) -> Option<&Screen> {
+        Some(&self.details)
+    }
 }
 
 #[implements(
@@ -83,49 +267,36 @@ fn companion_label(route: EnrollmentRoute) -> Result<String> {
 )]
 pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
-    let routes = ROUTES
-        .iter()
-        .map(|&(label, mode, class)| (label.to_owned(), route(mode, class)))
-        .collect();
-    let mut chosen = view.pick("Choose your signer", routes)?;
-    let types = chosen.key_types();
-    if types.len() > 1 {
-        let options = types
-            .into_iter()
-            .map(|key_type| (typed(key_type), key_type))
-            .collect();
-        chosen.key_type = Some(view.pick("Choose the primary key type", options)?);
-    }
-    if chosen.companion_rule() == CompanionRule::Optional {
-        chosen.companion = view.pick(
-            "Add a post-quantum companion key?",
-            vec![
-                ("One key".to_owned(), false),
-                (companion_label(chosen)?, true),
-            ],
-        )?;
-    }
-    let principal = view.ask("Principal to authorize", "operator")?;
-    let plan = chosen.plan(&principal)?;
-    let mut fields = Vec::new();
-    if chosen.mode == SignerMode::MacosNative {
-        for label in [
-            "Exact existing local native handle path",
-            "Exact matching public file path",
-            "Exact CTK identity reference (never a label)",
-            "Expected SHA256 public fingerprint",
-        ] {
-            fields.push(view.ask(label, "")?);
-        }
-    }
-    view.confirm(screens::enrollment_confirmation(&plan))?;
-    let native = NativeImport::from_fields(
-        fields.first().map(Path::new),
-        fields.get(1).map(Path::new),
-        fields.get(2).map(String::as_str),
-        fields.get(3).map(String::as_str),
-    )?;
     let tool = view.selected.tool()?;
+    let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
+    let mut draft = Setup {
+        details: screens::setup_screen(&report, MenuAction::Enroll),
+        report,
+        method: 0,
+        hybrid: 0,
+        companion: 0,
+        primary: 0,
+        name: String::new(),
+        native: Default::default(),
+    };
+    let plan = loop {
+        view.edit(&mut draft)?;
+        let plan = draft.selected().plan(&draft.name)?;
+        if view.review(screens::enrollment_confirmation(&plan))? {
+            break plan;
+        }
+    };
+    let native = if draft.selected().mode == SignerMode::MacosNative {
+        let [handle, public, reference, fingerprint] = &draft.native;
+        NativeImport::from_fields(
+            Some(Path::new(handle)),
+            Some(Path::new(public)),
+            Some(reference),
+            Some(fingerprint),
+        )?
+    } else {
+        None
+    };
     let root = view.selected.sessions();
     let policy = &view.selected.policy;
     let mut session = view.progress("Checking the plan and creating its session…", || {
@@ -143,9 +314,12 @@ pub(super) fn complete(
 ) -> FlowResult<Screen> {
     let policy = &view.selected.policy;
     while workflow::next_step(session) == NextStep::Enroll {
-        let attempt = view
-            .owner
-            .hand_off(|| workflow::enroll_step(session, tool, policy, OperatorAction::Unknown))?;
+        let summary = workflow::summary(session);
+        let heading = screens::prompt_heading("Set up signing", &summary);
+        let attempt = view.owner.hand_off(|| {
+            screens::prompt(&heading, None, view.app.color)?;
+            workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)
+        })?;
         if let Some(refusal) = attempt.refusal {
             return Err(refusal.into());
         }
@@ -157,7 +331,27 @@ pub(super) fn complete(
             || workflow::publish_enrollment(session, tool, policy),
         )?,
     };
-    let mut sections = vec![field("Principal", enrolled.principal().to_owned())];
+    let mut sections = vec![
+        field("Signer name", enrolled.principal().to_owned()),
+        field(
+            "Signing method",
+            enrolled
+                .keys()
+                .primary()
+                .public
+                .mode
+                .as_str()
+                .replace('_', " "),
+        ),
+        Section::Text(
+            if enrolled.keys().companion().is_some() {
+                "Both keys sign each request. The companion signs first."
+            } else {
+                "One key signs each request."
+            }
+            .into(),
+        ),
+    ];
     sections.extend(enrolled.keys().iter().map(|key| {
         field(
             &format!("{:?} fingerprint", key.public.role),
@@ -165,12 +359,12 @@ pub(super) fn complete(
         )
     }));
     sections.push(Section::Note(
-        "Declared class is separate from signature evidence.".into(),
+        "Compare these fingerprints with your verifier over a separate channel.".into(),
     ));
     Ok(screens::result(
         "Signer enrolled",
         sections,
-        "Create a request.",
+        "Create a request or share your public enrollment.",
     ))
 }
 

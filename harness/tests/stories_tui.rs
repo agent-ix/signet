@@ -45,24 +45,41 @@ fn launch(installation: &Installation, arguments: &[&str]) -> ViewDriver {
     all.extend(arguments);
     ViewDriver::launch(image::SIGNET, &installation.path("home"), &all)
 }
-// The menu, as rows below the first entry.
-const ENROLL: usize = 1;
-const CREATE: usize = 2;
-const SIGN: usize = 3;
-const VERIFY: usize = 4;
-const STATUS: usize = 5;
-const EXPORT: usize = 6;
-const TRUST: usize = 7;
-/// Choose a menu entry from wherever the selection is.
-fn menu(view: &mut ViewDriver, entry: usize) {
-    // Nine entries: up eight rows from anywhere reaches the first after wrapping.
-    let screen = view.see("09 Exit");
-    let at = (1..=9)
-        .find(|row| screen.contains(&format!("› {row:02} ")))
-        .unwrap()
-        - 1;
-    let steps = (entry + 9 - at) % 9;
-    view.send(&down(steps));
+const ENROLL: &str = "Set up signing";
+const CREATE: &str = "Create request";
+const SIGN: &str = "Sign request";
+const VERIFY: &str = "Verify response";
+const STATUS: &str = "Saved sessions";
+const EXPORT: &str = "Export results";
+const TRUST: &str = "Trust a signer";
+const SHARE: &str = "Share signer";
+const SUPPORT: &str = "Check OpenSSH";
+const RIGHT: &str = "\x1b[C";
+const DETAILS: &str = "\x1bOQ";
+
+/// Read the visible actions in order. Policy changes which entries are offered.
+fn menu(view: &mut ViewDriver, entry: &str) {
+    let screen = view.see("ACTIVITY");
+    let actions = [
+        ENROLL, CREATE, SIGN, VERIFY, STATUS, EXPORT, TRUST, SHARE, SUPPORT, "Exit",
+    ];
+    let mut rows = Vec::new();
+    let mut current = None;
+    for line in screen.lines().filter(|line| line.starts_with('│')) {
+        let column = line.chars().take(28).collect::<String>();
+        if let Some(action) = actions.iter().find(|name| column.contains(**name)) {
+            if column.contains('›') {
+                current = Some(rows.len());
+            }
+            rows.push(*action);
+        }
+    }
+    let at = current.unwrap_or_else(|| panic!("no focus: {screen}"));
+    let to = rows
+        .iter()
+        .position(|name| *name == entry)
+        .unwrap_or_else(|| panic!("missing {entry}: {screen}"));
+    view.send(&down((to + rows.len() - at) % rows.len()));
 }
 fn run(installation: &Installation, arguments: &[&str]) -> Finished {
     Terminal::spawn(&installation.signet(arguments)).converse(PASSPHRASE, PIN)
@@ -105,34 +122,41 @@ fn sign_step(view: &mut ViewDriver, asked: Option<(&str, &str)>) {
     if let Some((prompt, answer)) = asked {
         view.prompt(prompt, &typed(answer));
     }
-    view.step("Report your interaction", ENTER);
+    view.step("Optional interaction note", ENTER);
 }
-const FINGERPRINT_FIELD: &str = "Expected primary fingerprint";
+const FINGERPRINT_FIELD: &str = "Primary fingerprint";
 /// Fill the create-request flow from the signer of the selected policy or of a
 /// public enrollment file.
 fn create_request(view: &mut ViewDriver, public: Option<&Path>, output: &Path) {
     menu(view, CREATE);
-    view.step("What are you approving?", &down(1));
+    view.step("Review request", &format!("{RIGHT}{ENTER}"));
     match public {
-        None => view.step("Who signs it?", ENTER),
+        None => view.step("Local policy", ENTER),
         Some(public) => {
-            view.step("Who signs it?", &down(1));
-            view.step("Public enrollment file path", &typed(text(public)));
+            if view.see_either("Local policy", "Enrollment file") {
+                view.send(&format!("{RIGHT}\r"));
+            }
+            view.step("Enrollment file", &typed(text(public)));
         }
     }
     view.step("Criterion", &typed("FR-007-AC-11"));
     view.step("Record ID", &typed("record-1"));
-    view.step("Expected verifier audience", ENTER);
+    view.step("Audience", ENTER);
     view.step(
-        "Subject SHA-256 digest",
+        "Subject digest",
         &typed(&format!("sha256:{}", "0".repeat(64))),
     );
-    // The lifetime field starts at the default.
-    let screen = view.see("Lifetime in seconds");
-    assert!(screen.contains("300"), "{screen}");
+    let screen = view.see("Valid for (seconds)");
+    row(&screen, &["Valid for (seconds)", "300"]);
     view.send(&format!("{CLEAR}600{ENTER}"));
-    view.step("Fresh request output path", &typed(text(output)));
-    view.see("Request written");
+    view.step("Save request to", &typed(text(output)));
+    view.send(ENTER);
+    let review = view.see("Save this request?");
+    assert!(review.contains("Criterion: FR-007-AC-11"), "{review}");
+    assert!(!output.exists());
+    view.send(ENTER);
+    let result = view.see("Request written");
+    row(&result, &["Criterion", "FR-007-AC-11"]);
 }
 
 /// EA-244's functional workflow with a simulated authenticator, including the
@@ -154,12 +178,15 @@ fn dual_mode_from_the_view() {
     let signer_policy = signer.path("attest-policy");
     let mut view = launch(&signer, &["--policy", text(&signer_policy)]);
     menu(&mut view, ENROLL);
-    view.step("Choose your signer", &down(1));
-    let key_choices = view.see("Choose the primary key type");
-    row(&key_choices, &["›", "ed25519-sk"]);
+    view.step("Signing method", &format!("{RIGHT}{ENTER}"));
+    let choices = view.see("YubiKey only");
+    row(&choices, &["›", "Post-quantum"]);
+    assert!(row(&choices, &["Post-quantum"]) < row(&choices, &["Primary key type"]));
+    view.send(&format!("{RIGHT}{ENTER}"));
+    let screen = view.see("Both keys must sign");
+    row(&screen, &["›", "Primary key type", "ed25519-sk"]);
     view.send(ENTER);
-    view.step("Add a post-quantum companion key?", &down(1));
-    view.step("Principal to authorize", &format!("{CLEAR}attest{ENTER}"));
+    view.step("Your public name", "attest\r\r");
     view.step("Continue to OpenSSH", ENTER);
     // The companion is generated first, then the security key.
     view.prompt("(empty for no passphrase): ", &typed(PASSPHRASE));
@@ -182,7 +209,7 @@ fn dual_mode_from_the_view() {
             (KeyRole::Primary, KeyType::Ed25519Sk)
         ]
     );
-    row(&screen, &["Principal", "attest"]);
+    row(&screen, &["Signer name", "attest"]);
     let companion = row(&screen, &["Companion fingerprint", &keys[0].fingerprint]);
     let primary = row(&screen, &["Primary fingerprint", &keys[1].fingerprint]);
     assert!(companion < primary, "{screen}");
@@ -199,15 +226,15 @@ fn dual_mode_from_the_view() {
     view.step("Request file path", &typed(text(&request)));
     view.step("Review the exact request", ENTER);
     view.prompt("Enter passphrase", &typed(PASSPHRASE));
-    view.step("Report your interaction", &down(1));
+    view.step("Optional interaction note", &down(1));
     view.see("Review the exact request");
     view.skip_received_prompts();
     view.send(ENTER);
     view.see_prompt("Confirm user presence");
-    view.step("Report your interaction", &down(1));
+    view.step("Optional interaction note", &down(1));
     view.step("Signed and verified", ENTER);
     let response = signer.path("response.json");
-    view.step("Fresh Response output path", &typed(text(&response)));
+    view.step("Save response to", &typed(text(&response)));
     view.see("Response written");
     quit(view);
 
@@ -215,19 +242,14 @@ fn dual_mode_from_the_view() {
     let policy = receiver.path("receiver-policy");
     let mut view = launch(&receiver, &["--policy", text(&policy)]);
     menu(&mut view, TRUST);
-    view.step("Hand a public enrollment over", &down(1));
-    view.step("Public enrollment file path", &typed(text(&public)));
+    view.step("Enrollment file", &typed(text(&public)));
     view.step(FINGERPRINT_FIELD, &typed(&keys[1].fingerprint));
-    view.step("Expected signer mode", &down(1));
-    view.step("Expected declared class", &down(1));
-    view.step("Is a companion key expected?", &down(1));
-    view.step(
-        "Expected companion fingerprint",
-        &typed(&keys[0].fingerprint),
-    );
+    view.send(&format!("{RIGHT}\r{RIGHT}\r{RIGHT}\r"));
+    view.step("Companion fingerprint", &typed(&keys[0].fingerprint));
+    view.send(ENTER);
     let preview = view.see("Trust these keys");
     assert!(!policy.exists(), "the preview wrote something");
-    row(&preview, &["Principal", "attest"]);
+    row(&preview, &["Signer name", "attest"]);
     let (companion, primary) = preview.split_once("PRIMARY KEY").unwrap();
     let (_, companion) = companion.split_once("COMPANION KEY").unwrap();
     for (section, facts) in [
@@ -349,21 +371,22 @@ fn dual_mode_from_the_view() {
 fn unsupported_primary_is_refused_before_enrollment_starts() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
-    menu(&mut view, 0);
+    menu(&mut view, SUPPORT);
     let setup = view.see("Local capabilities");
     row(&setup, &["ecdsa384-sk", "Not supported"]);
 
     menu(&mut view, ENROLL);
-    view.step("Choose your signer", &down(1));
-    view.step("Choose the primary key type", &down(1));
-    view.step("Add a post-quantum companion key?", &down(1));
-    view.step("Principal to authorize", &format!("{CLEAR}attest{ENTER}"));
-    view.step("Continue to OpenSSH", ENTER);
+    view.step(
+        "Signing method",
+        &format!("{RIGHT}\r{RIGHT}\r{RIGHT}\rattest\r\r"),
+    );
     let refusal = view.see("unavailable/tool:");
     assert!(
         refusal.contains("does not support key type ecdsa384-sk"),
         "{refusal}"
     );
+    view.step("Check", ESCAPE);
+    view.see("Not configured");
     quit(view);
 
     assert!(!signer.path("home/policy").exists());
@@ -391,7 +414,7 @@ fn us001_interrupted_dual_signing_is_resumed_tui() {
     });
     // Back at the report records no claim and keeps the refusal.
     view.step("Review the exact request", ENTER);
-    view.step("Report your interaction", ESCAPE);
+    view.step("Optional interaction note", ESCAPE);
     view.see("attempt_failed/");
     assert_eq!(
         session(&signer, "sign").stage(),
@@ -412,7 +435,7 @@ fn us001_interrupted_dual_signing_is_resumed_tui() {
     sign_step(&mut view, None);
     view.step("Signed and verified", ENTER);
     let response = signer.path("response.json");
-    view.step("Fresh Response output path", &typed(text(&response)));
+    view.step("Save response to", &typed(text(&response)));
     view.step("Response written", ESCAPE);
     assert!(view.ended());
     // The command line accepts what the view wrote.
@@ -513,12 +536,9 @@ fn ctrl_c_while_working_leaves_after_the_operation() {
     let policy = receiver.path("receiver-policy");
     let mut view = launch(&receiver, &["--policy", text(&policy)]);
     menu(&mut view, TRUST);
-    view.step("Hand a public enrollment over", &down(1));
-    view.step("Public enrollment file path", &typed(text(&public)));
+    view.step("Enrollment file", &typed(text(&public)));
     view.step(FINGERPRINT_FIELD, &typed(&fingerprint));
-    view.step("Expected signer mode", &down(1));
-    view.step("Expected declared class", &down(1));
-    view.step("Is a companion key expected?", ENTER);
+    view.send(&format!("{RIGHT}\r{RIGHT}\r\r\r"));
     view.see("Trust these keys");
     assert!(!policy.exists(), "the preview wrote something");
     std::fs::write(receiver.path(DELAY_FILE), "1500").unwrap();
@@ -541,16 +561,7 @@ fn every_goal_completes_from_the_view() {
     let mut view = launch(&signer, &[]);
     // Enroll.
     menu(&mut view, ENROLL);
-    view.step("Choose your signer", &down(1));
-    // One key type or the default of several.
-    if view.see_either(
-        "Choose the primary key type",
-        "Add a post-quantum companion key?",
-    ) {
-        view.send(ENTER);
-    }
-    view.step("Add a post-quantum companion key?", ENTER);
-    view.step("Principal to authorize", ENTER);
+    view.step("Signing method", &format!("{RIGHT}\r\r\roperator\r\r"));
     view.step("Continue to OpenSSH", ENTER);
     view.prompt("Enter PIN for", &typed(PIN));
     view.prompt("(empty for no passphrase): ", ENTER);
@@ -569,7 +580,7 @@ fn every_goal_completes_from_the_view() {
     menu(&mut view, EXPORT);
     view.step("Choose a session to export", ENTER);
     view.step("What should be written?", &down(1));
-    view.step("Fresh public output path", &typed(text(&evidence)));
+    view.step("Save export to", &typed(text(&evidence)));
     view.see("Public artifact exported");
     view.send(ESCAPE);
     assert!(view.ended());
@@ -598,7 +609,7 @@ fn every_goal_completes_from_the_view() {
     view.step("Choose what to sign", ENTER);
     view.step("Request file path", &typed(text(&from_cli)));
     view.step("Review the exact request", ENTER);
-    view.step("Report your interaction", ENTER);
+    view.step("Optional interaction note", ENTER);
     view.see("attempt_failed/");
     menu(&mut view, STATUS);
     view.step(
@@ -625,20 +636,16 @@ fn every_goal_completes_from_the_view() {
 
 /// Export the signer's public enrollment from a launched view.
 fn export_enrollment(view: &mut ViewDriver, output: &Path) {
-    menu(view, TRUST);
-    view.step("Hand a public enrollment over", ENTER);
-    view.step("Fresh public enrollment output path", &typed(text(output)));
+    menu(view, SHARE);
+    view.step("Save enrollment to", &typed(text(output)));
     view.see("Public enrollment written");
 }
 /// Import a touch key's public enrollment, up to its preview.
 fn preview_import(view: &mut ViewDriver, public: &Path, fingerprint: &str) {
     menu(view, TRUST);
-    view.step("Hand a public enrollment over", &down(1));
-    view.step("Public enrollment file path", &typed(text(public)));
+    view.step("Enrollment file", &typed(text(public)));
     view.step(FINGERPRINT_FIELD, &typed(fingerprint));
-    view.step("Expected signer mode", &down(1));
-    view.step("Expected declared class", &down(1));
-    view.step("Is a companion key expected?", ENTER);
+    view.send(&format!("{RIGHT}\r{RIGHT}\r\r\r"));
     view.see("Trust these keys");
 }
 /// Import and sign a request file with a touch key and write its Response.
@@ -648,15 +655,24 @@ fn sign_file(view: &mut ViewDriver, request: &Path, response: &Path) {
     view.step("Request file path", &typed(text(request)));
     sign_step(view, None);
     view.step("Signed and verified", ENTER);
-    view.step("Fresh Response output path", &typed(text(response)));
+    view.step("Save response to", &typed(text(response)));
     view.see("Response written");
 }
 /// Verify from the view; whether the screen says it was accepted.
 fn verify_file(view: &mut ViewDriver, response: &Path, receipt: usize) -> bool {
     menu(view, VERIFY);
-    view.step("Public response JSON file path", &typed(text(response)));
-    view.step("Independently expected audience", ENTER);
-    view.step("How should it be verified?", &down(receipt));
+    view.step("Response file", &typed(text(response)));
+    view.step("Expected audience", ENTER);
+    if receipt == ACCEPT {
+        view.send(RIGHT);
+    }
+    view.send("\r\r");
+    let report = view.see("Show evidence and exact request");
+    assert!(report.contains("Signer name"), "{report}");
+    if receipt == REEVALUATE {
+        assert!(report.contains("Check only"), "{report}");
+    }
+    view.send(DETAILS);
     let screen = view.see("INDEPENDENT CHECKS");
     let row = screen
         .lines()
@@ -717,7 +733,7 @@ fn us002_setup_reports_each_route_tui() {
     let installation = Installation::new();
     let mut view = launch(&installation, &[]);
     view.see("Not configured");
-    menu(&mut view, 0);
+    menu(&mut view, SUPPORT);
     let screen = view.see("SSH-KEYGEN KEY TYPES");
     for key_type in ["ed25519-sk", "ecdsa-sk", "mldsa44-ed25519"] {
         let row = screen.lines().find(|line| line.contains(key_type)).unwrap();
@@ -761,7 +777,7 @@ fn us006_import_sign_and_write_the_response_again_tui() {
     menu(&mut view, EXPORT);
     view.step("Choose a session to export", ENTER);
     view.step("What should be written?", ENTER);
-    view.step("Fresh public output path", &typed(text(&again)));
+    view.step("Save export to", &typed(text(&again)));
     view.see("Public artifact exported");
     quit(view);
     let read = |path: &Path| {
@@ -783,9 +799,8 @@ fn us007_accept_once_and_reevaluate_tui() {
     assert!(!verify_file(&mut view, &response, REEVALUATE));
     assert!(verify_file(&mut view, &response, ACCEPT));
     menu(&mut view, VERIFY);
-    view.step("Public response JSON file path", &typed(text(&response)));
-    view.step("Independently expected audience", ENTER);
-    view.step("How should it be verified?", ENTER);
+    view.step("Response file", &typed(text(&response)));
+    view.send(&format!("\r{RIGHT}\r\r"));
     view.see("/replay: ");
     quit(view);
 }
@@ -806,7 +821,7 @@ fn us008_export_public_evidence_tui() {
     menu(&mut view, EXPORT);
     view.step("Choose a session to export", ENTER);
     view.step("What should be written?", &down(1));
-    view.step("Fresh public output path", &typed(text(&evidence)));
+    view.step("Save export to", &typed(text(&evidence)));
     view.see("Public artifact exported");
     quit(view);
     let written = std::fs::read_to_string(&evidence).unwrap();
@@ -875,4 +890,265 @@ fn us010_trust_hand_over_tui() {
     view.see("Signer trusted");
     assert!(verify_file(&mut view, &response, ACCEPT));
     quit(view);
+}
+
+/// Editing a draft must never create a policy or ask the device to act.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-9", "FR-005-AC-17")]
+fn setup_edits_stay_local_until_confirmation() {
+    let signer = Installation::new();
+    let mut view = launch(&signer, &[]);
+    let home = view.see("Not configured");
+    assert!(
+        !home.contains("01 ") && !home.contains("Sign request"),
+        "{home}"
+    );
+    menu(&mut view, ENROLL);
+    let setup = view.see("Signing method");
+    assert!(
+        !setup.contains("operator") && !setup.contains("EDIT PUBLIC VALUE"),
+        "{setup}"
+    );
+    row(&setup, &["Post-quantum", "Off", "Ed25519"]);
+    view.send(&format!("\r{RIGHT}"));
+    let hybrid = view.see("On · hybrid key");
+    row(&hybrid, &["Primary", "mldsa44-ed25519"]);
+    assert!(!hybrid.contains("Companion"));
+    view.step("Review setup", DETAILS);
+    view.step("SSH-KEYGEN KEY TYPES", ESCAPE);
+    view.step("On · hybrid key", ENTER);
+    view.step("Your public name", "two words\r");
+    view.step("without spaces", &format!("{CLEAR}alice@example.org\r\r"));
+    let review = view.see("Review signer setup");
+    row(&review, &["Signer name", "alice@example.org"]);
+    assert!(review.contains("mldsa44-ed25519"), "{review}");
+    view.send("j\r");
+    let edited = view.see("Signing method");
+    row(&edited, &["Signer name", "alice@example.org"]);
+    view.send(ESCAPE);
+    view.see("Not configured");
+    quit(view);
+    assert!(signer.journal().is_empty());
+    assert!(!signer.path("home").exists());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-5", "FR-007-AC-7", "FR-005-AC-17", "FR-015-AC-2")]
+fn every_hardware_method_explains_the_second_key_rule() {
+    let signer = Installation::new();
+    let mut view = launch(&signer, &[]);
+    menu(&mut view, ENROLL);
+    view.step("Signing method", RIGHT);
+    for label in [
+        "YubiKey · touch",
+        "YubiKey · user verification",
+        "YubiKey · no required touch",
+    ] {
+        let screen = view.see(label);
+        row(&screen, &["Post-quantum", "Off", "YubiKey only"]);
+        view.send(RIGHT);
+    }
+    let native = view.see("CTK reference");
+    row(&native, &["Post-quantum", "Required"]);
+    assert!(native.contains("Handle path") && native.contains("Public key file"));
+    view.send(RIGHT);
+    let platform = view.see("Windows Hello");
+    assert!(!platform.contains("CTK reference"));
+    row(&platform, &["Post-quantum", "Required"]);
+    view.send(RIGHT);
+    view.step("Software key", ESCAPE);
+    view.see("Not configured");
+    quit(view);
+    assert!(signer.journal().is_empty());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-5", "FR-007-AC-11", "FR-004-AC-23")]
+fn review_and_edit_each_request_purpose_before_writing() {
+    let signer = enrolled(false);
+    let mut view = launch(&signer, &[]);
+    for (index, (label, first, second)) in [
+        ("EA approval", "agent-ix/signet", "EA-257"),
+        ("Manual attestation", "FR-007-AC-5", "EA-257"),
+        (
+            "Relay instruction",
+            "draco:signet:code",
+            "Review the report",
+        ),
+        ("CLI command", "cargo fmt --check", "/work/signet"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = signer.path(&format!("draft-{index}.json"));
+        menu(&mut view, CREATE);
+        view.see("Review request");
+        if index > 0 {
+            view.send(&RIGHT.repeat(index));
+        }
+        view.step(label, &format!("\r\r{first}\r{second}\r\rBAD\r"));
+        view.step(
+            "64 lowercase hexadecimal",
+            &format!("{CLEAR}sha256:{}\r\r{}\r\r", "b".repeat(64), text(&path)),
+        );
+        let review = view.see("Save this request?");
+        assert!(
+            review.contains(first) && review.contains(second),
+            "{review}"
+        );
+        assert!(!path.exists());
+        view.step("Edit request", "j\r");
+        let edit = view.see("Review request");
+        assert!(edit.contains(first) && edit.contains(second), "{edit}");
+        view.send("\x1b[A\r");
+        view.step("Save this request?", ENTER);
+        let result = view.see("Request written");
+        assert!(
+            result.contains(first) && result.contains(second),
+            "{result}"
+        );
+        let request = Request::decode(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            request.statement().fields().purpose.single_use(),
+            index >= 2
+        );
+    }
+    quit(view);
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-5", "FR-007-AC-10", "FR-017-AC-6")]
+fn verification_explains_wrong_audience_and_check_only() {
+    let signer = enrolled(false);
+    let request = requested(&signer, "wrong-audience");
+    let response = signer.path("response.json");
+    let mut view = launch(&signer, &[]);
+    sign_file(&mut view, &request, &response);
+    menu(&mut view, VERIFY);
+    view.step("Response file", &typed(text(&response)));
+    view.step("Expected audience", "-wrong\r\r\r");
+    view.see("policy/request:");
+    assert!(!verify_file(&mut view, &response, REEVALUATE));
+    view.step("INDEPENDENT CHECKS", DETAILS);
+    view.see("Passed current policy");
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    quit(view);
+}
+
+/// The same device can produce two very different kinds of evidence.
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace(
+    "FR-003-AC-14",
+    "FR-007-AC-3",
+    "FR-007-AC-4",
+    "FR-007-AC-5",
+    "FR-007-AC-11"
+)]
+fn verified_and_no_touch_signatures_show_their_actual_flags() {
+    for (method, flags, observed) in [(2, 0x05, "yes"), (3, 0x00, "no")] {
+        let signer = Installation::new();
+        let mut view = launch(&signer, &[]);
+        menu(&mut view, ENROLL);
+        view.step(
+            "Signing method",
+            &format!("{}\r\r\roperator\r\r", RIGHT.repeat(method)),
+        );
+        view.step("Continue to OpenSSH", ENTER);
+        view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
+        view.prompt("Enter PIN for", &typed(PIN));
+        view.prompt("(empty for no passphrase): ", ENTER);
+        view.prompt("Enter same passphrase again: ", ENTER);
+        view.see("Signer enrolled");
+        let request = requested(&signer, "flags");
+        let response = signer.path("response.json");
+        let before = signer.journal().len();
+        menu(&mut view, SIGN);
+        view.step("Choose what to sign", ENTER);
+        view.step("Request file path", &typed(text(&request)));
+        view.step("Review the exact request", ENTER);
+        view.see_prompt("Sign request  /  Primary key  /  OpenSSH");
+        if method == 2 {
+            view.prompt("Enter PIN for ED25519-SK key", &typed(PIN));
+        }
+        view.step("Optional interaction note", ENTER);
+        view.step("Signed and verified", ENTER);
+        view.step("Save response to", &typed(text(&response)));
+        view.see("Response written");
+        let calls = signer.calls_since(before);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].pin_given, method == 2);
+        assert_eq!(calls[0].reported_flags, Some(flags));
+        assert!(verify_file(&mut view, &response, ACCEPT));
+        let evidence = view.see("INDEPENDENT CHECKS");
+        row(&evidence, &["User presence (UP)", observed]);
+        row(&evidence, &["User verification (UV)", observed]);
+        quit(view);
+    }
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-15", "NFR-001-AC-2")]
+fn single_software_or_hybrid_key_is_created_only_after_review() {
+    for (pq, key_type) in [("", KeyType::Ed25519), (RIGHT, KeyType::Mldsa44Ed25519)] {
+        let signer = Installation::new();
+        let mut view = launch(&signer, &[]);
+        menu(&mut view, ENROLL);
+        view.step("Signing method", &format!("\r{pq}\rsmoke\r\r"));
+        let review = view.see("Review signer setup");
+        assert!(review.contains(key_type.keygen_name()), "{review}");
+        assert!(!signer.path("home/policy").exists());
+        view.send(ENTER);
+        view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
+        view.prompt("Enter passphrase", &typed(PASSPHRASE));
+        view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
+        let result = view.see("Signer enrolled");
+        let enrollment = signer.enrollment();
+        assert!(enrollment.keys().companion().is_none());
+        assert_eq!(enrollment.primary().public.key_type, key_type);
+        row(&result, &["Signer name", "smoke"]);
+        row(
+            &result,
+            &[
+                "Primary fingerprint",
+                &enrollment.primary().public.fingerprint,
+            ],
+        );
+        assert!(signer.journal().is_empty());
+        quit(view);
+    }
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-007-AC-1", "FR-007-AC-6", "FR-007-AC-7", "FR-007-AC-13")]
+fn compact_setup_keeps_focus_and_scrollable_details() {
+    assert_contained();
+    let signer = Installation::new();
+    let mut view = ViewDriver::launch_at(
+        image::SIGNET,
+        &signer.path("home"),
+        &["--keygen", text(&signer.keygen())],
+        12,
+        48,
+    );
+    view.step("Not configured", ENTER);
+    view.step("Signing method", DETAILS);
+    let first = view.see("PgUp/Dn");
+    view.send("\x1b[6~");
+    let second = view.see("2/");
+    assert_ne!(first, second);
+    view.send(ESCAPE);
+    view.step("Signing method", "\r\r");
+    let name = view.see("› Signer name");
+    assert!(name.contains("Esc") && name.contains("Enter"), "{name}");
+    view.send(&"a".repeat(80));
+    view.step("aaaaaaaaaa▏", INTERRUPT);
+    assert!(view.ended());
+    assert!(!signer.path("home").exists());
 }

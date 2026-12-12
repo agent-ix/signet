@@ -42,7 +42,7 @@ fn in_view(home: &Path, policy: &str, steps: &[(&str, &str)], expected: &str) {
     for &(marker, keys) in steps {
         view.step(marker, keys);
     }
-    let screen = view.see("Operation error");
+    let screen = view.see(&format!("{expected}: "));
     assert!(screen.contains(&format!("{expected}: ")), "{screen}");
     view.send(ESCAPE);
     assert!(view.ended());
@@ -74,7 +74,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
     // The menu is entered from the entry the overview selects: Create request
     // for a signer policy (index 2), Enroll without one (index 1).
     let trust_from_signer = down(5);
-    let trust_from_absent = down(6);
+    let trust_from_absent = down(4);
     let verify_from_signer = down(2);
 
     // Trust export without a signer policy.
@@ -90,15 +90,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
         ],
     );
     assert_eq!(pair, "policy/policy");
-    in_view(
-        &home,
-        text(&absent),
-        &[
-            ("Not configured", &trust_from_absent),
-            ("Hand a public enrollment over", ENTER),
-        ],
-        &pair,
-    );
+    in_view(&home, text(&absent), &[("Not configured", &down(5))], &pair);
 
     // An output path that already exists.
     let pair = command_line(
@@ -119,8 +111,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
         &signer,
         &[
             ("Configured as", &trust_from_signer),
-            ("Hand a public enrollment over", ENTER),
-            ("Fresh public enrollment output path", &existing),
+            ("Save enrollment to", &existing),
         ],
         &pair,
     );
@@ -144,9 +135,8 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
         &signer,
         &[
             ("Configured as", &verify_from_signer),
-            ("Public response JSON file path", &existing),
-            ("Independently expected audience", ENTER),
-            ("How should it be verified?", ENTER),
+            ("Response file", &existing),
+            ("Expected audience", "\r\x1b[C\r\r"),
         ],
         &pair,
     );
@@ -181,12 +171,9 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
         text(&absent),
         &[
             ("Not configured", &trust_from_absent),
-            ("Hand a public enrollment over", &down(1)),
-            ("Public enrollment file path", &file),
-            ("Expected primary fingerprint", &wrong),
-            ("Expected signer mode", ENTER),
-            ("Expected declared class", ENTER),
-            ("Is a companion key expected?", ENTER),
+            ("Enrollment file", &file),
+            ("Primary fingerprint", &wrong),
+            ("Expected mode", "\r\r\r\r"),
         ],
         &pair,
     );

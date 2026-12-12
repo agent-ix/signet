@@ -275,6 +275,20 @@ impl SessionSummary {
 pub fn summary(session: &Checkpoint) -> SessionSummary {
     SessionSummary::of(session.record())
 }
+/// Public subject of a saved operation for the terminal's review and export screens.
+#[cfg(feature = "cli")]
+#[implements("FR-007-AC-5")]
+pub(crate) fn session_subject(
+    session: &Checkpoint,
+) -> (&str, Option<&crate::statement::Statement>) {
+    match &session.record().work {
+        Work::Enroll(work) => (&work.principal, None),
+        Work::Sign(work) => {
+            let statement = work.request.statement();
+            (&statement.fields().principal, Some(statement))
+        }
+    }
+}
 /// A typed refusal as data.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Refusal {

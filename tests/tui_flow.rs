@@ -70,24 +70,20 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
     // session or key exists, and Esc there leaves nothing behind.
     for (step, (marker, keys)) in [
         ("Not configured", "\r"),
-        ("Choose your signer", "\x1b"),
+        ("Signing method", "\x1b"),
         ("Not configured", "\r"),
-        ("Choose your signer", "\r"),
-        ("Choose the primary key type", "\x1b"),
+        ("Signing method", "\r"),
+        ("single hybrid key", "\x1b"),
         ("Not configured", "\r"),
-        ("Choose your signer", "\r"),
-        ("Choose the primary key type", "\r"),
-        ("Principal to authorize", "\x1b"),
+        ("Signing method", "\r\r"),
+        ("Your public name", "\x1b"),
         ("Not configured", "\r"),
-        ("Choose your signer", "\r"),
-        ("Choose the primary key type", "\r"),
-        ("Principal to authorize", "\r"),
+        ("Signing method", "\r\roperator\r\r"),
         ("key type ed25519, tier", "\x1b"),
         ("Not configured", "\r"),
-        ("Choose your signer", "jjjjj\r"),
-        ("Principal to authorize", "\r"),
-        ("this primary key is tier", "\x1b"),
-        ("Not configured", "jjjj\r"),
+        ("Signing method", "\x1b[D"),
+        ("Required · companion", "\x1b"),
+        ("Not configured", "jj\r"),
         ("Choose a session", "\x1b"),
         ("Not configured", "\x1b"),
     ]
@@ -107,7 +103,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                 output.extend(chunk);
             }
         }
-        if matches!(step, 0 | 3 | 8) {
+        if matches!(step, 0 | 3 | 7) {
             // Main proves color-only shimmer from complete RGB frames. Forms
             // and choices hide undersized art but keep the shared idle cadence.
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -459,6 +455,16 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
             text.contains("SIGNET_TERMINAL_RESTORED"),
             "terminal restoration marker missing in {mode}"
         );
+        assert_eq!(
+            text.matches("\x1b[?1049h").count(),
+            1,
+            "re-entered the alternate screen"
+        );
+        assert_eq!(
+            text.matches("\x1b[?1049l").count(),
+            1,
+            "left the alternate screen during handoff"
+        );
         assert!(
             !text.contains("SYNTHETIC_TEST_PASSPHRASE_ONLY"),
             "OpenSSH echoed the synthetic passphrase"
@@ -505,9 +511,8 @@ fn a_menu_action_runs_through_input_confirmation_and_handoff() {
     let home = home_of(&directory);
     let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     view.step("Not configured", ENTER);
-    view.step("Choose your signer", ENTER);
-    view.step("Choose the primary key type", ENTER);
-    view.step("Principal to authorize", ENTER);
+    view.step("Signing method", "\r\r");
+    view.step("Your public name", "operator\r\r");
     view.step("Continue to OpenSSH", ENTER);
     view.prompt("Enter passphrase", &typed(PASSPHRASE));
     view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
@@ -560,16 +565,17 @@ fn a_refused_action_shows_the_core_code_and_layer() {
     let before = snapshot(&home);
     let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     let screen = view.see("Trusts");
-    assert!(screen.contains("› 05 Verify a response"), "{screen}");
+    assert!(screen.contains("› Verify response"), "{screen}");
     assert!(!screen.contains("ATTENTION"));
-    // Enroll a signer.
-    view.send("kkk\r");
-    let screen = view.see("policy/policy: ");
-    assert!(screen.contains("enroll is not offered"), "{screen}");
-    // Sign, importing a request file.
-    view.send("jj\r");
-    view.step("Choose what to sign", ENTER);
-    view.see("import_request is not offered");
+    assert!(!screen.contains("Set up signing"));
+    assert!(!screen.contains("Sign request"));
+    view.send("jjjj\r");
+    let screen = view.see("Local capabilities");
+    assert!(
+        screen.contains("policy/policy: enroll is not offered"),
+        "{screen}"
+    );
+    assert!(screen.contains("import_request is not offered"), "{screen}");
     view.send(ESCAPE);
     assert!(view.ended());
     assert_eq!(snapshot(&home), before);
@@ -664,20 +670,10 @@ fn a_file_swapped_under_the_confirmation_is_refused() {
     let arguments = ["--policy", policy.to_str().unwrap()];
     let mut view = ViewDriver::launch(SIGNET, &home, &arguments);
     view.see("Not configured");
-    // Trust is six rows below Enroll.
-    view.send("jjjjjj\r");
-    view.step("Hand a public enrollment over", "j\r");
-    view.step(
-        "Public enrollment file path",
-        &typed(public.to_str().unwrap()),
-    );
-    view.step(
-        "Expected primary fingerprint",
-        &typed(fixture.fingerprint()),
-    );
-    view.step("Expected signer mode", ENTER);
-    view.step("Expected declared class", ENTER);
-    view.step("Is a companion key expected?", ENTER);
+    view.send("jjjj\r");
+    view.step("Enrollment file", &typed(public.to_str().unwrap()));
+    view.step("Primary fingerprint", &typed(fixture.fingerprint()));
+    view.send("\r\r\r\r");
     view.see("Trust these keys");
     // The same keys for another principal, as an exchanged download would be.
     let swapped = std::fs::read_to_string(&public)

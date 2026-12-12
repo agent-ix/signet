@@ -17,6 +17,7 @@ use ix_trace_rs::implements;
 use ratatui::{backend::CrosstermBackend, Terminal};
 
 use super::machine::{Facts, Machine, State};
+use super::view::form::{Draft, Editor};
 use super::view::{draw, Controls, Dashboard, Interaction, Screen, ScreenKind, Section};
 use crate::interrupt::SurviveInterrupt;
 use crate::{Error, ErrorCode, ErrorLayer, Result};
@@ -60,14 +61,13 @@ pub(super) fn is_interrupt(key: KeyEvent) -> bool {
 pub(super) fn terminal_refusal(message: &'static str) -> Error {
     Error::new(ErrorCode::Terminal, ErrorLayer::Terminal, message)
 }
-fn terminal_error(_: io::Error) -> Error {
+pub(super) fn terminal_error(_: io::Error) -> Error {
     terminal_refusal("terminal operation failed")
 }
 
 /// RAII terminal owner. No event-reader thread exists during child secret entry.
 pub struct TerminalOwner {
     terminal: Terminal<CrosstermBackend<Stdout>>,
-    active: bool,
     _survive: SurviveInterrupt,
     clock: AnimationClock,
     machine: Machine,
@@ -88,7 +88,6 @@ impl TerminalOwner {
         match Terminal::new(CrosstermBackend::new(io::stdout())) {
             Ok(terminal) => Ok(Self {
                 terminal,
-                active: true,
                 _survive: survive,
                 clock: AnimationClock {
                     last: Instant::now(),
@@ -103,7 +102,7 @@ impl TerminalOwner {
             }
         }
     }
-    /// Suspend raw/alternate-screen ownership and restore after any child result.
+    /// Release keyboard ownership on the alternate screen and restore after any child result.
     #[implements("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2", "FR-007-AC-8")]
     pub fn with_child<T>(&mut self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         self.suspend()?;
@@ -111,27 +110,24 @@ impl TerminalOwner {
         self.restore()?;
         result
     }
+    #[implements("FR-007-AC-3", "FR-007-AC-4")]
     fn suspend(&mut self) -> Result<()> {
         terminal::disable_raw_mode().map_err(terminal_error)?;
         execute!(
             self.terminal.backend_mut(),
-            LeaveAlternateScreen,
+            crossterm::style::ResetColor,
+            terminal::Clear(terminal::ClearType::All),
+            cursor::MoveTo(0, 0),
             cursor::Show
         )
         .map_err(terminal_error)?;
-        self.active = false;
+
         Ok(())
     }
     #[implements("FR-007-AC-8")]
     fn restore(&mut self) -> Result<()> {
         terminal::enable_raw_mode().map_err(terminal_error)?;
-        self.active = true;
-        execute!(
-            self.terminal.backend_mut(),
-            EnterAlternateScreen,
-            cursor::Hide
-        )
-        .map_err(terminal_error)?;
+        execute!(self.terminal.backend_mut(), cursor::Hide).map_err(terminal_error)?;
         execute!(
             self.terminal.backend_mut(),
             terminal::Clear(terminal::ClearType::All),
@@ -218,15 +214,45 @@ impl TerminalOwner {
         &mut self,
         app: &mut Dashboard,
         label: &str,
-        default: &str,
+        hint: &str,
     ) -> FlowResult<String> {
         self.machine.go(State::Entering, self.facts)?;
         app.scroll = 0;
-        app.screen = Screen::form(label, default);
+        app.screen = Screen::form(label, "");
+        app.screen.sections.push(Section::Text(hint.into()));
         self.submitted(app)?;
         match &app.screen.controls {
             Controls::Input { value } => Ok(value.clone()),
             Controls::Menu | Controls::Choices { .. } | Controls::Wait => Err(FlowError::Back),
+        }
+    }
+    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7", "FR-007-AC-13")]
+    pub(super) fn edit(&mut self, app: &mut Dashboard, draft: &mut impl Draft) -> FlowResult<()> {
+        self.machine.go(State::Entering, self.facts)?;
+        app.scroll = 0;
+        let mut editor = Editor::default();
+        loop {
+            self.terminal
+                .draw(|frame| editor.draw(frame, app, draft))
+                .map_err(terminal_error)?;
+            let Some(Event::Key(key)) = self.read_event(app)? else {
+                continue;
+            };
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            if is_interrupt(key) {
+                self.machine.go(State::Exited, self.facts)?;
+                return Err(FlowError::Quit);
+            }
+            match editor.key(draft, app, key.code) {
+                Interaction::Pending => {}
+                Interaction::Back => return Err(FlowError::Back),
+                Interaction::Submit => {
+                    self.facts.input_present = true;
+                    return Ok(());
+                }
+            }
         }
     }
     fn selected(app: &Dashboard) -> FlowResult<usize> {
@@ -251,16 +277,25 @@ impl TerminalOwner {
     /// answer is Back.
     #[implements("FR-007-AC-3", "FR-007-AC-6", "FR-007-AC-7")]
     pub(super) fn confirm(&mut self, app: &mut Dashboard, screen: Screen) -> FlowResult<()> {
+        if self.review(app, screen)? {
+            Ok(())
+        } else {
+            Err(FlowError::Back)
+        }
+    }
+    #[implements("FR-007-AC-3", "FR-007-AC-6", "FR-007-AC-7")]
+    pub(super) fn review(&mut self, app: &mut Dashboard, screen: Screen) -> FlowResult<bool> {
         self.facts.operator_confirmed = false;
         self.machine.go(State::Confirming, self.facts)?;
         app.scroll = 0;
         app.screen = screen;
         self.submitted(app)?;
-        if Self::selected(app)? != 0 {
-            return Err(FlowError::Back);
+        self.facts.operator_confirmed = Self::selected(app)? == 0;
+        if !self.facts.operator_confirmed {
+            self.end()?;
+            self.begin();
         }
-        self.facts.operator_confirmed = true;
-        Ok(())
+        Ok(self.facts.operator_confirmed)
     }
     /// Give OpenSSH the terminal for one confirmed step.
     #[implements("FR-007-AC-3", "FR-007-AC-4", "NFR-001-AC-2")]
@@ -343,13 +378,11 @@ fn drained_interrupt() -> Result<bool> {
 impl Drop for TerminalOwner {
     fn drop(&mut self) {
         let _ = terminal::disable_raw_mode();
-        if self.active {
-            let _ = execute!(
-                self.terminal.backend_mut(),
-                LeaveAlternateScreen,
-                cursor::Show
-            );
-        }
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            LeaveAlternateScreen,
+            cursor::Show
+        );
     }
 }
 

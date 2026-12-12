@@ -30,10 +30,15 @@ impl ViewDriver {
     /// Launch `<program> --home <home>` with `arguments` and no command. The
     /// program is the `signet` under test.
     pub fn launch(program: &str, home: &Path, arguments: &[&str]) -> Self {
+        Self::launch_at(program, home, arguments, ROWS, COLUMNS)
+    }
+    /// Start a smaller terminal within the screen reader's capture bounds.
+    pub fn launch_at(program: &str, home: &Path, arguments: &[&str], rows: u16, cols: u16) -> Self {
+        assert!(rows <= ROWS && cols <= COLUMNS);
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
-                rows: ROWS,
-                cols: COLUMNS,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })

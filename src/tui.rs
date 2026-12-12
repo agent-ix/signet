@@ -44,10 +44,36 @@ fn finished(result: FlowResult<Screen>, policy: &LocalPolicy, selected: &mut usi
         Err(FlowError::Failed(error)) => {
             let mut sections = vec![screens::error_section("Operation error", &error)];
             sections.extend(screens::next_action(
-                "Choose Status & resume to inspect any retained operation.",
+                "Choose Saved sessions to inspect any retained operation.",
             ));
             Screen::new(ScreenKind::Error, "Operation needs attention", sections)
         }
+    }
+}
+
+#[implements("FR-007-AC-9", "FR-007-AC-10")]
+fn refresh_menu(app: &mut Dashboard, policy: &LocalPolicy) {
+    use crate::session::HomeOperation as Op;
+    let offers = crate::workflow::home_offers(policy);
+    let offered = |op| {
+        offers
+            .iter()
+            .any(|(operation, result)| *operation == op && result.is_ok())
+    };
+    app.can_share = offered(Op::TrustExport);
+    for (action, available) in [
+        (MenuAction::Enroll, offered(Op::Enroll)),
+        (MenuAction::Sign, offered(Op::ImportRequest)),
+        (MenuAction::Verify, offered(Op::Verify)),
+        (
+            MenuAction::Trust,
+            offered(Op::TrustExport) || offered(Op::TrustImport),
+        ),
+    ] {
+        app.hidden[action.index()] = !available;
+    }
+    if app.hidden[app.selected] {
+        app.selected = screens::overview(policy).1.index();
     }
 }
 
@@ -79,6 +105,7 @@ pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) 
         screen,
         ..Dashboard::default()
     };
+    refresh_menu(&mut app, &selected.policy);
     loop {
         owner.render(&app)?;
         let Some(Event::Key(key)) = owner.read_event(&mut app)? else {
@@ -100,6 +127,7 @@ pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) 
             return owner.quit();
         }
         app.scroll = 0;
+        app.evidence = None;
         owner.begin();
         let result = flows::run(
             &mut View {
@@ -115,6 +143,7 @@ pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) 
         owner.end()?;
         app.scroll = 0;
         app.screen = finished(result, &selected.policy, &mut app.selected);
+        refresh_menu(&mut app, &selected.policy);
     }
 }
 

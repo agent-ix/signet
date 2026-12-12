@@ -64,7 +64,11 @@ Saved session records and the evidence export carry version 2; no other version 
 
 ## Command line and terminal view
 
-`--policy <directory>` selects the policy directory of every command and of the terminal view; without it, it is `<home>/policy`. No environment variable or config key selects it. `signet` with no command on a terminal opens the view, which does every step above. Ctrl-C leaves it; during an operation it leaves after the operation returns.
+`--policy <directory>` selects the policy directory of every command and of the terminal view; without it, it is `<home>/policy`. No environment variable or config key selects it. `signet` with no command on a terminal opens the view, which does every step above. Ctrl-C exits the view after any active background operation returns. During a prompt it reaches OpenSSH directly.
+
+Choose **Set up signing** to enroll. Use ↑/↓ to move between fields, ←/→ to change choices and Enter to advance. The second row selects a hybrid software key or a post-quantum companion, depending on the method. Platform keys require the companion. The signer name is the public principal in requests and trust records. Confirm the spelling with your verifier. F2 shows OpenSSH capabilities. Review the plan before creating keys. OpenSSH reads passphrases and PINs directly on the same terminal screen.
+
+**Share signer** writes the public enrollment for a verifier. **Trust a signer** compares an enrollment with details obtained separately. **Verify response** starts in check-only mode. Choose **Accept if approved** to accept a response and consume a single-use request. F2 switches between the report and detailed evidence.
 
 Every refusal names a code and the failing layer: `code/layer: message`, or with `--json` an object with `code`, `layer` and `message`, and for a failed attempt `session_id`, `stage`, `child_outcome`, `failure_class` and `next_action`. A verification or reconciliation that falls short writes its result on stdout, its refusal on stderr and exits 1.
 
