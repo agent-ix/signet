@@ -43,17 +43,17 @@ COPY --chown=harness spec/assurance/golden-vectors-v2.json /src/spec/assurance/
 COPY --chown=harness spec/objects /src/spec/objects
 # Signet's manifest names its test targets, so cargo needs them present.
 COPY --chown=harness tests /src/tests
-COPY --chown=harness harness /src/harness
 # The helper boundary's ABI tests; its Swift tests need macOS.
 COPY --chown=harness helpers/macos/bridge /src/helpers/macos/bridge
 WORKDIR /src
 # Signet is built on its own, from its own manifest and lockfile.
 RUN cargo build -j 4 --release --locked --bin signet \
  && cp /home/harness/target/release/signet /opt/signet-harness/bin/signet
-# Signet's own unit tests that need this image's OpenSSH and fake provider.
-RUN cargo test -j 4 --release --locked --lib --no-run
+# Build the ordinary Signet suite and the image-only tests for offline execution.
+RUN cargo test -j 4 --release --locked --no-run
 RUN cargo test -j 4 --release --locked --manifest-path helpers/macos/bridge/Cargo.toml \
      --test abi_contract --no-run
+COPY --chown=harness harness /src/harness
 RUN cargo build -j 4 --release --locked --manifest-path harness/Cargo.toml \
  && cargo test -j 4 --release --locked --manifest-path harness/Cargo.toml --no-run \
  && cp /home/harness/target/release/ssh-keygen-stand-in /opt/signet-harness/bin/ \

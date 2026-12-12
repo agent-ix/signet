@@ -128,8 +128,12 @@ impl ViewDriver {
         self.see(marker);
         self.send(keys);
     }
-    /// Wait for a child's prompt in the raw output and answer it.
-    pub fn prompt(&mut self, prompt: &str, answer: &str) {
+    /// Start the next prompt search after all output received so far.
+    pub fn skip_received_prompts(&mut self) {
+        self.seen = self.output.len();
+    }
+    /// Wait for a child's next prompt in the raw output.
+    pub fn see_prompt(&mut self, prompt: &str) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let found = self.output[self.seen..]
@@ -144,6 +148,10 @@ impl ViewDriver {
             }
             self.receive();
         }
+    }
+    /// Wait for a child's prompt in the raw output and answer it.
+    pub fn prompt(&mut self, prompt: &str, answer: &str) {
+        self.see_prompt(prompt);
         // OpenSSH turns echo off after it writes the prompt.
         std::thread::sleep(Duration::from_millis(200));
         self.send(answer);

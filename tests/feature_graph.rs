@@ -40,6 +40,13 @@ fn consumer_metadata(selection: &str) -> Value {
     };
     let manifest=format!("[package]\nname = \"signet-feature-consumer\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n[lib]\npath = \"consumer.rs\"\n[dependencies.ix-signet]\npath = {provider}\n{features}\n");
     std::fs::write(directory.path().join("Cargo.toml"), manifest).unwrap();
+    // Keep this offline fixture on the checkout's dependency versions. Cargo
+    // resolves the consumer's own feature graph from its separate manifest.
+    std::fs::write(
+        directory.path().join("Cargo.lock"),
+        include_bytes!("../Cargo.lock"),
+    )
+    .unwrap();
     std::fs::write(
         directory.path().join("consumer.rs"),
         "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (C) 2026 Agent-IX\n// Metadata-only consumer fixture.\n",

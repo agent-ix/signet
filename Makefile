@@ -15,7 +15,7 @@ help:
 	@echo "  make clean            - cargo clean"
 	@echo "  make deny             - cargo deny check licenses"
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
-	@echo "  make fido-harness     - Authenticator scenarios in a container with a fake FIDO provider"
+	@echo "  make fido-harness     - Signet test suite and authenticator scenarios in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
 	@echo "  make docs             - cargo doc, denying missing/broken doc links"
@@ -85,6 +85,7 @@ HARNESS_RUN := docker run --rm --network none --cap-drop ALL --security-opt no-n
 fido-harness:
 	docker build -f harness/Dockerfile -t $(HARNESS_IMAGE) .
 	$(HARNESS_RUN) $(HARNESS_IMAGE)
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen -- --test-threads=4
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib \
 		workflow::tests::image:: -- --ignored --test-threads=4
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \

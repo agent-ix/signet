@@ -13,9 +13,10 @@ use std::path::Path;
 
 use ix_signet::{
     enrollment::PublicEnrollment,
-    identity::LocalPolicy,
+    identity::{IdentityPolicy, LocalPolicy},
     keys::{KeyRole, KeyType},
     session::{EnrollStage, SessionView, SignStage, Stage},
+    statement::Request,
     workflow::{self, PolicyOverview},
 };
 use ix_trace_rs::trace;
@@ -134,31 +135,31 @@ fn create_request(view: &mut ViewDriver, public: Option<&Path>, output: &Path) {
     view.see("Request written");
 }
 
-/// Dual mode wholly from the view: the companion chosen at enrollment, both
-/// keys trusted by a receiver, and either signature alone never approved.
+/// EA-244's functional workflow with a simulated authenticator, including the
+/// terminal prompts, public evidence, and a receiver with its own trust policy.
 #[test]
 #[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-007-AC-15",
+    "FR-008-AC-1",
     "FR-015-AC-3",
     "FR-014-AC-2",
     "FR-014-AC-5",
     "FR-017-AC-1",
+    "FR-017-AC-6",
     "FR-017-AC-9"
 )]
 fn dual_mode_from_the_view() {
     let signer = Installation::new();
-    let mut view = launch(&signer, &[]);
+    let signer_policy = signer.path("attest-policy");
+    let mut view = launch(&signer, &["--policy", text(&signer_policy)]);
     menu(&mut view, ENROLL);
     view.step("Choose your signer", &down(1));
-    if view.see_either(
-        "Choose the primary key type",
-        "Add a post-quantum companion key?",
-    ) {
-        view.send(ENTER);
-    }
+    let key_choices = view.see("Choose the primary key type");
+    row(&key_choices, &["›", "ed25519-sk"]);
+    view.send(ENTER);
     view.step("Add a post-quantum companion key?", &down(1));
-    view.step("Principal to authorize", ENTER);
+    view.step("Principal to authorize", &format!("{CLEAR}attest{ENTER}"));
     view.step("Continue to OpenSSH", ENTER);
     // The companion is generated first, then the security key.
     view.prompt("(empty for no passphrase): ", &typed(PASSPHRASE));
@@ -167,7 +168,10 @@ fn dual_mode_from_the_view() {
     view.prompt("(empty for no passphrase): ", ENTER);
     view.prompt("Enter same passphrase again: ", ENTER);
     let screen = view.see("Signer enrolled");
-    let enrollment = signer.enrollment();
+    let enrollment = LocalPolicy::new(&signer_policy)
+        .snapshot()
+        .unwrap()
+        .enrollment;
     let keys: Vec<_> = enrollment.keys().iter().map(|key| &key.public).collect();
     assert_eq!(
         keys.iter()
@@ -178,7 +182,7 @@ fn dual_mode_from_the_view() {
             (KeyRole::Primary, KeyType::Ed25519Sk)
         ]
     );
-    row(&screen, &["Principal", "operator"]);
+    row(&screen, &["Principal", "attest"]);
     let companion = row(&screen, &["Companion fingerprint", &keys[0].fingerprint]);
     let primary = row(&screen, &["Primary fingerprint", &keys[1].fingerprint]);
     assert!(companion < primary, "{screen}");
@@ -186,12 +190,21 @@ fn dual_mode_from_the_view() {
     let public = signer.path("public.json");
     export_enrollment(&mut view, &public);
     let request = signer.path("request.json");
-    create_request(&mut view, Some(&public), &request);
+    create_request(&mut view, None, &request);
+    let created = Request::decode(&std::fs::read(&request).unwrap()).unwrap();
+    assert_eq!(created.statement().fields().principal, "attest");
+    assert_eq!(created.statement().fields().signers, enrollment.signers());
     menu(&mut view, SIGN);
     view.step("Choose what to sign", ENTER);
     view.step("Request file path", &typed(text(&request)));
-    sign_step(&mut view, Some(("Enter passphrase", PASSPHRASE)));
-    sign_step(&mut view, None);
+    view.step("Review the exact request", ENTER);
+    view.prompt("Enter passphrase", &typed(PASSPHRASE));
+    view.step("Report your interaction", &down(1));
+    view.see("Review the exact request");
+    view.skip_received_prompts();
+    view.send(ENTER);
+    view.see_prompt("Confirm user presence");
+    view.step("Report your interaction", &down(1));
     view.step("Signed and verified", ENTER);
     let response = signer.path("response.json");
     view.step("Fresh Response output path", &typed(text(&response)));
@@ -214,7 +227,7 @@ fn dual_mode_from_the_view() {
     );
     let preview = view.see("Trust these keys");
     assert!(!policy.exists(), "the preview wrote something");
-    row(&preview, &["Principal", "operator"]);
+    row(&preview, &["Principal", "attest"]);
     let (companion, primary) = preview.split_once("PRIMARY KEY").unwrap();
     let (_, companion) = companion.split_once("COMPANION KEY").unwrap();
     for (section, facts) in [
@@ -278,6 +291,84 @@ fn dual_mode_from_the_view() {
         assert!(screen.contains(role), "{screen}");
     }
     quit(view);
+
+    for (installation, policy, command, accepted) in [
+        (&signer, &signer_policy, "verify", true),
+        (&receiver, &policy, "reevaluate", false),
+    ] {
+        let (exit, verdict) = installation.signet_json(&[
+            "--policy",
+            text(policy),
+            command,
+            "--response",
+            text(&response),
+            "--audience",
+            "local",
+        ]);
+        assert_eq!(exit, Some(0), "{verdict}");
+        assert_eq!(verdict["grade"], "approved", "{verdict}");
+        assert_eq!(verdict["accepted"], accepted, "{verdict}");
+        assert_eq!(verdict["tier"], "post_quantum_dual", "{verdict}");
+        let primary = &verdict["signatures"][1];
+        assert_eq!(primary["role"], "primary", "{verdict}");
+        assert_eq!(primary["signature_valid"], true, "{verdict}");
+        assert_eq!(primary["user_present"], true, "{verdict}");
+    }
+
+    let session = workflow::summary(&session(&signer, "sign"));
+    let evidence_path = signer.path("evidence.json");
+    let (exit, evidence) = signer.signet_json(&[
+        "--policy",
+        text(&signer_policy),
+        "evidence",
+        "export",
+        "--session",
+        &session.session_id.to_string(),
+        "--output",
+        text(&evidence_path),
+    ]);
+    assert_eq!(exit, Some(0), "{evidence}");
+    let written = std::fs::read_to_string(&evidence_path).unwrap();
+    assert!(!written.contains(text(&signer.path(""))));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+        evidence
+    );
+    assert_eq!(evidence["response"], whole);
+    let steps = evidence["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{evidence}");
+    for (step, role) in steps.iter().zip(["companion", "primary"]) {
+        assert_eq!(step["role"], role, "{evidence}");
+        assert_eq!(step["operator_action"], "confirmed", "{evidence}");
+    }
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make fido-harness"]
+#[trace("FR-005-AC-7")]
+fn unsupported_primary_is_refused_before_enrollment_starts() {
+    let signer = Installation::new();
+    let mut view = launch(&signer, &[]);
+    menu(&mut view, 0);
+    let setup = view.see("Local capabilities");
+    row(&setup, &["ecdsa384-sk", "Not supported"]);
+
+    menu(&mut view, ENROLL);
+    view.step("Choose your signer", &down(1));
+    view.step("Choose the primary key type", &down(1));
+    view.step("Add a post-quantum companion key?", &down(1));
+    view.step("Principal to authorize", &format!("{CLEAR}attest{ENTER}"));
+    view.step("Continue to OpenSSH", ENTER);
+    let refusal = view.see("unavailable/tool:");
+    assert!(
+        refusal.contains("does not support key type ecdsa384-sk"),
+        "{refusal}"
+    );
+    quit(view);
+
+    assert!(!signer.path("home/policy").exists());
+    assert!(workflow::list(&signer.sessions()).unwrap().is_empty());
+    assert!(signer.journal().is_empty());
 }
 
 /// US-001 from the view: a dual signature stops between its keys and is
