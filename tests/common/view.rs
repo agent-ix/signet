@@ -34,6 +34,19 @@ impl ViewDriver {
     }
     /// Start a smaller terminal within the screen reader's capture bounds.
     pub fn launch_at(program: &str, home: &Path, arguments: &[&str], rows: u16, cols: u16) -> Self {
+        Self::start(program, home, arguments, rows, cols, false)
+    }
+    pub fn in_color(program: &str, home: &Path, arguments: &[&str]) -> Self {
+        Self::start(program, home, arguments, ROWS, COLUMNS, true)
+    }
+    fn start(
+        program: &str,
+        home: &Path,
+        arguments: &[&str],
+        rows: u16,
+        cols: u16,
+        color: bool,
+    ) -> Self {
         assert!(rows <= ROWS && cols <= COLUMNS);
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
@@ -48,7 +61,11 @@ impl ViewDriver {
         command.arg(home);
         command.args(arguments);
         command.env("TERM", "xterm-256color");
-        command.env("NO_COLOR", "1");
+        if color {
+            command.env_remove("NO_COLOR");
+        } else {
+            command.env("NO_COLOR", "1");
+        }
         for name in ["SIGNET_HOME", "SIGNET_KEYGEN", "SIGNET_VERIFIER_POLICY"] {
             command.env_remove(name);
         }
@@ -160,6 +177,12 @@ impl ViewDriver {
         // OpenSSH turns echo off after it writes the prompt.
         std::thread::sleep(Duration::from_millis(200));
         self.send(answer);
+    }
+    /// Check terminal mode changes and echo without logging secret input.
+    pub fn emitted(&self, sequence: &str) -> bool {
+        self.output
+            .windows(sequence.len())
+            .any(|bytes| bytes == sequence.as_bytes())
     }
     /// Wait for the process to end and report its success.
     pub fn ended(mut self) -> bool {

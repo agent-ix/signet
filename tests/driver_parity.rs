@@ -42,8 +42,7 @@ fn in_view(home: &Path, policy: &str, steps: &[(&str, &str)], expected: &str) {
     for &(marker, keys) in steps {
         view.step(marker, keys);
     }
-    let screen = view.see(&format!("{expected}: "));
-    assert!(screen.contains(&format!("{expected}: ")), "{screen}");
+    view.see(expected);
     view.send(ESCAPE);
     assert!(view.ended());
 }
@@ -90,7 +89,12 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
         ],
     );
     assert_eq!(pair, "policy/policy");
-    in_view(&home, text(&absent), &[("Not configured", &down(5))], &pair);
+    in_view(
+        &home,
+        text(&absent),
+        &[("Not configured", &down(5))],
+        &format!("{pair}: trust_export is not offered"),
+    );
 
     // An output path that already exists.
     let pair = command_line(
@@ -113,7 +117,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
             ("Configured as", &trust_from_signer),
             ("Save enrollment to", &existing),
         ],
-        &pair,
+        &format!("{pair}: "),
     );
 
     // A response file that is not a Response.
@@ -138,7 +142,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
             ("Response file", &existing),
             ("Expected audience", "\r\x1b[C\r\r"),
         ],
-        &pair,
+        &format!("{pair}: "),
     );
 
     // Another fingerprint than the file's.
@@ -175,7 +179,7 @@ fn the_same_bad_input_gives_the_same_code_and_layer() {
             ("Primary fingerprint", &wrong),
             ("Expected mode", "\r\r\r\r"),
         ],
-        &pair,
+        &format!("{pair}: "),
     );
     assert_eq!(snapshot(&base), before, "a refusal changed something");
 }

@@ -267,10 +267,13 @@ pub(super) fn export(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         }
     }
     sections.push(field("Output", path));
-    sections.push(Section::Text(match artifact{
-        Artifact::Response=>"Return this signed response to the requester for verification.",
-        Artifact::Evidence=>"Send the public evidence and verification observations to the reviewer. Keep trust records separately."
-    }.into()));
+    let next = match artifact {
+        Artifact::Response => "Return this signed response to the requester for verification.",
+        Artifact::Evidence => {
+            "Send this public evidence to the reviewer. Keep trust records separately."
+        }
+    };
+    sections.push(Section::Text(next.into()));
     Ok(Screen::new(
         ScreenKind::Evidence,
         "Public artifact exported",

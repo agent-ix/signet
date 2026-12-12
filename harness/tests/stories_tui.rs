@@ -1070,7 +1070,11 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
         menu(&mut view, SIGN);
         view.step("Choose what to sign", ENTER);
         view.step("Request file path", &typed(text(&request)));
-        view.step("Review the exact request", ENTER);
+        view.see("Review the exact request");
+        view.skip_received_prompts();
+        view.send(ENTER);
+        view.see_prompt("Expires: ");
+        view.see_prompt("OpenSSH hides typed secrets.");
         view.see_prompt("Sign request  /  Primary key  /  OpenSSH");
         if method == 2 {
             view.prompt("Enter PIN for ED25519-SK key", &typed(PIN));
@@ -1097,7 +1101,12 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
 fn single_software_or_hybrid_key_is_created_only_after_review() {
     for (pq, key_type) in [("", KeyType::Ed25519), (RIGHT, KeyType::Mldsa44Ed25519)] {
         let signer = Installation::new();
-        let mut view = launch(&signer, &[]);
+        assert_contained();
+        let mut view = ViewDriver::in_color(
+            image::SIGNET,
+            &signer.path("home"),
+            &["--keygen", text(&signer.keygen())],
+        );
         menu(&mut view, ENROLL);
         view.step("Signing method", &format!("\r{pq}\rsmoke\r\r"));
         let review = view.see("Review signer setup");
@@ -1108,6 +1117,16 @@ fn single_software_or_hybrid_key_is_created_only_after_review() {
         view.prompt("Enter passphrase", &typed(PASSPHRASE));
         view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
         let result = view.see("Signer enrolled");
+        assert!(
+            view.emitted("\x1b[?1049h"),
+            "alternate screen was never entered"
+        );
+        assert!(
+            !view.emitted("\x1b[?1049l"),
+            "left the alternate screen during enrollment"
+        );
+        assert!(view.emitted("\x1b[38;5;117m"), "missing color accent");
+        assert!(!view.emitted(PASSPHRASE), "OpenSSH input was echoed");
         let enrollment = signer.enrollment();
         assert!(enrollment.keys().companion().is_none());
         assert_eq!(enrollment.primary().public.key_type, key_type);
@@ -1151,4 +1170,71 @@ fn compact_setup_keeps_focus_and_scrollable_details() {
     view.step("aaaaaaaaaa▏", INTERRUPT);
     assert!(view.ended());
     assert!(!signer.path("home").exists());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make tui-harness"]
+#[trace("FR-014-AC-2", "FR-014-AC-5", "FR-007-AC-5", "FR-007-AC-7")]
+fn trust_edits_preserve_independent_expectations_and_refuse_a_changed_file() {
+    let signer = enrolled(false);
+    let public = signer.path("public.json");
+    workflow::export_trust(&signer.policy(), &public).unwrap();
+    let receiver = Installation::new();
+    let policy = receiver.path("receiver-policy");
+    let mut view = launch(&receiver, &["--policy", text(&policy)]);
+    let enrollment = signer.enrollment();
+    let fingerprint = &enrollment.primary().public.fingerprint;
+    preview_import(&mut view, &public, fingerprint);
+    view.step("Edit expected details", "j\r");
+    let edited = view.see("Compare with enrollment");
+    row(&edited, &["Primary fingerprint", fingerprint]);
+    row(&edited, &["Expected mode", "yubikey_touch"]);
+    view.send("\x1b[A\r");
+    view.see("Trust these keys");
+    let original = std::fs::read(&public).unwrap();
+    let mut changed = original.clone();
+    changed.push(b'\n');
+    std::fs::write(&public, changed).unwrap();
+    view.send(ENTER);
+    view.see("preview it again");
+    assert!(!policy.exists());
+    std::fs::write(&public, original).unwrap();
+    preview_import(&mut view, &public, fingerprint);
+    view.send(ESCAPE);
+    view.see("Not configured");
+    quit(view);
+    assert!(!policy.exists());
+}
+
+#[test]
+#[ignore = "runs only in the harness image: make tui-harness"]
+#[trace("FR-006-AC-9", "FR-007-AC-10", "FR-007-AC-11")]
+fn export_refuses_existing_files_then_allows_a_fresh_path_without_resigning() {
+    let signer = enrolled(false);
+    let request = requested(&signer, "export");
+    let response = signer.path("response.json");
+    let mut view = launch(&signer, &[]);
+    sign_file(&mut view, &request, &response);
+    let before = signer.journal().len();
+    let occupied = signer.path("existing.json");
+    std::fs::write(&occupied, b"keep me").unwrap();
+    let fresh = signer.path("again.json");
+    for path in [&occupied, &fresh] {
+        menu(&mut view, EXPORT);
+        view.step("Choose a session to export", ENTER);
+        view.step("What should be written?", ENTER);
+        view.step("Save export to", &typed(text(path)));
+        if path == &occupied {
+            view.see("the output path cannot be created fresh");
+            assert_eq!(std::fs::read(&occupied).unwrap(), b"keep me");
+        } else {
+            view.see("Public artifact exported");
+            assert_eq!(
+                std::fs::read(&fresh).unwrap(),
+                std::fs::read(&response).unwrap()
+            );
+        }
+    }
+    quit(view);
+    assert!(signer.calls_since(before).is_empty());
 }

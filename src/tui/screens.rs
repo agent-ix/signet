@@ -211,11 +211,6 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
     use std::io::{self, Write};
     let write = || -> io::Result<()> {
         let mut output = io::stdout().lock();
-        if color {
-            writeln!(output, " {}\n", heading.with(Color::AnsiValue(117)).bold())?;
-        } else {
-            writeln!(output, " {heading}\n")?;
-        }
         if let Some(request) = exact {
             writeln!(output, "{request}")?;
         }
@@ -227,6 +222,13 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
             output,
             " Touch confirms presence. OpenSSH hides typed secrets.\n"
         )?;
+        // A full request can scroll a small terminal. Keep the key and action
+        // next to the child prompt, after all variable-length content.
+        if color {
+            writeln!(output, " {}\n", heading.with(Color::AnsiValue(117)).bold())?;
+        } else {
+            writeln!(output, " {heading}\n")?;
+        }
         output.flush()
     };
     write().map_err(super::owner::terminal_error)

@@ -16,6 +16,7 @@ help:
 	@echo "  make deny             - cargo deny check licenses"
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
 	@echo "  make fido-harness     - Signet test suite and authenticator scenarios in local Docker"
+	@echo "  make tui-harness      - Terminal workflows, rendering and PTY checks in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
 	@echo "  make docs             - cargo doc, denying missing/broken doc links"
@@ -81,9 +82,21 @@ HARNESS_MANIFEST := harness/Cargo.toml
 # reach an authenticator. The scenarios check this before they run anything.
 HARNESS_RUN := docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
 
-.PHONY: fido-harness
-fido-harness:
+.PHONY: harness-image
+harness-image:
 	docker build -f harness/Dockerfile -t $(HARNESS_IMAGE) .
+
+.PHONY: tui-harness
+tui-harness: harness-image
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
+		--manifest-path $(HARNESS_MANIFEST) --test stories_tui -- --include-ignored --test-threads=4
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
+		--test tui_render --test driver_audit --test driver_parity --test tui_flow --test pty_contract \
+		-- --test-threads=4
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib tui:: -- --test-threads=4
+
+.PHONY: fido-harness
+fido-harness: harness-image
 	$(HARNESS_RUN) $(HARNESS_IMAGE)
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen -- --test-threads=4
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib \
