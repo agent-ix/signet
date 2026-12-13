@@ -135,6 +135,11 @@ const ALLOWED: &[Allowed] = &[
     ),
     allowed(
         "src/main.rs",
+        "invalid(\"Set --home or SIGNET_HOME for local state\")",
+        "refuse an unresolved state directory while loading local settings",
+    ),
+    allowed(
+        "src/main.rs",
         "invalid(\"invalid command arguments; run signet --help\")",
         "the argument parser refused",
     ),

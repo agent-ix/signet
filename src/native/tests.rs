@@ -8,6 +8,49 @@ use p256::ecdsa::SigningKey;
 use p256::ecdsa::{signature::Signer, Signature};
 use sha2::{Digest, Sha256};
 
+#[test]
+#[trace("FR-018-AC-11")]
+fn interruption_and_timeout_preserve_the_cause_and_uncertain_completion() {
+    let active = Duration::from_secs(1);
+    for (stop, wait, code) in [
+        (true, active, ErrorCode::Interrupted),
+        (true, Duration::ZERO, ErrorCode::Interrupted),
+        (false, Duration::ZERO, ErrorCode::Timeout),
+    ] {
+        let before: Result<()> = dispatch(
+            || remaining(stop, wait),
+            |_| panic!("a stopped operation must not reach the provider"),
+        );
+        assert_eq!(outcome(&before), ChildOutcome::Lost);
+        assert_eq!(before.unwrap_err().code, code);
+
+        for reply in [
+            Ok(()),
+            Err(Error::new(
+                ErrorCode::Cancelled,
+                ErrorLayer::Provider,
+                "cancelled",
+            )),
+        ] {
+            let mut first = true;
+            let after = dispatch(
+                || {
+                    if std::mem::take(&mut first) {
+                        Ok(active)
+                    } else {
+                        remaining(stop, wait)
+                    }
+                },
+                |_| reply,
+            );
+            assert_eq!(outcome(&after), ChildOutcome::Lost);
+            assert_eq!(after.unwrap_err().code, code);
+        }
+    }
+    let refused: Result<()> = dispatch(|| remaining(false, active), |_| Err(invalid()));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Identity);
+}
+
 pub(super) fn fixture() -> (SigningKey, Vec<u8>) {
     let key = SigningKey::from_slice(&[11; 32]).unwrap();
     let point = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();

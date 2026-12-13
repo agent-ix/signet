@@ -33,6 +33,7 @@ enum Reply {
     Point(Vec<u8>),
     Signature(Vec<u8>),
     Refused,
+    TimedOut,
     Failed,
 }
 
@@ -92,13 +93,7 @@ fn exchange(op: Operation, wait: Duration) -> Result<Reply> {
     // A native scan owns no terminal child. Closing this stream revokes it.
     let started = std::time::Instant::now();
     loop {
-        if super::interrupted() || started.elapsed() >= wait {
-            return Err(Error::new(
-                ErrorCode::Interrupted,
-                ErrorLayer::Provider,
-                "Fingerprint operation interrupted or expired",
-            ));
-        }
+        super::remaining(super::interrupted(), wait.saturating_sub(started.elapsed()))?;
         match rustix::net::recv(
             &stream,
             &mut [0u8; 1],
@@ -109,8 +104,14 @@ fn exchange(op: Operation, wait: Duration) -> Result<Reply> {
             Err(_) => return Err(unavailable()),
         }
     }
-    match receive(&stream).map_err(|_| unavailable())? {
+    provider_reply(receive(&stream).map_err(|_| unavailable())?)
+}
+
+#[implements("FR-018-AC-11")]
+fn provider_reply(reply: Reply) -> Result<Reply> {
+    match reply {
         Reply::Failed => Err(unavailable()),
+        Reply::TimedOut => Err(super::timed_out()),
         Reply::Refused => Err(Error::new(
             ErrorCode::Presence,
             ErrorLayer::Provider,
@@ -153,6 +154,22 @@ pub(super) fn sign(key: &Reference, data: &[u8], wait: Duration) -> Result<Vec<u
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-018-AC-11")]
+    fn broker_expiry_is_distinct_from_rejection_and_provider_loss() {
+        for (reply, code) in [
+            (Reply::TimedOut, ErrorCode::Timeout),
+            (Reply::Refused, ErrorCode::Presence),
+            (Reply::Failed, ErrorCode::Unavailable),
+        ] {
+            let mut frame = Vec::new();
+            send(&mut frame, &reply).unwrap();
+            let error = provider_reply(receive(frame.as_slice()).unwrap()).unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
+
     #[test]
     #[trace("FR-018-AC-8", "FR-018-AC-11")]
     fn incomplete_oversize_and_wrong_direction_frames_fail_closed() {

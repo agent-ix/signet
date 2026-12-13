@@ -10,7 +10,7 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -48,6 +48,52 @@ fn interrupted() -> bool {
     #[cfg(not(feature = "cli"))]
     false
 }
+
+#[implements("FR-018-AC-11")]
+fn remaining(stopped: bool, wait: Duration) -> Result<Duration> {
+    if stopped {
+        Err(Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Provider,
+            "Platform operation interrupted",
+        ))
+    } else if wait.is_zero() {
+        Err(timed_out())
+    } else {
+        Ok(wait)
+    }
+}
+
+#[implements("FR-018-AC-11")]
+fn timed_out() -> Error {
+    Error::new(
+        ErrorCode::Timeout,
+        ErrorLayer::Provider,
+        "Platform operation timed out",
+    )
+}
+
+fn budget_until(deadline: Instant) -> impl Fn() -> Result<Duration> + Copy {
+    move || {
+        remaining(
+            interrupted(),
+            deadline.saturating_duration_since(Instant::now()),
+        )
+    }
+}
+
+// A provider may report cancellation in response to our own interrupt or
+// deadline. Preserve that cause before interpreting its return value.
+#[implements("FR-018-AC-11")]
+fn dispatch<T>(
+    mut budget: impl FnMut() -> Result<Duration>,
+    call: impl FnOnce(Duration) -> Result<T>,
+) -> Result<T> {
+    let reply = call(budget()?);
+    budget()?;
+    reply
+}
+
 fn invalid() -> Error {
     Error::new(
         ErrorCode::Identity,
@@ -126,14 +172,13 @@ fn hello_error(error: std::io::Error) -> Error {
 #[implements("FR-018-AC-6", "FR-018-AC-10")]
 pub(crate) fn enroll(session: &Session, mode: SignerMode, deadline: Instant) -> Result<()> {
     let principal = &session.record().enrolling()?.principal;
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if interrupted() || remaining.is_zero() {
-        return Err(unavailable());
-    }
-    if let Some(text) = instruction(mode) {
-        eprintln!("{text}");
-    }
-    let (credential, point) = create(mode, principal, remaining)?;
+    let budget = budget_until(deadline);
+    let (credential, point) = dispatch(budget, |wait| {
+        if let Some(text) = instruction(mode) {
+            eprintln!("{text}");
+        }
+        create(mode, principal, wait)
+    })?;
     let key = Reference {
         mode,
         principal: principal.clone(),
@@ -142,9 +187,7 @@ pub(crate) fn enroll(session: &Session, mode: SignerMode, deadline: Instant) -> 
     };
     let public = wire::line(&key.point, mode == SignerMode::WindowsHello)?;
     let bytes = serde_json::to_vec(&key).map_err(|_| invalid())?;
-    if interrupted() || Instant::now() >= deadline {
-        return Err(unavailable());
-    }
+    budget()?;
     session::write_new(
         &session.key_path(KeyRole::Primary),
         &bytes,
@@ -198,17 +241,16 @@ pub(crate) fn sign(selection: &SignSelection, payload: &Path, deadline: Instant)
         &request.statement().fields().principal,
         selection.public_key(),
     )?;
-    let wait = deadline.saturating_duration_since(Instant::now());
-    if interrupted()
-        || wait.is_zero()
-        || session::read_private(payload, ErrorLayer::Session)? != data
-    {
+    let budget = budget_until(deadline);
+    if session::read_private(payload, ErrorLayer::Session)? != data {
         return Err(invalid());
     }
-    if let Some(text) = instruction(key.mode) {
-        eprintln!("{text}");
-    }
-    let (der, auth) = invoke(&key, data, selection.namespace(), wait)?;
+    let (der, auth) = dispatch(budget, |wait| {
+        if let Some(text) = instruction(key.mode) {
+            eprintln!("{text}");
+        }
+        invoke(&key, data, selection.namespace(), wait)
+    })?;
     let bytes = wire::signature(
         &key.point,
         data,
@@ -216,13 +258,7 @@ pub(crate) fn sign(selection: &SignSelection, payload: &Path, deadline: Instant)
         &der,
         auth.as_deref(),
     )?;
-    if interrupted() || Instant::now() >= deadline {
-        return Err(Error::new(
-            ErrorCode::Timeout,
-            ErrorLayer::Provider,
-            "Platform signing timed out",
-        ));
-    }
+    budget()?;
     session::write_new(
         &crate::openssh::signature_path(payload),
         &bytes,

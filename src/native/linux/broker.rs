@@ -163,20 +163,26 @@ fn handle(request: Operation, peer: UCred) -> Checked<Reply> {
         "/var/lib/signet-fingerprint/{}-{id}",
         peer.uid.as_raw()
     ));
-    let authorize = || -> Checked<bool> {
-        Ok(connected()
+    let authorize = || -> Checked<Option<Reply>> {
+        let matched = connected()
             && verify(&bus, &local.1, end)?
             && account(&bus, peer)? == local
-            && connected()
-            && Instant::now() < end)
+            && connected();
+        Ok(if Instant::now() >= end {
+            Some(Reply::TimedOut)
+        } else if !matched {
+            Some(Reply::Refused)
+        } else {
+            None
+        })
     };
     match request {
         Operation::Enroll { principal, .. } => {
             if principal.is_empty() || principal.len() > 256 || dir.exists() {
                 return Err("invalid enrollment".into());
             }
-            if !authorize()? {
-                return Ok(Reply::Refused);
+            if let Some(refusal) = authorize()? {
+                return Ok(refusal);
             }
             fs::create_dir(&dir)?;
             let point = generate(&dir)?;
@@ -189,14 +195,14 @@ fn handle(request: Operation, peer: UCred) -> Checked<Reply> {
             let principal = fs::read_to_string(dir.join("principal"))?;
             let point = fs::read(dir.join("point"))?;
             let input = checked_input(&data, &principal, &point)?;
-            if !authorize()? {
-                return Ok(Reply::Refused);
+            if let Some(refusal) = authorize()? {
+                return Ok(refusal);
             }
-            if checked_input(&data, &principal, &point)? != input
-                || !connected()
-                || Instant::now() >= end
-            {
-                return Err("expired".into());
+            if checked_input(&data, &principal, &point)? != input || !connected() {
+                return Err("request changed or disconnected".into());
+            }
+            if Instant::now() >= end {
+                return Ok(Reply::TimedOut);
             }
             Ok(Reply::Signature(sign_digest(&dir, &input)?))
         }
