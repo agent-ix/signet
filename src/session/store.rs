@@ -253,6 +253,7 @@ fn read_record(directory: &Path, id: Uuid) -> Result<SessionRecord> {
 
 /// A held lock on a session directory itself, so a session whose files are
 /// wrong can still be locked and nothing is created inside it.
+#[implements("FR-004-AC-22", "FR-018-AC-19")]
 fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
     require_private_storage(ErrorLayer::Session)?;
     let refused = |message| Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message);
@@ -624,6 +625,7 @@ fn check_archivable(directory: &Path, record: &SessionRecord) -> Result<()> {
 }
 
 /// Check the host before even creating the first private directory.
+#[implements("FR-018-AC-19")]
 pub(crate) fn require_private_storage(layer: ErrorLayer) -> Result<()> {
     if cfg!(unix) {
         Ok(())
@@ -637,7 +639,7 @@ pub(crate) fn require_private_storage(layer: ErrorLayer) -> Result<()> {
 }
 
 /// Create/check a private directory without relaxing existing permissions.
-#[implements("NFR-001-AC-1")]
+#[implements("NFR-001-AC-1", "FR-018-AC-19")]
 pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
     require_private_storage(layer)?;
     if !path.exists() {
@@ -799,6 +801,7 @@ pub(crate) fn lock_file_shared(path: &Path, layer: ErrorLayer) -> Result<FileLoc
 pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     lock(path, layer, File::try_lock)
 }
+#[implements("FR-004-AC-4", "FR-002-AC-2", "FR-018-AC-19")]
 fn lock(
     path: &Path,
     layer: ErrorLayer,

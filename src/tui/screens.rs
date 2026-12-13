@@ -187,6 +187,7 @@ fn host_rows(report: &SetupReport, host: &Observations) -> [Section; 5] {
     ]
 }
 
+#[implements("FR-018-AC-1", "FR-018-AC-16")]
 fn observation(label: &str, probe: Probe, available: &str) -> Section {
     let (text, tone) = match probe {
         Probe::Available => (available, Tone::Positive),
@@ -199,6 +200,7 @@ fn observation(label: &str, probe: Probe, available: &str) -> Section {
     status(label, text, tone)
 }
 
+#[implements("FR-018-AC-1", "FR-018-AC-15", "FR-018-AC-16")]
 fn local_checks(
     sections: &mut Vec<Section>,
     platform: Platform,
@@ -234,7 +236,14 @@ fn local_checks(
 
 /// Summarize tool support only. Keep platform imports distinct from the
 /// identically named security key type checked with the built-in provider.
-#[implements("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
+#[implements(
+    "FR-005-AC-1",
+    "FR-007-AC-5",
+    "FR-007-AC-16",
+    "FR-015-AC-2",
+    "FR-018-AC-1",
+    "FR-018-AC-19"
+)]
 pub(super) fn setup_summary(
     report: &SetupReport,
     host: &Observations,
@@ -329,7 +338,8 @@ pub(super) fn setup_summary(
     "FR-005-AC-10",
     "FR-005-AC-17",
     "FR-007-AC-5",
-    "FR-007-AC-16"
+    "FR-007-AC-16",
+    "FR-018-AC-15"
 )]
 pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen {
     let mut screen = Screen::new(

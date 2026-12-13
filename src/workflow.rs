@@ -127,7 +127,13 @@ fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteRep
     })
 }
 /// Detect tools/providers without creating identities or installing packages.
-#[implements("FR-005-AC-1", "FR-005-AC-6", "FR-005-AC-17")]
+#[implements(
+    "FR-005-AC-1",
+    "FR-005-AC-6",
+    "FR-005-AC-17",
+    "FR-018-AC-1",
+    "FR-018-AC-19"
+)]
 pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
     let storage_refusal = session::require_private_storage(ErrorLayer::Session)
         .err()

@@ -31,7 +31,8 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
     "FR-005-AC-13",
     "FR-005-AC-15",
     "FR-012-AC-4",
-    "FR-015-AC-3"
+    "FR-015-AC-3",
+    "FR-018-AC-19"
 )]
 pub fn begin_enrollment(
     root: &Path,

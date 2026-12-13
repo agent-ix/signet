@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Read-only OS observations for FR-018. Never issue a credential or an authorization.
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use crate::openssh::OpenSsh;
@@ -46,6 +47,7 @@ pub enum LocalVerification {
     },
 }
 
+#[implements("FR-018-AC-16")]
 pub(super) fn inspect(_tool: &OpenSsh) -> Option<LocalVerification> {
     #[cfg(windows)]
     return Some(LocalVerification::Windows { hello: hello() });
@@ -59,6 +61,7 @@ pub(super) fn inspect(_tool: &OpenSsh) -> Option<LocalVerification> {
 }
 
 #[cfg(windows)]
+#[implements("FR-018-AC-15", "FR-018-AC-16")]
 fn hello() -> Probe {
     use std::time::{Duration, Instant};
     use windows::Security::Credentials::UI::UserConsentVerifier;
@@ -84,6 +87,7 @@ fn hello() -> Probe {
 }
 
 #[cfg(windows)]
+#[implements("FR-018-AC-16")]
 fn availability(
     value: windows::Security::Credentials::UI::UserConsentVerifierAvailability,
 ) -> Probe {
@@ -99,6 +103,7 @@ fn availability(
 }
 
 #[cfg(target_os = "linux")]
+#[implements("FR-018-AC-16")]
 fn tpm() -> Probe {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata("/dev/tpmrm0") {
@@ -109,6 +114,7 @@ fn tpm() -> Probe {
 }
 
 #[cfg(target_os = "linux")]
+#[implements("FR-018-AC-16")]
 fn fingerprint(tool: &OpenSsh) -> Probe {
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -137,6 +143,7 @@ fn fingerprint(tool: &OpenSsh) -> Probe {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[implements("FR-018-AC-16")]
 fn readers(bytes: &[u8]) -> Probe {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]

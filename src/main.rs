@@ -339,6 +339,7 @@ fn oversized(message: &'static str) -> Error {
 fn unencodable(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
 }
+#[implements("FR-006-AC-3", "FR-018-AC-18")]
 fn user_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     config::xdg::honour_override(std::env::var_os(var).as_deref())

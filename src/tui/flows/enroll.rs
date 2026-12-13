@@ -49,7 +49,7 @@ const ROUTES: [Method; 6] = [
     ),
 ];
 
-#[implements("FR-007-AC-16")]
+#[implements("FR-007-AC-16", "FR-018-AC-15")]
 fn methods(host: Platform) -> Vec<Method> {
     ROUTES
         .into_iter()
@@ -138,7 +138,13 @@ impl Draft for Setup {
     fn submit(&self) -> &'static str {
         "Review setup"
     }
-    #[implements("FR-007-AC-5", "FR-005-AC-17", "FR-007-AC-4")]
+    #[implements(
+        "FR-007-AC-5",
+        "FR-005-AC-17",
+        "FR-007-AC-4",
+        "FR-018-AC-15",
+        "FR-018-AC-19"
+    )]
     fn fields(&mut self) -> Vec<Field<'_>> {
         let selected = self.selected();
         let hint = match selected.mode {
@@ -264,7 +270,7 @@ impl Draft for Setup {
         ));
         rows
     }
-    #[implements("FR-007-AC-10", "FR-005-AC-6")]
+    #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-19")]
     fn blocked(&self) -> Option<String> {
         if let Some(reason) = &self.report.storage_refusal {
             return Some(reason.message.clone());

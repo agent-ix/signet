@@ -100,7 +100,7 @@ pub fn classify_provider(exit: Option<i32>, stdout: &[u8]) -> ProviderAnswer {
 
 /// Whether the helper's answer to an unknown option shows that the program and
 /// its libraries load: its usage line and exit 1.
-#[implements("FR-005-AC-9")]
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
 pub fn classify_helper(exit: Option<i32>, stderr: &[u8]) -> bool {
     exit == Some(1)
         && String::from_utf8_lossy(stderr).lines().any(|line| {
@@ -117,11 +117,12 @@ pub fn classify_helper(exit: Option<i32>, stderr: &[u8]) -> bool {
 }
 
 /// The helper of the installation holding `keygen`, if it has one.
-#[implements("FR-005-AC-9")]
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
 pub fn find_helper(keygen: &Path) -> Option<PathBuf> {
     installation_helper(keygen, std::env::consts::EXE_SUFFIX)
 }
 
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
 fn installation_helper(keygen: &Path, suffix: &str) -> Option<PathBuf> {
     let directory = keygen.parent()?;
     if suffix == ".exe" {

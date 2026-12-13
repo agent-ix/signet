@@ -183,7 +183,13 @@ pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Scr
         MenuAction::Exit => Err(FlowError::Back),
     }
 }
-#[implements("FR-005-AC-6", "FR-007-AC-5", "FR-007-AC-10", "FR-007-AC-16")]
+#[implements(
+    "FR-005-AC-6",
+    "FR-007-AC-5",
+    "FR-007-AC-10",
+    "FR-007-AC-16",
+    "FR-018-AC-19"
+)]
 fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Setup)?;
     let tool = view.selected.tool()?;

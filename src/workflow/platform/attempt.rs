@@ -3,7 +3,7 @@
 
 //! Executable qualification model for FR-018-AC-17. The durable signing machine
 //! owns all real tickets. This model exercises the callback protocol in isolation.
-use ix_trace_rs::trace;
+use ix_trace_rs::{implements, trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 enum State {
@@ -59,6 +59,7 @@ struct Attempt(State);
 
 impl Attempt {
     /// Only an accepted event may produce its effect. There is no reset event.
+    #[implements("FR-018-AC-17")]
     fn apply(&mut self, event: Event, f: &Facts) -> Option<Event> {
         let current = f.begin_saved && f.selection_current && f.live;
         let admitted = current && f.companion_verified;

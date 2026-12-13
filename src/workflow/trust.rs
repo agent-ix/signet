@@ -100,7 +100,7 @@ pub struct TrustPreview {
 }
 
 /// What a mode requires of a signature, and what no signature establishes.
-#[implements("FR-014-AC-5")]
+#[implements("FR-014-AC-5", "FR-018-AC-12")]
 fn promise(role: KeyRole, mode: SignerMode) -> String {
     let flags = required_flags(role, mode);
     let required = match (flags.user_present, flags.user_verified) {
