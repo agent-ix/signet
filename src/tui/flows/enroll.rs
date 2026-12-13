@@ -100,7 +100,7 @@ impl Setup {
         }
         chosen
     }
-    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10")]
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10", "FR-018-AC-3")]
     fn routes(&self) -> Vec<(&'static str, Option<&workflow::RouteReport>)> {
         let selected = self.selected();
         let mut keys = Vec::new();
@@ -127,6 +127,7 @@ impl Setup {
     }
 }
 impl Draft for Setup {
+    #[implements("FR-018-AC-2")]
     fn choice_changed(&mut self, field: usize) {
         if field == 0 {
             self.hybrid = 0;
@@ -147,6 +148,7 @@ impl Draft for Setup {
         "FR-007-AC-5",
         "FR-005-AC-17",
         "FR-007-AC-4",
+        "FR-018-AC-2",
         "FR-018-AC-15",
         "FR-018-AC-19"
     )]
@@ -239,7 +241,7 @@ impl Draft for Setup {
         }
         rows
     }
-    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5")]
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
     fn summary(&self) -> Vec<Section> {
         let selected = self.selected();
         let mut rows = vec![Section::Heading("YOUR SETUP".into())];
@@ -289,7 +291,7 @@ impl Draft for Setup {
         ));
         rows
     }
-    #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-19")]
+    #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-3", "FR-018-AC-19")]
     fn blocked(&self) -> Option<String> {
         if let Some(reason) = &self.report.storage_refusal {
             return Some(reason.message.clone());

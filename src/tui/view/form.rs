@@ -142,7 +142,7 @@ pub(in crate::tui) struct Editor {
 }
 
 impl Editor {
-    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7", "FR-018-AC-2")]
     pub(in crate::tui) fn key(
         &mut self,
         draft: &mut impl Draft,

@@ -89,7 +89,7 @@ impl EnrollmentPlan {
     }
     /// What an operator is told before this plan is enrolled: each key's type
     /// and tier, and the limits of a platform P-256 primary.
-    #[implements("FR-005-AC-17")]
+    #[implements("FR-005-AC-17", "FR-018-AC-2")]
     pub fn statement(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for choice in self.keys.iter() {

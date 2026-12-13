@@ -223,6 +223,7 @@ impl ChildOutcome {
     }
 }
 
+#[implements("NFR-001-AC-2", "FR-018-AC-5")]
 fn controlling_terminal() -> Option<std::fs::File> {
     #[cfg(unix)]
     return std::fs::OpenOptions::new()
