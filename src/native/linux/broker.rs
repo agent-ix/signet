@@ -59,12 +59,14 @@ fn account(bus: &Connection, peer: UCred) -> Checked<(Object, String)> {
     }
     Ok((path, name))
 }
+#[implements("FR-018-AC-8")]
 fn owner(bus: &Connection) -> Checked<String> {
     let (name,): (String,) = bus
         .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", CALL)
         .method_call("org.freedesktop.DBus", "GetNameOwner", (SERVICE,))?;
     Ok(name)
 }
+#[implements("FR-018-AC-8")]
 fn connected() -> bool {
     matches!(
         rustix::net::recv(

@@ -261,7 +261,7 @@ pub(crate) fn require_local_terminal() -> Result<()> {
 
 /// Run one child with the inherited terminal, relaying its stderr byte for byte
 /// to `relay`, until it ends or `deadline` passes.
-#[implements("NFR-001-AC-2", "NFR-001-AC-3")]
+#[implements("NFR-001-AC-2", "NFR-001-AC-3", "FR-018-AC-5")]
 pub(crate) fn run(
     mut command: Command,
     deadline: Instant,

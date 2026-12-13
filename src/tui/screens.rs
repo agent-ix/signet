@@ -474,7 +474,7 @@ pub(super) fn prompt(
     write().map_err(super::owner::terminal_error)
 }
 
-#[implements("FR-007-AC-3", "FR-007-AC-4")]
+#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-018-AC-15")]
 pub(super) fn prompt_heading(action: &str, summary: &SessionSummary, mode: SignerMode) -> String {
     let key = summary
         .role
@@ -724,7 +724,7 @@ const HANDOFF_NOTE: &str =
      Touch is a separate physical action.";
 
 /// What the operator confirms before any key of the plan is created.
-#[implements("FR-005-AC-17", "FR-007-AC-5")]
+#[implements("FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
 pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
     let mut sections = vec![field("Signer name", plan.principal())];
     sections.extend(plan.statement().into_iter().map(Section::Text));

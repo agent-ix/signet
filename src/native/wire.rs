@@ -51,6 +51,7 @@ pub(super) fn public(point: &[u8], hello: bool) -> Result<Vec<u8>> {
     }
     Ok(blob)
 }
+#[implements("FR-018-AC-6")]
 pub(super) fn line(point: &[u8], hello: bool) -> Result<Vec<u8>> {
     let blob = public(point, hello)?;
     let name = std::str::from_utf8(take(&mut blob.as_slice())?).map_err(|_| invalid())?;
@@ -71,6 +72,7 @@ fn header(data: &mut Vec<u8>, namespace: &str) -> Result<()> {
     field(data, b"sha512")
 }
 
+#[implements("FR-018-AC-10")]
 pub(super) fn client(action: &str, challenge: &[u8]) -> Vec<u8> {
     format!(r#"{{"type":"webauthn.{action}","challenge":"{}","origin":"{ORIGIN}","crossOrigin":false}}"#, URL_SAFE_NO_PAD.encode(challenge)).into_bytes()
 }

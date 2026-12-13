@@ -216,7 +216,8 @@ fn import_step(session: &mut Session, tool: &OpenSsh, policy: &LocalPolicy) -> R
     "FR-012-AC-6",
     "FR-015-AC-3",
     "NFR-001-AC-2",
-    "NFR-001-AC-3"
+    "NFR-001-AC-3",
+    "FR-018-AC-6"
 )]
 pub fn enroll_step(
     session: &mut Session,

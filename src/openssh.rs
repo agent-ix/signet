@@ -432,7 +432,13 @@ impl OpenSsh {
     }
     /// The one command that generates a new key. It is only built: Signet runs
     /// it with the local terminal after saving its checkpoint.
-    #[implements("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-8", "FR-005-AC-12")]
+    #[implements(
+        "FR-005-AC-2",
+        "FR-005-AC-7",
+        "FR-005-AC-8",
+        "FR-005-AC-12",
+        "FR-018-AC-3"
+    )]
     pub fn generation_command(
         &self,
         capability: &SignerCapability,
@@ -481,7 +487,7 @@ impl OpenSsh {
         command
     }
     /// The one command that signs immutable file bytes into a fresh `.sig`.
-    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12")]
+    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12", "FR-018-AC-3")]
     pub fn signing_command(
         &self,
         capability: &SignerCapability,
@@ -641,7 +647,7 @@ impl OpenSsh {
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
-    #[implements("FR-003-AC-5", "FR-011-AC-5")]
+    #[implements("FR-003-AC-5", "FR-011-AC-5", "FR-018-AC-5")]
     pub(crate) fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
         if self.expired(Instant::now()) {
             return Err(Error::new(

@@ -658,7 +658,13 @@ fn trust(settings: &Settings, command: &TrustCommand) -> Result<Output> {
     }
 }
 /// Enroll a new plan, or continue a saved enrollment.
-#[implements("FR-005-AC-17", "FR-006-AC-1", "FR-005-AC-13", "FR-006-AC-11")]
+#[implements(
+    "FR-005-AC-17",
+    "FR-006-AC-1",
+    "FR-005-AC-13",
+    "FR-006-AC-11",
+    "FR-018-AC-2"
+)]
 fn enroll(
     cli: &Cli,
     settings: &Settings,

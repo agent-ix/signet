@@ -65,7 +65,8 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     "FR-007-AC-4",
     "FR-007-AC-6",
     "FR-007-AC-14",
-    "FR-015-AC-8"
+    "FR-015-AC-8",
+    "FR-018-AC-15"
 )]
 pub(super) fn sign(
     view: &mut View<'_, '_>,

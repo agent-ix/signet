@@ -26,6 +26,7 @@ pub(crate) fn interrupted() -> bool {
 static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 static INSTALL: Mutex<()> = Mutex::new(());
 
+#[implements("FR-018-AC-11")]
 fn idle() -> Result<Arc<AtomicBool>> {
     let refused = || {
         Error::new(

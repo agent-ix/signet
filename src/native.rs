@@ -87,6 +87,7 @@ pub(crate) fn reference(
 ) -> Result<()> {
     read(path, mode, principal, public).map(drop)
 }
+#[implements("FR-018-AC-6")]
 fn read(path: &Path, mode: SignerMode, principal: &str, public: &[u8]) -> Result<Reference> {
     let bytes = session::read_private(path, ErrorLayer::Identity)?;
     if bytes.len() > 8192 {
@@ -105,6 +106,7 @@ fn read(path: &Path, mode: SignerMode, principal: &str, public: &[u8]) -> Result
 }
 
 #[cfg(windows)]
+#[implements("FR-018-AC-11")]
 fn hello_error(error: std::io::Error) -> Error {
     match error.raw_os_error().map(|code| code as u32) {
         Some(0x800704c7 | 0x80090036) => Error::new(
@@ -154,6 +156,7 @@ pub(crate) fn enroll(session: &Session, mode: SignerMode, deadline: Instant) -> 
         ErrorLayer::Identity,
     )
 }
+#[implements("FR-018-AC-6")]
 fn create(
     mode: SignerMode,
     _principal: &str,
@@ -227,6 +230,7 @@ pub(crate) fn sign(selection: &SignSelection, payload: &Path, deadline: Instant)
     )
 }
 
+#[implements("FR-018-AC-7")]
 fn invoke(
     key: &Reference,
     _data: &[u8],

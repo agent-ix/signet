@@ -194,6 +194,7 @@ pub enum SignerMode {
 }
 impl SignerMode {
     /// True only for keys created by Signet's platform adapters.
+    #[implements("FR-018-AC-14")]
     pub const fn platform_key(self) -> bool {
         matches!(self, Self::LinuxFingerprint | Self::WindowsHello)
     }
@@ -530,7 +531,7 @@ impl RequiredFlags {
 
 /// The flags a key of this role and enrolled mode must show. A companion
 /// requires none.
-#[implements("FR-003-AC-14")]
+#[implements("FR-003-AC-14", "FR-018-AC-12")]
 pub const fn required_flags(role: KeyRole, mode: SignerMode) -> RequiredFlags {
     let (user_present, user_verified) = match (role, mode) {
         (KeyRole::Companion, _)

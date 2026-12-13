@@ -387,7 +387,13 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.
-#[implements("FR-007-AC-3", "FR-005-AC-16", "FR-012-AC-2", "FR-007-AC-15")]
+#[implements(
+    "FR-007-AC-3",
+    "FR-005-AC-16",
+    "FR-012-AC-2",
+    "FR-007-AC-15",
+    "FR-018-AC-2"
+)]
 pub(super) fn complete(
     view: &mut View<'_, '_>,
     tool: &OpenSsh,

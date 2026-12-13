@@ -253,7 +253,7 @@ fn read_record(directory: &Path, id: Uuid) -> Result<SessionRecord> {
 
 /// A held lock on a session directory itself, so a session whose files are
 /// wrong can still be locked and nothing is created inside it.
-#[implements("FR-004-AC-22", "FR-018-AC-19")]
+#[implements("FR-004-AC-22", "FR-018-AC-19", "FR-018-AC-4")]
 fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
     require_private_storage(ErrorLayer::Session)?;
     let refused = |message| Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message);
@@ -453,7 +453,7 @@ impl Session {
         private_dir(parent, ErrorLayer::Session)
     }
     /// Give the files a child made private modes. Unexpected types refuse.
-    #[implements("NFR-001-AC-1", "FR-012-AC-6")]
+    #[implements("NFR-001-AC-1", "FR-012-AC-6", "FR-018-AC-4")]
     pub(crate) fn seal(&self, paths: &[PathBuf]) -> Result<()> {
         for path in paths {
             let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -491,6 +491,7 @@ fn sync_directory(path: &Path, layer: ErrorLayer) -> Result<()> {
         .map_err(Error::io_at(layer))
 }
 /// One atomic, synced rename.
+#[implements("FR-018-AC-4")]
 fn rename(from: &Path, to: &Path, layer: ErrorLayer) -> Result<()> {
     point(layer)?;
     #[cfg(windows)]
@@ -667,7 +668,7 @@ pub(crate) fn require_private_storage(layer: ErrorLayer) -> Result<()> {
 }
 
 /// Create/check a private directory without relaxing existing permissions.
-#[implements("NFR-001-AC-1", "FR-018-AC-19")]
+#[implements("NFR-001-AC-1", "FR-018-AC-19", "FR-018-AC-4")]
 pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
     require_private_storage(layer)?;
     if !path.exists() {
@@ -692,7 +693,7 @@ pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
     check_private(path, true, layer)
 }
 /// Reject symlinks and insecure existing files/directories before use.
-#[implements("FR-004-AC-6", "NFR-001-AC-1")]
+#[implements("FR-004-AC-6", "NFR-001-AC-1", "FR-018-AC-4")]
 pub fn check_private(path: &Path, directory: bool, layer: ErrorLayer) -> Result<()> {
     let metadata = fs::symlink_metadata(path).map_err(Error::io_at(layer))?;
     if metadata.file_type().is_symlink()
@@ -759,7 +760,7 @@ fn options() -> OpenOptions {
 }
 /// Create a fresh private artifact that appears complete or not at all; never
 /// overwrite an existing key, signature, policy or output.
-#[implements("FR-005-AC-4", "NFR-001-AC-1", "FR-004-AC-17")]
+#[implements("FR-005-AC-4", "NFR-001-AC-1", "FR-004-AC-17", "FR-018-AC-4")]
 pub fn write_new(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
     #[cfg(windows)]
     {
@@ -781,7 +782,7 @@ pub fn write_new(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
     }
 }
 /// Replace only one known session-owned checkpoint using a synced atomic rename.
-#[implements("FR-004-AC-1", "FR-005-AC-4")]
+#[implements("FR-004-AC-1", "FR-005-AC-4", "FR-018-AC-4")]
 pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
@@ -808,6 +809,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> 
 /// Name prefix of a staged file; one remains only if its writer was killed.
 pub(crate) const STAGED_PREFIX: &str = ".signet-staged-";
 /// A synced private temporary file beside its destination.
+#[implements("FR-018-AC-4")]
 fn staged<'p>(
     path: &'p Path,
     bytes: &[u8],
@@ -869,7 +871,7 @@ pub(crate) fn lock_file_shared(path: &Path, layer: ErrorLayer) -> Result<FileLoc
 pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     lock(path, layer, File::try_lock)
 }
-#[implements("FR-004-AC-4", "FR-002-AC-2", "FR-018-AC-19")]
+#[implements("FR-004-AC-4", "FR-002-AC-2", "FR-018-AC-19", "FR-018-AC-4")]
 fn lock(
     path: &Path,
     layer: ErrorLayer,

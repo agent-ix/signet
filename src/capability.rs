@@ -602,7 +602,7 @@ impl OpenSsh {
         Err(reason.refusal(key_type, self.path()))
     }
     /// Observe the key capability of one route afresh.
-    #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11")]
+    #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11", "FR-018-AC-3")]
     pub fn assess(&self, key_type: KeyType, mode: SignerMode) -> Result<Assessment> {
         if mode.platform_key() {
             let reason = if !crate::native::available(mode) {

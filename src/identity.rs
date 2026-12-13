@@ -52,7 +52,7 @@ pub(crate) fn canonical_line(principal: &str, type_name: &str, key: &str) -> Str
 }
 
 /// Check each enrolled key against the files it names.
-#[implements("FR-005-AC-3", "FR-004-AC-3", "FR-015-AC-4")]
+#[implements("FR-005-AC-3", "FR-004-AC-3", "FR-015-AC-4", "FR-018-AC-6")]
 pub(crate) fn check_identity(enrollment: &Enrollment, tool: &OpenSsh) -> Result<()> {
     let refused = |code, message| Error::new(code, ErrorLayer::Identity, message);
     let missing = || {

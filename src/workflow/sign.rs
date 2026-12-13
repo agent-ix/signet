@@ -381,7 +381,8 @@ fn window_left(expires_at: Option<u64>) -> Option<Duration> {
     "FR-012-AC-6",
     "NFR-001-AC-2",
     "NFR-001-AC-3",
-    "FR-015-AC-8"
+    "FR-015-AC-8",
+    "FR-018-AC-7"
 )]
 pub fn sign_step(
     session: &mut Session,
