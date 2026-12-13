@@ -73,6 +73,7 @@ fn timed_out() -> Error {
     )
 }
 
+#[implements("FR-018-AC-11")]
 fn budget_until(deadline: Instant) -> impl Fn() -> Result<Duration> + Copy {
     move || {
         remaining(
@@ -169,7 +170,7 @@ fn hello_error(error: std::io::Error) -> Error {
     }
 }
 
-#[implements("FR-018-AC-6", "FR-018-AC-10")]
+#[implements("FR-018-AC-6", "FR-018-AC-10", "FR-018-AC-11")]
 pub(crate) fn enroll(session: &Session, mode: SignerMode, deadline: Instant) -> Result<()> {
     let principal = &session.record().enrolling()?.principal;
     let budget = budget_until(deadline);
@@ -231,7 +232,7 @@ fn create(
     }
 }
 
-#[implements("FR-018-AC-7", "FR-018-AC-10")]
+#[implements("FR-018-AC-7", "FR-018-AC-10", "FR-018-AC-11")]
 pub(crate) fn sign(selection: &SignSelection, payload: &Path, deadline: Instant) -> Result<()> {
     let data = selection.signing_bytes();
     let request = crate::statement::Request::decode(data)?;

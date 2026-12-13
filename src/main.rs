@@ -414,7 +414,7 @@ fn state_home(
     Ok(home)
 }
 
-#[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12")]
+#[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12", "FR-018-AC-18")]
 fn settings(cli: &Cli) -> Result<Settings> {
     let file = file_config(cli.config.as_deref())?;
     let home = state_home(

@@ -151,7 +151,7 @@ fn checked_input(data: &[u8], principal: &str, point: &[u8]) -> Checked<Vec<u8>>
     Ok(wire::input(data, fields.purpose.namespace())?)
 }
 
-#[implements("FR-018-AC-8", "FR-018-AC-9")]
+#[implements("FR-018-AC-8", "FR-018-AC-9", "FR-018-AC-11")]
 fn handle(request: Operation, peer: UCred) -> Checked<Reply> {
     let bus = Connection::new_system()?;
     let local = account(&bus, peer)?;
