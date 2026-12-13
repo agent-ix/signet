@@ -7,9 +7,18 @@ description: Coverage of terminal workflows, guard invariants and their environm
 
 Run `make tui-harness` to test the terminal in Docker. Run `make fido-harness` for the full Docker suite including these tests, the command line, the core, interrupted writes and the Linux bridge contract. The full run executes the four image-only workflow tests separately after the ordinary library tests.
 
-Run `make tui-proof` with Kani installed to check the Rust terminal state machine symbolically. This is a separate host check. The Docker tests do not require Kani.
+Run `make tui-proof` and `make platform-proof` with Kani installed to check the Rust terminal and attempt state machines symbolically. The Docker tests do not require Kani.
+
+Run `cargo test -j 4 --locked --manifest-path harness/Cargo.toml --test platform_contract -- --test-threads=4` for the device-free broker, TPM and Windows assertion models. These fixtures use deterministic software keys with public seeds. They exercise protocol checks only. Native signing stays disabled until the platform adapters meet ADR-007.
 
 ## What runs through the terminal
+
+The test-only harness enables its five integration targets with `image-tests` in
+Docker. The image runs these tests by default. Host linting compiles all five
+targets, while ordinary host tests leave the image targets disabled. The
+runtime isolation checks remain mandatory even if someone sets the feature
+outside Docker. Use `make tui-harness` for terminal stories and `make fido-harness`
+for all image scenarios.
 
 [Workflow stories](../harness/tests/stories_tui.rs) and [edge cases](../harness/tests/stories_tui/edges.rs) launch the release binary under a pseudo-terminal. They send keys, read rendered frames, wait for prompts and check the saved state or provider calls. The simulated provider runs behind OpenSSH. Some stories use the library or command line to arrange a starting state or independently verify the result.
 

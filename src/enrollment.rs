@@ -108,6 +108,7 @@ impl EnrollmentPlan {
                 && CompanionRule::for_primary(Some(choice.mode()), choice.declared_class())
                     == CompanionRule::Required;
             if platform {
+                lines.push("The declared class proves neither hardware identity nor the verification method.".into());
                 lines.push(format!(
                     "this primary key is tier {tier}: it needs a companion key. Alone it is \
                      incomplete, and a verifier policy may also require a signature stronger \

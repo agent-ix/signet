@@ -54,7 +54,7 @@ jobs:
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 
   licenses:
-    name: License Check
+    name: Dependency policy
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -66,10 +66,8 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - name: cargo deny check licenses
-        run: cargo deny check licenses
-      - name: cargo deny check licenses (harness)
-        run: cargo deny --manifest-path harness/Cargo.toml check licenses
+      - name: Check Signet and harness dependencies
+        run: make deny
 
   fido-harness:
     name: Authenticator Harness

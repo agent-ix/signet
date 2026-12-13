@@ -182,6 +182,35 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[trace("FR-018-AC-3", "FR-018-AC-4", "FR-018-AC-5", "FR-018-AC-19")]
+    fn unqualified_windows_stops_before_storage_or_a_prompt() {
+        use crate::{
+            attempt, enrollment::EnrollmentRoute, identity::LocalPolicy, keys::SignerMode,
+            workflow, ErrorCode,
+        };
+        assert_eq!(
+            attempt::require_local_terminal().unwrap_err().code,
+            ErrorCode::Terminal
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ssh-keygen.exe");
+        std::fs::write(&path, []).unwrap();
+        let tool = OpenSsh::new(&path).unwrap();
+        let root = dir.path().join("sessions");
+        let policy = LocalPolicy::new(&dir.path().join("policy"));
+        let plan = EnrollmentRoute::new(SignerMode::Software)
+            .plan("alice")
+            .unwrap();
+        assert!(matches!(
+            workflow::begin_enrollment(&root, &tool, &plan, &policy, None),
+            Err(error) if error.code == ErrorCode::Unqualified
+        ));
+        assert!(!root.try_exists().unwrap());
+        assert!(!policy.directory().try_exists().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[trace("FR-018-AC-16", "NFR-002-AC-2")]
     fn windows_account_status_is_conservative_for_unknown_values() {
         use windows::Security::Credentials::UI::UserConsentVerifierAvailability as Status;

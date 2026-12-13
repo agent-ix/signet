@@ -116,7 +116,6 @@ fn sign_one(installation: &Path, session: &str) {
 
 /// PM-190, PM-198 and PM-200.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-015-AC-3",
     "FR-015-AC-6",
@@ -183,7 +182,6 @@ fn a_dual_enrollment_publishes_both_keys_and_signs_both_in_order() {
 
 /// PM-194.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-015-AC-5")]
 fn a_companion_without_a_passphrase_is_never_recorded() {
     let installation = Installation::new();
@@ -204,7 +202,6 @@ fn a_companion_without_a_passphrase_is_never_recorded() {
 
 /// PM-196.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-16", "FR-004-AC-25")]
 fn a_failed_primary_generation_keeps_the_recorded_companion() {
     let installation = Installation::new();
@@ -228,7 +225,6 @@ fn a_failed_primary_generation_keeps_the_recorded_companion() {
 
 /// PM-195 and PM-199.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-25", "FR-012-AC-1", "FR-015-AC-3")]
 fn an_enrollment_stopped_after_the_companion_is_continued() {
     if let Some((installation, _)) = step_target() {
@@ -293,7 +289,6 @@ fn an_enrollment_stopped_after_the_companion_is_continued() {
 
 /// PM-202, PM-203, PM-205 and PM-208.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-004-AC-24",
     "FR-015-AC-10",
@@ -408,7 +403,6 @@ fn a_partial_signature_set_yields_nothing_until_it_is_complete() {
 
 /// PM-204.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-15")]
 fn a_window_that_closes_between_the_steps_admits_no_second_signature() {
     if let Some((installation, session)) = step_target() {
@@ -452,7 +446,6 @@ fn a_window_that_closes_between_the_steps_admits_no_second_signature() {
 
 /// PM-206.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-012-AC-6")]
 fn a_wrong_companion_passphrase_is_its_own_failure_class() {
     let installation = dual();
@@ -477,7 +470,6 @@ fn a_wrong_companion_passphrase_is_its_own_failure_class() {
 /// PM-207: a companion-key signature found at the primary step's path. OpenSSH
 /// itself refuses a swapped handle, so the signature is placed and reconciled.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-015-AC-9")]
 fn a_step_signed_by_the_other_enrolled_key_is_refused() {
     if let Some((installation, session)) = step_target() {
@@ -544,7 +536,6 @@ fn a_step_signed_by_the_other_enrolled_key_is_refused() {
 /// A Windows Hello declaration states its tier before any key exists and always
 /// carries a post-quantum companion.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-17", "FR-015-AC-2")]
 fn a_windows_hello_declaration_states_its_tier_and_needs_a_companion() {
     let installation = Installation::new();

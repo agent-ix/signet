@@ -13,6 +13,7 @@ use super::super::view::form::{choice, text, Draft, Field};
 use super::super::view::{Screen, Section, Tone};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
+use crate::capability::KeyCapability;
 use crate::enrollment::EnrollmentRoute;
 use crate::identity::NativeImport;
 use crate::keys::{CompanionRule, KeyType, SignerMode};
@@ -100,18 +101,16 @@ impl Setup {
         chosen
     }
     #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10")]
-    fn routes(&self) -> Vec<(&'static str, &workflow::RouteReport)> {
+    fn routes(&self) -> Vec<(&'static str, Option<&workflow::RouteReport>)> {
         let selected = self.selected();
         let mut keys = Vec::new();
         if selected.companion {
-            if let Some(route) = self
+            let route = self
                 .report
                 .key_types
                 .iter()
-                .find(|r| r.key_type == KeyType::COMPANION)
-            {
-                keys.push(("Companion", route));
-            }
+                .find(|r| r.key_type == KeyType::COMPANION);
+            keys.push(("Companion", route));
         }
         let key_type = selected.key_type.unwrap_or_else(|| selected.key_types()[0]);
         let primary = match selected.mode {
@@ -123,13 +122,19 @@ impl Setup {
                 .iter()
                 .find(|r| r.key_type == key_type),
         };
-        if let Some(route) = primary {
-            keys.push(("Primary", route));
-        }
+        keys.push(("Primary", primary));
         keys
     }
 }
 impl Draft for Setup {
+    fn choice_changed(&mut self, field: usize) {
+        if field == 0 {
+            self.hybrid = 0;
+            self.companion = 0;
+            self.primary = 0;
+            self.native = Default::default();
+        }
+    }
     #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Set up signing"
@@ -239,6 +244,14 @@ impl Draft for Setup {
         let selected = self.selected();
         let mut rows = vec![Section::Heading("YOUR SETUP".into())];
         for (label, route) in self.routes() {
+            let Some(route) = route else {
+                rows.push(screens::status(
+                    label,
+                    "Could not check support",
+                    Tone::Negative,
+                ));
+                continue;
+            };
             rows.push(field(
                 label,
                 format!(
@@ -251,7 +264,13 @@ impl Draft for Setup {
                 rows.push(screens::refusal_section("OpenSSH", reason));
             }
         }
-        if self.blocked().is_none() {
+        if self.blocked().is_some() {
+            rows.push(Section::Note(if self.report.storage_refusal.is_some() {
+                self.report.next_action.into()
+            } else {
+                "Choose a supported signing method. F2 shows the tool details.".into()
+            }));
+        } else {
             rows.push(screens::status(
                 "OpenSSH",
                 "Supports this selection",
@@ -275,11 +294,15 @@ impl Draft for Setup {
         if let Some(reason) = &self.report.storage_refusal {
             return Some(reason.message.clone());
         }
-        self.routes().iter().find_map(|(_, route)| {
-            route
-                .reason
-                .as_ref()
-                .map(|reason| format!("{}/{}: {}", reason.code, reason.layer, reason.message))
+        self.routes().into_iter().find_map(|(role, route)| {
+            if let Some(reason) = route.and_then(|r| r.reason.as_ref()) {
+                return Some(format!(
+                    "{}/{}: {}",
+                    reason.code, reason.layer, reason.message
+                ));
+            }
+            (!matches!(route, Some(r) if r.capability == KeyCapability::Available))
+                .then(|| format!("{role} support unavailable. Check F2 for details."))
         })
     }
     #[implements("FR-007-AC-5")]
@@ -405,6 +428,88 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    fn draft(platform: Platform) -> Setup {
+        let mut report = screens::tests::sample_report();
+        for route in &mut report.key_types {
+            route.capability = KeyCapability::Available;
+            route.reason = None;
+        }
+        Setup {
+            details: screens::setup_details(&report, platform),
+            methods: methods(platform),
+            report,
+            method: 0,
+            hybrid: 0,
+            companion: 0,
+            primary: 0,
+            name: "alice".into(),
+            native: Default::default(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-018-AC-2")]
+    fn switching_method_preserves_only_the_public_name() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode;
+        for host in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let mut draft = draft(host);
+            let mut editor = Editor::default();
+            let mut app = Dashboard::default();
+            for key in [KeyCode::Right, KeyCode::Left] {
+                for _ in 0..draft.methods.len() {
+                    draft.hybrid = 1;
+                    draft.primary = 1;
+                    draft.companion = 1;
+                    draft.native = std::array::from_fn(|_| "previous".to_owned());
+                    let before = draft.method;
+                    editor.key(&mut draft, &mut app, key);
+                    assert_ne!(draft.method, before);
+                    assert!(draft.native.iter().all(String::is_empty));
+                    assert_eq!((draft.hybrid, draft.primary, draft.companion), (0, 0, 0));
+                    assert_eq!(draft.name, "alice");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-6", "FR-018-AC-2", "FR-018-AC-3")]
+    fn missing_and_indeterminate_facts_never_offer_a_different_key() {
+        use KeyCapability::*;
+        for key in [KeyType::COMPANION, KeyType::EcdsaSk] {
+            for capability in [
+                None,
+                Some(Available),
+                Some(Unsupported),
+                Some(NoFidoProvider),
+                Some(Undetermined),
+            ] {
+                let mut draft = draft(Platform::Windows);
+                draft.method = draft.methods.len() - 1;
+                let routes = &mut draft.report.key_types;
+                if let Some(status) = capability {
+                    routes
+                        .iter_mut()
+                        .find(|r| r.key_type == key)
+                        .unwrap()
+                        .capability = status;
+                } else {
+                    routes.retain(|r| r.key_type != key);
+                }
+                assert_eq!(draft.blocked().is_none(), capability == Some(Available));
+                assert_eq!(
+                    draft.selected().declared_class(),
+                    AuthenticatorClass::WindowsHelloTpm
+                );
+                assert!(draft.selected().companion);
+                assert!(draft.details().is_some());
+                draft.method = 0;
+                assert!(draft.blocked().is_none());
+            }
+        }
+    }
 
     #[test]
     #[trace("FR-018-AC-15")]

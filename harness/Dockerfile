@@ -55,8 +55,8 @@ RUN cargo test -j 4 --release --locked --manifest-path helpers/macos/bridge/Carg
      --test abi_contract --no-run
 COPY --chown=harness harness /src/harness
 RUN cargo build -j 4 --release --locked --manifest-path harness/Cargo.toml \
- && cargo test -j 4 --release --locked --manifest-path harness/Cargo.toml --no-run \
+ && cargo test -j 4 --release --locked --manifest-path harness/Cargo.toml --features image-tests --no-run \
  && cp /home/harness/target/release/ssh-keygen-stand-in /opt/signet-harness/bin/ \
  && cp /home/harness/target/release/libsignet_fido_harness.so /opt/signet-harness/lib/
 CMD ["cargo", "test", "-j", "4", "--release", "--frozen", "--manifest-path", "harness/Cargo.toml", \
-     "--", "--include-ignored", "--test-threads=4"]
+     "--features", "image-tests", "--", "--test-threads=4"]

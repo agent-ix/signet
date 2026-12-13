@@ -27,6 +27,13 @@ Staged under [ADR-007](../architecture/ADR-007-linux-windows-signing.md).
 Diagnostics, the existing OpenSSH declaration and model checks are independent
 of native signing qualification. The native routes remain closed until qualified.
 
+Evidence for AC-2 through AC-14 is staged. The current suite exercises shared
+driver behavior, existing declarations, refusal paths and isolated qualification
+models. For AC-4 and AC-5 only refusal on an unqualified Windows host is
+implemented. For AC-8 through AC-10 the protocol doubles test the proposed
+bindings. The [delivery stages](../architecture/ADR-007-linux-windows-signing.md#delivery-order)
+remain the criteria for enabling an actual adapter.
+
 When the operator chooses a qualified platform method, Signet SHALL authorize
 one primary signing attempt for the reviewed request and report only the
 evidence the receiver can verify.

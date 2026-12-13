@@ -11,6 +11,30 @@ publish = false
 # A workspace of its own: nothing here enters the Signet package's lockfile.
 [workspace]
 
+# Image tests must be selected explicitly and verify containment at runtime.
+[features]
+image-tests = []
+
+[[test]]
+name = "core_a"
+required-features = ["image-tests"]
+
+[[test]]
+name = "core_b"
+required-features = ["image-tests"]
+
+[[test]]
+name = "scenarios"
+required-features = ["image-tests"]
+
+[[test]]
+name = "stories"
+required-features = ["image-tests"]
+
+[[test]]
+name = "stories_tui"
+required-features = ["image-tests"]
+
 [lib]
 name = "signet_fido_harness"
 path = "src/lib.rs"
@@ -25,11 +49,11 @@ name = "release-check"
 path = "src/bin/release_check.rs"
 
 [dependencies]
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
 libc = "0.2"
-p256 = { version = "0.13", features = ["ecdsa"] }
-serde = { version = "1.0.229", features = ["derive"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.10.9"
 thiserror = "2.0.20"

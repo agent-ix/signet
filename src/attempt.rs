@@ -3,7 +3,6 @@
 
 //! The one interactive generation or signing child: its terminal, its stderr
 //! relay and failure class, its wait limit and its end.
-use std::fs::OpenOptions;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -225,11 +224,16 @@ impl ChildOutcome {
 }
 
 fn controlling_terminal() -> Option<std::fs::File> {
-    OpenOptions::new()
+    #[cfg(unix)]
+    return std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .ok()
+        .ok();
+    // Until a console and child containment adapter is qualified, there is
+    // no controlling terminal. Never resolve a Unix device path on Windows.
+    #[cfg(not(unix))]
+    None
 }
 
 /// Refuse unless OpenSSH can read secrets from a local terminal with echo off:

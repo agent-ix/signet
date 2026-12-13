@@ -207,7 +207,6 @@ fn response(request: &Request, entries: &[&SignatureEntry]) -> Response {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-6", "FR-005-AC-9", "FR-003-AC-13")]
 fn a_build_with_a_builtin_provider_makes_security_keys_and_ml_dsa_available() {
     assert_contained();
@@ -240,7 +239,6 @@ fn a_build_with_a_builtin_provider_makes_security_keys_and_ml_dsa_available() {
 /// PM-048: native import is refused before any session where the provider is
 /// absent, as it is on every host but macOS.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-7", "FR-005-AC-11", "FR-005-AC-12")]
 fn a_native_plan_is_refused_where_the_native_provider_is_absent() {
     let installation = Installation::new();
@@ -271,7 +269,6 @@ fn a_native_plan_is_refused_where_the_native_provider_is_absent() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-017-AC-9",
     "FR-017-AC-4",
@@ -345,7 +342,6 @@ fn a_dual_set_is_accepted_only_whole_valid_and_of_its_enrolled_types() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-15", "FR-017-AC-3", "FR-015-AC-9", "FR-016-AC-6")]
 fn a_software_p256_key_never_passes_as_a_native_identity() {
     let bench = Bench::new();
@@ -402,7 +398,6 @@ fn a_software_p256_key_never_passes_as_a_native_identity() {
 /// rv2-002 is accepted, and rv2-003, a companion signature alone, is
 /// incomplete for its two enrolled keys.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-001-AC-7", "FR-003-AC-11", "FR-017-AC-9")]
 fn the_post_quantum_golden_signatures_verify() {
     let bench = Bench::new();
@@ -470,7 +465,6 @@ fn the_post_quantum_golden_signatures_verify() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-015-AC-6")]
 fn a_companion_second_signature_verifies_against_its_signer_line_in_its_namespace_only() {
     let bench = Bench::new();

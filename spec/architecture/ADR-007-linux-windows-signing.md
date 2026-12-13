@@ -132,6 +132,25 @@ the required containment or private storage cannot be established.
 
 ## Rust and verification
 
+The device-free qualification tests model an authenticated OS boundary inside
+the harness. Each Linux scan owns an account, reader, unique service owner and
+operation. Only a fresh matching callback in the scanning state can authorize
+the enrolled key and exact input once. A simulated TPM issues a unique nonce,
+checks the broker signature over the nonce, operation, key, digest and expiry,
+and consumes the challenge. Cancellation, expiry or replacement invalidates
+outstanding work. A caller outside the broker has no signing authority.
+
+The Windows double uses a test P-256 key to sign the authenticator data and a
+hash of the client data. The checker compares the platform source, credential,
+RP hash, origin, operation challenge, signing input and both required flags.
+The tests deliberately vary signed claims as well as tampering with finished
+assertions. No test interprets a successful OS dialog as a signature.
+
+These are executable contracts for the proposed routes. The fixtures supply
+OS identity and platform provenance. No mock establishes actual ACL, console,
+broker isolation, WebAuthn or hardware behavior. Passing a traced test does
+not release a route. The real adapters still require the evidence above.
+
 Reuse `SignSelection`, the core admission commit, `WorkTicket<'_>` and
 `CompletionEvidence`. Preserve FR-011's one-key qualification API. Add a narrow
 internal admission path for the selected platform primary. No second journal.

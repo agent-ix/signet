@@ -297,6 +297,12 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-262 | - platform.reject | closed | - | model only | none | RejectionGuard | FR-018-AC-17 | U |
 | PM-263 | - platform.abandon from preparing, pending or checking | closed | - | model only | none | - | FR-018-AC-17 | U |
 | PM-264 | - forbidden event, stale reply or failed guard | unchanged | - | model only | no effect | all | FR-018-AC-17 | U |
+| PM-265 | + fresh local match on the claimed reader | released | - | model only | one broker grant | authenticated active account | FR-018-AC-8 | U |
+| PM-266 | - foreign, stale or cancelled scan | released | - | model only | no grant | scan binding | FR-018-AC-8 | U |
+| PM-267 | + valid signed single-use command | consumed | - | model only | one signature | exact key, operation, nonce, digest and deadline | FR-018-AC-9 | U |
+| PM-268 | - expired, replayed, substituted or absent grant | refused | - | model only | no signature | broker signature | FR-018-AC-9 | U |
+| PM-269 | + verified platform assertion | checked | - | model only | candidate for common checks | credential and request binding | FR-018-AC-10 | U |
+| PM-270 | - wrong assertion context, bad signature or missing flags | refused | - | model only | no candidate | assertion checks | FR-018-AC-10 | U |
 
 ## Attested qualification
 

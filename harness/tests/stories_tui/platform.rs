@@ -112,6 +112,8 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     };
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
+    assert!(row(&screen, &["Signing method"]) < row(&screen, &["Post-quantum"]));
+    assert!(row(&screen, &["Post-quantum"]) < row(&screen, &["Signer name"]));
     row(&screen, &["Post-quantum", "Required"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
@@ -140,6 +142,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
 fn review(view: &mut ViewDriver, existing: Option<&Identity>) {
     configure(view, existing);
     let plan = view.see("Review signer setup");
+    assert!(plan.contains("declared class proves neither"), "{plan}");
     assert!(
         plan.contains("mldsa44-ed25519") && plan.contains("ecdsa-sk"),
         "{plan}"
@@ -302,7 +305,6 @@ fn round_trip(native: bool) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-005-AC-15",
     "FR-007-AC-15",
@@ -317,7 +319,6 @@ fn native_import_dual_signing_and_verifier_handover() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-007-AC-15",
     "FR-014-AC-5",
@@ -325,14 +326,15 @@ fn native_import_dual_signing_and_verifier_handover() {
     "FR-015-AC-10",
     "FR-017-AC-9",
     "NFR-002-AC-1",
-    "FR-018-AC-12"
+    "FR-018-AC-2",
+    "FR-018-AC-12",
+    "FR-018-AC-14"
 )]
 fn windows_hello_declaration_dual_signing_and_verifier_handover() {
     round_trip(false);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-13", "FR-005-AC-15", "FR-015-AC-4", "NFR-002-AC-2")]
 fn native_import_requires_the_selected_handle_type_and_fingerprint_before_generation() {
     let signer = Installation::new();
@@ -397,8 +399,13 @@ fn native_import_requires_the_selected_handle_type_and_fingerprint_before_genera
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-005-AC-14", "FR-005-AC-15", "FR-007-AC-10", "FR-015-AC-3")]
+#[trace(
+    "FR-005-AC-14",
+    "FR-005-AC-15",
+    "FR-007-AC-10",
+    "FR-015-AC-3",
+    "FR-018-AC-6"
+)]
 fn native_public_file_is_rechecked_after_companion_and_recovers_without_another_generation() {
     let signer = Installation::new();
     let real = identity(&signer, "existing", "ecdsa-sk");
@@ -437,12 +444,13 @@ fn native_public_file_is_rechecked_after_companion_and_recovers_without_another_
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-004-AC-21",
     "FR-004-AC-24",
     "FR-015-AC-10",
     "FR-015-AC-3",
+    "FR-018-AC-7",
+    "FR-018-AC-11",
     "NFR-002-AC-7"
 )]
 fn platform_failures_retry_only_the_primary() {
@@ -502,6 +510,7 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     assert_eq!(calls[0].failure, Some(reason));
     let saved = session(&signer, "sign");
     assert_eq!(saved.stage(), Stage::Sign(SignStage::ObservedFailure));
+    let failed_operation = saved.record().operation_id;
     assert!(workflow::response(&saved).is_err());
     let steps = &saved.record().signing().unwrap().steps;
     let first = steps[0].verified.clone().unwrap();
@@ -523,6 +532,7 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     finish(&mut view, &signer.path("response.json"));
     let saved = session(&signer, "sign");
     assert_eq!(saved.stage(), Stage::Sign(SignStage::Verified));
+    assert_ne!(saved.record().operation_id, failed_operation);
     assert_eq!(
         saved.record().signing().unwrap().steps[0].verified.as_ref(),
         Some(&first)
@@ -535,7 +545,6 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-11", "FR-005-AC-7", "NFR-002-AC-2")]
 fn linux_release_refuses_the_same_identity_the_test_child_can_import() {
     let signer = Installation::new();
@@ -708,35 +717,30 @@ fn flag_matrix(choice: DeviceChoice) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn touch_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Touch);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn verified_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Verified);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn no_touch_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::NoTouch);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn native_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Native);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-003-AC-14",
     "FR-015-AC-9",
@@ -749,7 +753,6 @@ fn hello_checks_all_presence_and_verification_combinations() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-16", "FR-015-AC-3", "FR-007-AC-10", "NFR-002-AC-7")]
 fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generation() {
     for (scenario, reason) in [
@@ -805,7 +808,6 @@ fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generatio
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-007-AC-16",
     "FR-007-AC-5",

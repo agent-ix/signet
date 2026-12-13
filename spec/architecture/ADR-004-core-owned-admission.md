@@ -6,6 +6,7 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-004', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-012', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-013', type: realizes_requirement}
+  - {target: 'ix://agent-ix/signet/NFR-002', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-014', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/ADR-001', type: relates_to}
   - {target: 'ix://agent-ix/signet/ADR-003', type: relates_to}
@@ -17,6 +18,16 @@ relationships:
 Accepted.
 
 ## Context
+
+The isolated harness exercises admission and recovery through the same public
+interfaces as an operator. Its separate Cargo workspace owns the stand-in tool
+and fake provider. The image selects the five integration targets with
+`image-tests`. They run as ordinary tests after the runtime containment check.
+Docker supplies no network, host device or capability. Host checks compile those
+targets without executing them and run only device-free tests. No product
+feature selects a fake authenticator. The release check excludes harness
+dependencies and test binaries. Automated results and operator attestations
+remain separate in the [path matrix](../assurance/path-matrix.md).
 
 Two drivers, the command line and the terminal view, share one set of saved operations. Admission decided in each driver lets them disagree, lets a refusal arrive after a durable effect and leaves crash points with no way out. A claim taken from the operator's chosen mode is not evidence, and a signature that verifies cryptographically does not by itself show the human presence the enrolled mode promises.
 

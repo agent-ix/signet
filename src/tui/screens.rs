@@ -740,7 +740,7 @@ pub(super) fn trust_sections(preview: &TrustPreview) -> Vec<Section> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
@@ -755,7 +755,7 @@ mod tests {
         }
     }
 
-    fn sample_report() -> SetupReport {
+    pub(in crate::tui) fn sample_report() -> SetupReport {
         let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
             mode: SignerMode::Software,
             key_type,
