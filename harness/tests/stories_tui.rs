@@ -753,7 +753,8 @@ fn quit(mut view: ViewDriver) {
     "FR-007-AC-12",
     "FR-007-AC-9",
     "FR-007-AC-10",
-    "FR-007-AC-16"
+    "FR-007-AC-16",
+    "FR-018-AC-16"
 )]
 fn us002_setup_reports_each_route_tui() {
     let installation = Installation::new();
@@ -767,6 +768,9 @@ fn us002_setup_reports_each_route_tui() {
     row(&summary, &["✓ YubiKey signing", "Supported"]);
     row(&summary, &["✓ OpenSSH", "10.6p2"]);
     row(&summary, &["✓ FIDO provider", "helper working"]);
+    row(&summary, &["Fingerprint", "Could not check"]);
+    row(&summary, &["Fingerprint key", "Native signing unavailable"]);
+    row(&summary, &["TPM", "Not detected"]);
     row(&summary, &["Using", text(&installation.keygen())]);
     assert!(
         summary.contains("LINUX") && !summary.contains("USB connected"),

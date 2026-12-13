@@ -27,6 +27,7 @@ mod enroll;
 pub(crate) mod guards;
 mod offer;
 mod output;
+mod platform;
 mod publish;
 mod receive;
 mod recover;
@@ -41,6 +42,7 @@ pub use offer::{
     NextStep, PolicyOverview, Prompts,
 };
 pub use output::FreshOutput;
+pub use platform::{LocalVerification, Probe};
 pub use publish::publish_enrollment;
 pub use receive::{receive, Receipt, Receiving};
 pub use recover::{reconcile, Reconciled};
@@ -82,6 +84,12 @@ pub struct RouteReport {
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
 pub struct SetupReport {
+    /// Host-level refusal independent of the selected tool's capabilities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_refusal: Option<Refusal>,
+    /// Read-only system availability. This grants no signing authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_verification: Option<LocalVerification>,
     /// Exact selected executable.
     pub keygen: PathBuf,
     /// Sibling ssh version.
@@ -121,6 +129,15 @@ fn route(tool: &OpenSsh, key_type: KeyType, mode: SignerMode) -> Result<RouteRep
 /// Detect tools/providers without creating identities or installing packages.
 #[implements("FR-005-AC-1", "FR-005-AC-6", "FR-005-AC-17")]
 pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
+    let storage_refusal = session::require_private_storage(ErrorLayer::Session)
+        .err()
+        .as_ref()
+        .map(Refusal::from);
+    let next_action = if storage_refusal.is_some() {
+        "Use a supported host to set up signing. You can check this computer’s capabilities here."
+    } else {
+        "Enroll one signer. Local file passphrase protects the handle; FIDO PIN/biometric verifies you; touch establishes presence."
+    };
     let key_types = REPORTED_KEY_TYPES
         .into_iter()
         .map(|key_type| {
@@ -133,6 +150,8 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(SetupReport {
+        storage_refusal,
+        local_verification: platform::inspect(tool),
         keygen: tool.path().to_owned(),
         openssh_version: tool.version()?,
         software: route(tool, KeyType::Ed25519, SignerMode::Software)?,
@@ -140,7 +159,7 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
         macos_native: route(tool, KeyType::EcdsaSk, SignerMode::MacosNative)?,
         macos_native_requires: NATIVE_REQUIRES,
         trusted_display: false,
-        next_action: "Enroll one signer. Local file passphrase protects the handle; FIDO PIN/biometric verifies you; touch establishes presence.",
+        next_action,
     })
 }
 #[implements("FR-004-AC-1", "FR-010-AC-2", "FR-010-AC-3")]

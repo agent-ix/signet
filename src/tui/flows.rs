@@ -193,8 +193,14 @@ fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let (local, next) = screens::overview(&view.selected.policy);
     view.app.selected = next.index();
     let mut details = screens::setup_details(&report, host.platform);
-    let summary = if local.kind == ScreenKind::Error {
-        details.sections.splice(..0, local.sections);
+    let policy_error = local.kind == ScreenKind::Error;
+    let mut local_sections = local.sections;
+    if policy_error {
+        details.sections.splice(..0, local_sections.drain(..));
+    }
+    let summary = if report.storage_refusal.is_some() {
+        vec![Section::Text(report.next_action.into())]
+    } else if policy_error {
         vec![
             screens::status("Local policy", "Needs attention", Tone::Negative),
             Section::Text("Press F2 to see what needs repair.".into()),
@@ -205,7 +211,7 @@ fn setup(view: &mut View<'_, '_>) -> FlowResult<Screen> {
             Section::Text("Choose Set up signing or Trust a signer.".into()),
         ]
     } else {
-        local.sections
+        local_sections
     };
     let mut refusals = Vec::new();
     for (_, offer) in workflow::home_offers(&view.selected.policy) {

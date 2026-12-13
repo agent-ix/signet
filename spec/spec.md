@@ -18,6 +18,8 @@ One shared definition of signing statements, verification evidence and resumable
 
 Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existing native Mac identities, key types recorded as data, signature sets of a primary key and an optional post-quantum companion, receiver verifier policy with graded verdicts and re-evaluation, local trust, durable sessions and CLI/TUI. A [macOS qualification boundary](functional/FR-009-macos-qualification.md) exposes common preparation through a generated C ABI and Swift client while refusing native signing.
 
+Read-only Windows Hello and Linux fingerprint diagnostics, verified OpenSSH declarations and the [platform attempt model](objects/signet-platform-attempt-machine.md) are the first stage of [platform signing](functional/FR-018-platform-signing.md). The [platform decision](architecture/ADR-007-linux-windows-signing.md) separates this from enabling a native signing credential.
+
 ### 2.2 Out of Scope
 
 Trusted signing time and grading by signing time, hardware attestation of a key's class, Unqualified OS prompt budgets and trusted-display helpers, automatic native identity creation, destructive hardware cleanup, GitHub account changes, App Attest, network routing and Windows hardware. EA migration and Windows verification qualification remain tracked in EA-201; helper prompt measurements remain EA-199 work.

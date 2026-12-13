@@ -40,6 +40,7 @@ pub fn begin_enrollment(
     policy: &LocalPolicy,
     native: Option<&NativeImport<'_>>,
 ) -> Result<Session> {
+    crate::session::require_private_storage(ErrorLayer::Session)?;
     create_enrollment(
         root,
         tool,

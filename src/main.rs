@@ -339,6 +339,11 @@ fn oversized(message: &'static str) -> Error {
 fn unencodable(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
 }
+fn user_home() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    config::xdg::honour_override(std::env::var_os(var).as_deref())
+}
+
 /// Only discover settings in an absolute user home, never the current directory.
 #[implements("FR-006-AC-3", "FR-007-AC-12")]
 fn file_config(named: Option<&Path>) -> Result<FileConfig> {
@@ -346,8 +351,7 @@ fn file_config(named: Option<&Path>) -> Result<FileConfig> {
     let path = if let Some(path) = named {
         path
     } else {
-        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let Some(home) = config::xdg::honour_override(std::env::var_os(var).as_deref()) else {
+        let Some(home) = user_home() else {
             return Ok(FileConfig::default());
         };
         default = home.join(".ix/signet/config.json");
@@ -387,8 +391,7 @@ fn file_config(named: Option<&Path>) -> Result<FileConfig> {
 #[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12")]
 fn settings(cli: &Cli) -> Result<Settings> {
     let file = file_config(cli.config.as_deref())?;
-    let default_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
+    let default_home = user_home()
         .map(|p| p.join(".signet"))
         .unwrap_or_else(|| PathBuf::from(".signet"));
     let home = config::resolve(

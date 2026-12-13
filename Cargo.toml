@@ -21,7 +21,7 @@ required-features = ["cli"]
 [features]
 default = ["cli"]
 policy = ["dep:serde_json", "dep:serde_jcs", "dep:sha2"]
-runtime = ["policy", "dep:thiserror", "dep:uuid", "dep:tempfile", "dep:rustix", "dep:sysinfo"]
+runtime = ["policy", "dep:thiserror", "dep:uuid", "dep:tempfile", "dep:rustix", "dep:sysinfo", "dep:windows", "dep:windows-future"]
 cli = ["runtime", "dep:ix-cli-kit", "dep:clap", "dep:ratatui", "dep:crossterm", "dep:signal-hook"]
 
 [[test]]
@@ -100,6 +100,10 @@ clap = { version = "4.6", features = ["derive"], optional = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"], optional = true }
 crossterm = { version = "0.29", optional = true }
 signal-hook = { version = "0.3.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Security_Credentials_UI"], optional = true }
+windows-future = { version = "0.3.2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["process", "termios"], optional = true }

@@ -104,7 +104,7 @@ pub struct TrustPreview {
 fn promise(role: KeyRole, mode: SignerMode) -> String {
     let flags = required_flags(role, mode);
     let required = match (flags.user_present, flags.user_verified) {
-        (true, true) => "user presence (a touch) and user verification (PIN or biometric)",
+        (true, true) => "user presence and verification. The signature does not identify the method (PIN, fingerprint or face)",
         (true, false) => "user presence (a touch); not user verification",
         (false, true) => "user verification (PIN or biometric); not a touch",
         (false, false) => "no user presence and no user verification",
@@ -263,4 +263,23 @@ pub fn import_trust(
         policy.trusted_files(&checked.public, true)?;
     }
     Ok(checked.preview(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-014-AC-5", "FR-018-AC-12", "FR-018-AC-15")]
+    fn verified_presence_never_identifies_the_gesture_or_attests_the_device() {
+        let verified = promise(KeyRole::Primary, SignerMode::YubikeyUv);
+        assert!(verified.contains("requires user presence and verification"));
+        assert!(verified.contains("does not identify the method (PIN, fingerprint or face)"));
+        assert!(verified.contains("nothing attests the hardware, who acted or what was displayed"));
+
+        let legacy = promise(KeyRole::Primary, SignerMode::YubikeyTouch);
+        assert!(legacy.contains("not user verification"));
+        assert!(!legacy.contains("requires user presence and verification"));
+    }
 }

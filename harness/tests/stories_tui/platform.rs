@@ -191,7 +191,7 @@ fn enroll(signer: &Installation, view: &mut ViewDriver, existing: Option<&Identi
             AuthenticatorClass::MacosSeBiometric
         );
     } else {
-        assert_eq!(primary.public.mode, SignerMode::YubikeyTouch);
+        assert_eq!(primary.public.mode, SignerMode::YubikeyUv);
         assert_eq!(
             primary.public.declared_class,
             AuthenticatorClass::WindowsHelloTpm
@@ -235,18 +235,18 @@ fn round_trip(native: bool) {
     let before = signer.journal().len();
     sign_companion(&signer, &mut view, "platform");
     assert_eq!(signer.journal().len(), before);
-    // A simulated platform confirmation, independent of a typed PIN.
+    // The Windows declaration uses verified OpenSSH, which owns its PIN prompt.
     signer.script(&Scenario {
         reported_flags: Some(0x05),
         ..Scenario::default()
     });
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     let response = signer.path("response.json");
     finish(&mut view, &response);
     let calls = signer.calls_since(before);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].operation, Operation::Sign);
-    assert!(!calls[0].pin_given);
+    assert_eq!(calls[0].pin_given, !native);
     assert_eq!(calls[0].reported_flags, Some(5));
     quit(view);
     // The verifier always runs the shipping binary in a separate home.
@@ -258,7 +258,7 @@ fn round_trip(native: bool) {
     menu(&mut view, TRUST);
     view.step("Enrollment file", &typed(text(&public)));
     view.step(FINGERPRINT_FIELD, &typed(&key.fingerprint));
-    let (mode, class) = if native { (4, 2) } else { (1, 3) };
+    let (mode, class) = if native { (4, 2) } else { (2, 3) };
     view.send(&format!(
         "{}\r{}\r{RIGHT}\r",
         RIGHT.repeat(mode),
@@ -276,6 +276,11 @@ fn round_trip(native: bool) {
     assert!(primary.contains(&key.fingerprint) && primary.contains("ecdsa-sk (classical_256)"));
     row(primary, &["Mode", key.mode.as_str()]);
     row(primary, &["Declared class", key.declared_class.as_str()]);
+    if !native {
+        let text = primary.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("does not identify the method"), "{text}");
+        assert!(text.contains("nothing attests"), "{text}");
+    }
     assert!(!receiver.path("home/policy/enrollment.json").exists());
     view.send(ENTER);
     view.see("Signer trusted");
@@ -319,7 +324,8 @@ fn native_import_dual_signing_and_verifier_handover() {
     "FR-014-AC-2",
     "FR-015-AC-10",
     "FR-017-AC-9",
-    "NFR-002-AC-1"
+    "NFR-002-AC-1",
+    "FR-018-AC-12"
 )]
 fn windows_hello_declaration_dual_signing_and_verifier_handover() {
     round_trip(false);
@@ -489,7 +495,7 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     sign_companion(&signer, &mut view, "failed");
     signer.script(&scenario);
     let before = signer.journal().len();
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     view.see("Operation needs attention");
     let calls = signer.calls_since(before);
     assert_eq!(calls.len(), 1);
@@ -513,7 +519,7 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     menu(&mut view, SIGN);
     view.step("Choose what to sign", &down(1));
     view.see("Primary key");
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     finish(&mut view, &signer.path("response.json"));
     let saved = session(&signer, "sign");
     assert_eq!(saved.stage(), Stage::Sign(SignStage::Verified));
@@ -651,14 +657,15 @@ fn flag_matrix(choice: DeviceChoice) {
             reported_flags: Some(byte),
             ..Scenario::default()
         });
-        let pin = matches!(choice, Verified);
-        sign_step(
-            &mut view,
-            pin.then_some(("Enter PIN for ED25519-SK key", PIN)),
-        );
+        let prompt = match choice {
+            Verified => Some(("Enter PIN for ED25519-SK key", PIN)),
+            Hello => Some(("Enter PIN for ECDSA-SK key", PIN)),
+            Touch | Native | NoTouch => None,
+        };
+        sign_step(&mut view, prompt);
         let accepted = match choice {
-            Touch | Native | Hello => up,
-            Verified => up && uv,
+            Touch | Native => up,
+            Verified | Hello => up && uv,
             NoTouch => true,
         };
         let response = signer.path("response.json");
@@ -694,7 +701,7 @@ fn flag_matrix(choice: DeviceChoice) {
         let calls = signer.calls_since(before);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].operation, Operation::Sign);
-        assert_eq!(calls[0].pin_given, pin);
+        assert_eq!(calls[0].pin_given, prompt.is_some());
         assert_eq!(calls[0].reported_flags, Some(byte));
         quit(view);
     }
@@ -730,7 +737,13 @@ fn native_checks_all_presence_and_verification_combinations() {
 
 #[test]
 #[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
+#[trace(
+    "FR-003-AC-14",
+    "FR-015-AC-9",
+    "FR-017-AC-4",
+    "NFR-002-AC-7",
+    "FR-018-AC-15"
+)]
 fn hello_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Hello);
 }
@@ -793,7 +806,15 @@ fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generatio
 
 #[test]
 #[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-007-AC-16", "FR-007-AC-5", "FR-015-AC-2", "NFR-002-AC-2")]
+#[trace(
+    "FR-007-AC-16",
+    "FR-007-AC-5",
+    "FR-015-AC-2",
+    "NFR-002-AC-2",
+    "FR-018-AC-1",
+    "FR-018-AC-15",
+    "FR-018-AC-19"
+)]
 fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
     for (native, label, method, hidden) in [
         (true, "macOS identity", "macOS · import", "Windows Hello"),
@@ -810,7 +831,12 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
             assert!(!screen.contains("FIDO advertised"), "{screen}");
         }
         row(&screen, &["✓ FIDO provider", "helper working"]);
-        row(&screen, &[label, "Supported with a companion"]);
+        if native {
+            row(&screen, &[label, "Supported with a companion"]);
+        } else {
+            row(&screen, &[label, "Could not check"]);
+            row(&screen, &["Hello signing", "Native signing unavailable"]);
+        }
         assert!(!screen.contains(hidden), "{screen}");
         view.send(DETAILS);
         let details = view.see("UNAVAILABLE ACTIONS");
@@ -818,6 +844,10 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
         menu(&mut view, ENROLL);
         view.step("Signing method", "\x1b[D");
         let last = view.see(method);
+        if !native {
+            assert!(last.contains("Windows Hello declaration"), "{last}");
+            assert!(last.contains("never in OpenSSH"), "{last}");
+        }
         row(&last, &["Post-quantum", "Required"]);
         assert_eq!(last.contains("CTK reference"), native);
         assert!(!last.contains(hidden));

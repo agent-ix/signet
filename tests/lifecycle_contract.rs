@@ -8,13 +8,19 @@ mod common;
 
 #[cfg(unix)]
 use common::Fixture;
+#[cfg(unix)]
 use ix_signet::enrollment::PublicEnrollment;
+#[cfg(unix)]
 use ix_signet::identity::LocalPolicy;
+#[cfg(unix)]
+use ix_signet::session::{self, HomeOperation};
 use ix_signet::session::{
-    self, enroll_next, next_action, offered, sign_next, EnrollEvent, EnrollStage, HomeOperation,
-    Operation, SignEvent, SignStage, Stage,
+    enroll_next, next_action, offered, sign_next, EnrollEvent, EnrollStage, Operation, SignEvent,
+    SignStage, Stage,
 };
+#[cfg(unix)]
 use ix_signet::statement::{Profile, Request};
+#[cfg(unix)]
 use ix_signet::{workflow, ErrorCode, ErrorLayer};
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;

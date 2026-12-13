@@ -41,6 +41,11 @@ When an operator configures a signer, Signet SHALL detect prerequisites and bind
 | FR-005-AC-16 | A failed, interrupted or timed-out generation is never retried: the session is reconciled or archived, and a further key needs a new enrollment. | Test |
 | FR-005-AC-17 | The setup report, the command-line enrollment preflight and the terminal enrollment flow state, for every key of a route, its key type and Tier. Choosing macos_native, or declaring macos_se_biometric or windows_hello_tpm, states tier classical_256, that the key needs a companion, that without the companion's signature a set grades incomplete and that a verifier policy may also require a signature stronger than 256 bits. | Test |
 
+On Windows the helper search in FR-005-AC-9 checks the selected executable's
+directory first. Prefix-relative locations apply only below a bin installation.
+The usage name may include the Windows executable suffix. See
+[FR-018](FR-018-platform-signing.md).
+
 ## Dependencies
 
 [Operator need](../usecase/US-001-signing.md); OpenSSH and the shared Signet statement/session types.

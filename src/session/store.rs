@@ -254,6 +254,7 @@ fn read_record(directory: &Path, id: Uuid) -> Result<SessionRecord> {
 /// A held lock on a session directory itself, so a session whose files are
 /// wrong can still be locked and nothing is created inside it.
 fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
+    require_private_storage(ErrorLayer::Session)?;
     let refused = |message| Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message);
     let metadata = fs::symlink_metadata(path).map_err(|_| refused("no such session"))?;
     if !metadata.is_dir() {
@@ -273,29 +274,28 @@ fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
         )
     })?;
     let lock = FileLock(file);
+    #[cfg(unix)]
     check_still_named(&lock, path)?;
     Ok(lock)
 }
 
 /// After locking, the path must still name the locked directory: an archive may
 /// have moved it between opening and locking.
+#[cfg(unix)]
 #[implements("FR-004-AC-22")]
 fn check_still_named(lock: &FileLock, path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let moved = || {
-            Error::new(
-                ErrorCode::Interrupted,
-                ErrorLayer::Session,
-                "session was archived while it was being opened",
-            )
-        };
-        let locked = lock.0.metadata().map_err(|_| moved())?;
-        let named = fs::symlink_metadata(path).map_err(|_| moved())?;
-        if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
-            return Err(moved());
-        }
+    use std::os::unix::fs::MetadataExt;
+    let moved = || {
+        Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Session,
+            "session was archived while it was being opened",
+        )
+    };
+    let locked = lock.0.metadata().map_err(|_| moved())?;
+    let named = fs::symlink_metadata(path).map_err(|_| moved())?;
+    if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
+        return Err(moved());
     }
     Ok(())
 }
@@ -623,9 +623,23 @@ fn check_archivable(directory: &Path, record: &SessionRecord) -> Result<()> {
     Ok(())
 }
 
+/// Check the host before even creating the first private directory.
+pub(crate) fn require_private_storage(layer: ErrorLayer) -> Result<()> {
+    if cfg!(unix) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorCode::Unqualified,
+            layer,
+            "private storage ACL qualification is pending on this platform",
+        ))
+    }
+}
+
 /// Create/check a private directory without relaxing existing permissions.
 #[implements("NFR-001-AC-1")]
 pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
+    require_private_storage(layer)?;
     if !path.exists() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -664,16 +678,7 @@ pub fn check_private(path: &Path, directory: bool, layer: ErrorLayer) -> Result<
             ));
         }
     }
-    #[cfg(not(unix))]
-    {
-        return Err(Error::new(
-            ErrorCode::Unqualified,
-            layer,
-            "private storage ACL qualification is pending on this platform",
-        ));
-    }
-    #[allow(unreachable_code)]
-    Ok(())
+    require_private_storage(layer)
 }
 /// Read a bounded private public-data artifact, never a private key handle.
 pub fn read_private(path: &Path, layer: ErrorLayer) -> Result<Vec<u8>> {
@@ -799,6 +804,7 @@ fn lock(
     layer: ErrorLayer,
     take: fn(&File) -> std::result::Result<(), std::fs::TryLockError>,
 ) -> Result<FileLock> {
+    require_private_storage(layer)?;
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
     }
@@ -822,6 +828,28 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[trace("FR-018-AC-19")]
+    fn unqualified_private_storage_leaves_no_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("private");
+        let error = private_dir(&path, ErrorLayer::Session).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unqualified);
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(
+            lock_directory(parent.path(), true).unwrap_err().code,
+            ErrorCode::Unqualified
+        );
+        for take in [lock_file, lock_file_shared] {
+            assert_eq!(
+                take(&path, ErrorLayer::Session).unwrap_err().code,
+                ErrorCode::Unqualified
+            );
+            assert!(!path.try_exists().unwrap());
+        }
+    }
 
     /// PM-246: a process that opened the directory before an archive moved it,
     /// and locks it afterwards, is refused.

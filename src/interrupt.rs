@@ -55,7 +55,7 @@ impl Drop for SurviveInterrupt {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
 

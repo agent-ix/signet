@@ -17,6 +17,7 @@ help:
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
 	@echo "  make fido-harness     - Signet test suite and authenticator scenarios in local Docker"
 	@echo "  make tui-proof        - Prove terminal state and child ownership invariants with Kani"
+	@echo "  make platform-proof   - Check the platform attempt model with Kani"
 	@echo "  make tui-harness      - Terminal workflows, rendering and PTY checks in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
@@ -91,6 +92,10 @@ harness-image:
 tui-proof:
 	$(CARGO) kani -j 4 --lib --output-format=terse --harness tui::machine::properties::
 
+.PHONY: platform-proof
+platform-proof:
+	$(CARGO) kani -j 4 --lib --output-format=terse --harness workflow::platform::attempt::
+
 .PHONY: tui-harness
 tui-harness: harness-image
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
@@ -98,7 +103,7 @@ tui-harness: harness-image
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
 		--test tui_render --test driver_audit --test driver_parity --test tui_flow --test pty_contract \
 		-- --test-threads=4
-	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib tui:: -- --test-threads=4
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib -- tui:: workflow::platform:: --test-threads=4
 
 .PHONY: fido-harness
 fido-harness: harness-image

@@ -43,8 +43,8 @@ const ROUTES: [Method; 6] = [
         None,
     ),
     (
-        "Windows Hello TPM · touch",
-        SignerMode::YubikeyTouch,
+        "OpenSSH · Windows Hello declaration (UV)",
+        SignerMode::YubikeyUv,
         Some(AuthenticatorClass::WindowsHelloTpm),
     ),
 ];
@@ -144,6 +144,9 @@ impl Draft for Setup {
         let hint = match selected.mode {
             SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
             SignerMode::YubikeyTouch => "Touch your security key to confirm physical presence.",
+            SignerMode::YubikeyUv if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
+                "OpenSSH requires verification. Enter a Windows PIN only in Windows Hello, never in OpenSSH."
+            }
             SignerMode::YubikeyUv => {
                 "Confirm presence and verify yourself with a PIN or biometric."
             }
@@ -263,6 +266,9 @@ impl Draft for Setup {
     }
     #[implements("FR-007-AC-10", "FR-005-AC-6")]
     fn blocked(&self) -> Option<String> {
+        if let Some(reason) = &self.report.storage_refusal {
+            return Some(reason.message.clone());
+        }
         self.routes().iter().find_map(|(_, route)| {
             route
                 .reason
@@ -393,6 +399,27 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-018-AC-15")]
+    fn windows_declaration_requires_verified_presence_and_a_companion() {
+        let options = methods(Platform::Windows);
+        let (label, mode, class) = options
+            .into_iter()
+            .find(|(_, _, c)| *c == Some(AuthenticatorClass::WindowsHelloTpm))
+            .unwrap();
+        assert!(label.contains("declaration"));
+        let plan = route(mode, class).plan("signer").unwrap();
+        let primary = plan.keys().primary();
+        assert_eq!(primary.mode(), SignerMode::YubikeyUv);
+        assert_eq!(primary.key_type(), KeyType::EcdsaSk);
+        assert_eq!(
+            plan.keys().companion().unwrap().key_type(),
+            KeyType::COMPANION
+        );
+        let required = crate::keys::required_flags(primary.role(), primary.mode());
+        assert!(required.user_verified && required.user_present);
+    }
 
     /// The first route is the one a confirmation without a move selects.
     #[test]

@@ -4,6 +4,16 @@ name: CI
 on:
   workflow_dispatch:
 jobs:
+  windows:
+    name: Windows build and device-free contracts
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check -j 4 --locked --all-targets
+      - run: cargo test -j 4 --locked --lib -- workflow::platform:: capability::windows_layout:: session::store::tests:: tui::screens:: tui::host:: tui::flows::enroll:: --test-threads=4
+      - run: cargo test -j 4 --locked --test keys_contract --test lifecycle_contract --test observation_contract --test grading_vectors -- --test-threads=4
+
   rust:
     name: Rust Checks
     runs-on: ubuntu-24.04

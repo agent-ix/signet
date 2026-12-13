@@ -35,6 +35,9 @@ While an interactive terminal is available, Signet SHALL guide the operator with
 | FR-007-AC-15 | The result of a terminal enrollment shows the principal and, for each published key in key order, its role and fingerprint. | Test |
 | FR-007-AC-16 | Check OpenSSH refreshes the selected version, FIDO provider and helper, USB presence and signing options on demand. USB observations come from OS inventory only, never prove authenticity or readiness and do not affect admission. Missing support uses a red cross, confirmed support a green check, and inconclusive checks stay distinct. Local options show macOS import only on macOS and Windows Hello only on Windows. Trust import can describe any remote signer. Only the installation selected for this run is probed and its resolved ssh-keygen path is visible. F2 retains tool and policy diagnostics. | Test |
 
+The platform-specific checks and the Windows declaration in the method picker follow
+[FR-018](FR-018-platform-signing.md). The verification method belongs to the OS.
+
 ## Dependencies
 
 [Operator need](../usecase/US-001-signing.md); OpenSSH and the shared Signet statement/session types.

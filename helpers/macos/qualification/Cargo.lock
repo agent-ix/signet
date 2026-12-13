@@ -377,6 +377,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]

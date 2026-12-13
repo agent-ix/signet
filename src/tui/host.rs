@@ -47,10 +47,13 @@ pub(super) enum Usb {
     Absent,
     Unknown,
     Yubico,
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     YubiKey,
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     YubiKeyFido,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[implements("FR-007-AC-16")]
 fn product(name: &str) -> Usb {
     if !name
@@ -240,6 +243,7 @@ mod tests {
         let root = dir.path();
         let path = root.join("1-2");
         assert_eq!(linux_usb(&path), Usb::Unknown);
+        #[cfg(unix)]
         fs::create_dir(root.join("1-2:1.0")).unwrap();
         assert_eq!(linux_usb(root), Usb::Absent);
         fs::create_dir(&path).unwrap();

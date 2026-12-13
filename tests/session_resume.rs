@@ -237,8 +237,8 @@ fn export_is_allowlisted_and_private_storage_has_restrictive_permissions() {
     .unwrap();
     let verifier = SelectedPolicy::built_in().unwrap();
     let id = signed.record().session_id;
-    let directory = signed.directory().to_owned();
-    let signature = step_signature(&signed);
+    #[cfg(unix)]
+    let (directory, signature) = (signed.directory().to_owned(), step_signature(&signed));
     drop(signed);
     let view = SessionView::read(&fixture.root, id).unwrap();
     let evidence = workflow::export(&view, &fixture.tool, &fixture.policy, &verifier).unwrap();
