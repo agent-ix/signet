@@ -363,6 +363,8 @@ pub enum CapabilityReason {
     HelperNotFound,
     /// Not macOS, no native library, or its helper does not load.
     NativeLibraryAbsent,
+    /// Native credential service unavailable on this host.
+    PlatformUnavailable,
 }
 impl CapabilityReason {
     const fn layer(self) -> ErrorLayer {
@@ -372,7 +374,8 @@ impl CapabilityReason {
             | Self::HelperBroken
             | Self::ProviderUnanswered
             | Self::HelperNotFound
-            | Self::NativeLibraryAbsent => ErrorLayer::Provider,
+            | Self::NativeLibraryAbsent
+            | Self::PlatformUnavailable => ErrorLayer::Provider,
         }
     }
     /// The refusal for `key_type` and the selected tool.
@@ -411,6 +414,10 @@ impl CapabilityReason {
                     "the FIDO security key provider of {path} could not be established; select a \
                      complete OpenSSH installation with a built-in FIDO provider"
                 ),
+            ),
+            Self::PlatformUnavailable => (
+                "platform",
+                "Native signing service unavailable on this computer".into(),
             ),
             Self::NativeLibraryAbsent => (
                 PROVIDER_CAPABILITY,
@@ -597,6 +604,35 @@ impl OpenSsh {
     /// Observe the key capability of one route afresh.
     #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11")]
     pub fn assess(&self, key_type: KeyType, mode: SignerMode) -> Result<Assessment> {
+        if mode.platform_key() {
+            let reason = if !crate::native::available(mode) {
+                Some(CapabilityReason::PlatformUnavailable)
+            } else if !crate::keys::primary_key_types(mode, crate::keys::default_class(mode))
+                .contains(&key_type)
+            {
+                Some(CapabilityReason::KeyTypeRefused)
+            } else {
+                match self.type_recognition(key_type)? {
+                    TypeRecognition::Recognized => None,
+                    TypeRecognition::Refused => Some(CapabilityReason::KeyTypeRefused),
+                    TypeRecognition::Unanswered => Some(CapabilityReason::KeyTypeUnanswered),
+                }
+            };
+            return Ok(Assessment {
+                capability: match reason {
+                    None => KeyCapability::Available,
+                    Some(CapabilityReason::KeyTypeRefused) => KeyCapability::Unsupported,
+                    Some(_) => KeyCapability::Undetermined,
+                },
+                reason,
+                signer: SignerCapability {
+                    keygen: self.path().to_owned(),
+                    mode,
+                    key_type,
+                    provider: Provider::NotNeeded,
+                },
+            });
+        }
         let mut state = CapabilityState::Unobserved;
         let mut reason = None;
         let mut provider = Provider::NotNeeded;
@@ -978,6 +1014,26 @@ mod simulated_native {
     #[trace("NFR-002-AC-2", "FR-007-AC-16")]
     fn windows_terminal() {
         run(crate::tui::host::Platform::Windows);
+    }
+
+    #[test]
+    #[ignore = "driven by the isolated Docker TUI stories"]
+    #[trace("FR-018-AC-6", "FR-018-AC-7", "NFR-002-AC-2")]
+    fn hello_terminal() {
+        crate::native::SIMULATED
+            .set(SignerMode::WindowsHello)
+            .unwrap();
+        run(crate::tui::host::Platform::Windows);
+    }
+
+    #[test]
+    #[ignore = "driven by the isolated Docker TUI stories"]
+    #[trace("FR-018-AC-6", "FR-018-AC-7", "NFR-002-AC-2")]
+    fn fingerprint_terminal() {
+        crate::native::SIMULATED
+            .set(SignerMode::LinuxFingerprint)
+            .unwrap();
+        run(crate::tui::host::Platform::Linux);
     }
 
     fn run(platform: crate::tui::host::Platform) {

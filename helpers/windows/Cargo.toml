@@ -1,0 +1,16 @@
+[package]
+name = "signet-win32"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", rev = "2ce4ebf47f726b9d76388220545cd0abda8a5cfb" }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Networking_WindowsWebServices",
+    "Win32_Security_Authorization", "Win32_System_Threading",
+    "Win32_System_Console", "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_WindowsAndMessaging"
+] }

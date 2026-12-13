@@ -994,7 +994,7 @@ fn setup_edits_stay_local_until_confirmation() {
 
 #[test]
 #[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-16")]
-fn linux_cycles_only_through_software_and_yubikey_methods() {
+fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, ENROLL);
@@ -1008,6 +1008,9 @@ fn linux_cycles_only_through_software_and_yubikey_methods() {
         row(&screen, &["Post-quantum", "Off", "YubiKey only"]);
         view.send(RIGHT);
     }
+    let unavailable = view.see("Fingerprint · Linux TPM");
+    row(&unavailable, &["Post-quantum", "Required"]);
+    view.send(RIGHT);
     let wrapped = view.see("Software key");
     assert!(
         !wrapped.contains("Windows Hello") && !wrapped.contains("CTK reference"),

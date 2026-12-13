@@ -438,7 +438,7 @@ impl OpenSsh {
         capability: &SignerCapability,
         key: KeyUse<'_>,
     ) -> Result<Command> {
-        if key.mode == SignerMode::MacosNative {
+        if key.mode == SignerMode::MacosNative || key.mode.platform_key() {
             return Err(Error::new(
                 ErrorCode::Unqualified,
                 ErrorLayer::Provider,
@@ -471,7 +471,11 @@ impl OpenSsh {
             SignerMode::YubikeyNoTouch => {
                 command.args(["-O", "no-touch-required"]);
             }
-            SignerMode::Software | SignerMode::YubikeyTouch | SignerMode::MacosNative => {}
+            SignerMode::Software
+            | SignerMode::YubikeyTouch
+            | SignerMode::MacosNative
+            | SignerMode::LinuxFingerprint
+            | SignerMode::WindowsHello => {}
         }
         command.arg("-f").arg(key);
         command
@@ -485,6 +489,13 @@ impl OpenSsh {
         payload: &Path,
         namespace: &str,
     ) -> Result<Command> {
+        if key.mode.platform_key() {
+            return Err(Error::new(
+                ErrorCode::Unqualified,
+                ErrorLayer::Provider,
+                "Platform keys require native dispatch",
+            ));
+        }
         capability.check(self, key.mode, key.key_type)?;
         validate_atom(namespace)?;
         if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
@@ -645,6 +656,11 @@ impl OpenSsh {
         command
             .stdout(stdout.try_clone().map_err(&storage)?)
             .stderr(stderr.try_clone().map_err(&storage)?);
+        #[cfg(windows)]
+        let (child, _job) = signet_win32::console::spawn(&mut command).map_err(&storage)?;
+        #[cfg(windows)]
+        let mut child = ReapedChild(child);
+        #[cfg(not(windows))]
         let mut child = ReapedChild(command.spawn().map_err(|_| {
             Error::new(
                 ErrorCode::Unavailable,

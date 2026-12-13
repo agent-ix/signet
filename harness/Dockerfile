@@ -32,10 +32,15 @@ COPY --from=openssh /opt/signet-harness /opt/signet-harness
 RUN useradd --create-home harness \
  && mkdir -p /opt/signet-harness/bin /opt/signet-harness/lib /src \
  && chown harness /opt/signet-harness/bin /opt/signet-harness/lib /src
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends swtpm tpm2-openssl libtss2-tcti-swtpm0 openssl \
+ && rm -rf /var/lib/apt/lists/*
 USER harness
 ENV CARGO_HOME=/home/harness/cargo CARGO_TARGET_DIR=/home/harness/target
 COPY --chown=harness Cargo.toml Cargo.lock build.rs /src/
 COPY --chown=harness src /src/src
+COPY --chown=harness helpers/windows /src/helpers/windows
+COPY --chown=harness helpers/linux /src/helpers/linux
 COPY --chown=harness assets /src/assets
 # The scenarios read the golden vectors.
 COPY --chown=harness spec/assurance/golden-vectors-v2.json /src/spec/assurance/
@@ -46,6 +51,9 @@ COPY --chown=harness tests /src/tests
 # The helper boundary's ABI tests; its Swift tests need macOS.
 COPY --chown=harness helpers/macos/bridge /src/helpers/macos/bridge
 WORKDIR /src
+RUN cargo test -j 4 --locked --release --features fingerprint-broker --lib -- native::tests:: native::linux:: --test-threads=4
+RUN --network=none cargo test -j 4 --locked --release --features fingerprint-broker --lib -- software_tpm_generates_and_signs_without_a_device --ignored --test-threads=4
+RUN cargo build -j 4 --locked --release --features fingerprint-broker --bin signet-fingerprint-broker
 # Signet is built on its own, from its own manifest and lockfile.
 RUN cargo build -j 4 --release --locked --bin signet \
  && cp /home/harness/target/release/signet /opt/signet-harness/bin/signet

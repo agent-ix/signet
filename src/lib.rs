@@ -27,6 +27,8 @@ pub mod identity;
 #[cfg(feature = "cli")]
 pub mod interrupt;
 pub mod keys;
+#[cfg(feature = "runtime")]
+pub mod native;
 pub mod openssh;
 #[cfg(feature = "runtime")]
 pub mod replay;

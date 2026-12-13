@@ -102,6 +102,9 @@ pub struct TrustPreview {
 /// What a mode requires of a signature, and what no signature establishes.
 #[implements("FR-014-AC-5", "FR-018-AC-12")]
 fn promise(role: KeyRole, mode: SignerMode) -> String {
+    if mode == SignerMode::LinuxFingerprint {
+        return "A Linux fingerprint check is local. The signature proves possession only. It cannot prove a scan, the TPM, user presence or verification.".into();
+    }
     let flags = required_flags(role, mode);
     let required = match (flags.user_present, flags.user_verified) {
         (true, true) => "user presence and verification. The signature does not identify the method (PIN, fingerprint or face)",

@@ -678,7 +678,7 @@ fn enroll(
             mode: arguments.mode,
             class: arguments.class,
             key_type: arguments.key_type,
-            companion: arguments.companion,
+            companion: arguments.companion || arguments.mode.platform_key(),
         }
         .plan(arguments.principal.as_deref().unwrap_or_default())?;
         for line in plan.statement() {

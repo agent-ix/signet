@@ -404,6 +404,22 @@ pub fn sign_step(
         &|| Ok(()),
         &clock,
     )?;
+    if selection.mode().platform_key() {
+        let result = tool
+            .attempt_deadline(window_left(selection.expires_at()))
+            .and_then(|deadline| crate::native::sign(&ticket.selection, &payload, deadline));
+        let mut attempt = finish_step(
+            ticket,
+            tool,
+            policy,
+            crate::native::outcome(&result),
+            &clock,
+        )?;
+        if let Err(error) = result {
+            attempt.refusal = Some(error);
+        }
+        return Ok(attempt);
+    }
     let command = tool.signing_command(
         ticket.capability(),
         KeyUse {

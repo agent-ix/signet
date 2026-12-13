@@ -54,7 +54,14 @@ Choose post-quantum protection separately when setting up a signer. A verifier c
 
 **Check OpenSSH** also reports local verification options. Linux checks a running fprintd service for readers and checks for the TPM resource manager separately. Windows checks account verification availability, which can include a PIN, fingerprint or face. Neither check prompts you or authorizes a signature.
 
-Native Windows Hello and Linux fingerprint signing are still in development. Windows private storage remains unqualified, so local enrollment is blocked. The OpenSSH Windows Hello declaration describes an enrollment and requires a post-quantum companion. It cannot select the Hello authenticator or prove TPM backing. Enter your Windows PIN only in Windows Hello. OpenSSH may ask for a separate security-key PIN.
+**Windows Hello** and **Linux fingerprint** are opt-in signing methods. Both
+require a selected OpenSSH build with `mldsa44-ed25519`. Protect that
+companion with a passphrase, then approve the primary key on the same host.
+The Windows OpenSSH declaration remains a separate security-key option.
+
+See [platform setup](docs/platform-signing.md) for installation, evidence
+limits and recovery. Physical devices and native Windows runtime behavior
+still need qualification.
 
 ## Terminal tests
 

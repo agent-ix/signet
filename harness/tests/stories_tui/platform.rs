@@ -14,6 +14,17 @@ fn native_terminal(signer: &Installation) -> ViewDriver {
 }
 
 fn platform_terminal(signer: &Installation, native: bool) -> ViewDriver {
+    fixture_terminal(
+        signer,
+        if native {
+            "capability::simulated_native::terminal"
+        } else {
+            "capability::simulated_native::windows_terminal"
+        },
+    )
+}
+
+fn fixture_terminal(signer: &Installation, fixture: &str) -> ViewDriver {
     assert_contained();
     // Ask Cargo for the exact unit-test executable, never search by filename.
     static DRIVER: OnceLock<PathBuf> = OnceLock::new();
@@ -58,11 +69,7 @@ fn platform_terminal(signer: &Installation, native: bool) -> ViewDriver {
         &[
             "--ignored",
             "--exact",
-            if native {
-                "capability::simulated_native::terminal"
-            } else {
-                "capability::simulated_native::windows_terminal"
-            },
+            fixture,
             "--nocapture",
             "--test-threads=1",
         ],
@@ -860,4 +867,116 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
         assert!(signer.journal().is_empty());
         assert!(!signer.path("home").exists());
     }
+}
+
+fn platform_round_trip(hello: bool) {
+    let signer = Installation::new();
+    let (fixture, steps, label, mode, class) = if hello {
+        (
+            "capability::simulated_native::hello_terminal",
+            5,
+            "Windows Hello · PIN",
+            6,
+            5,
+        )
+    } else {
+        (
+            "capability::simulated_native::fingerprint_terminal",
+            4,
+            "Fingerprint · Linux TPM",
+            5,
+            4,
+        )
+    };
+    let mut view = fixture_terminal(&signer, fixture);
+    menu(&mut view, ENROLL);
+    view.step("Signing method", &RIGHT.repeat(steps));
+    let screen = view.see(label);
+    row(&screen, &["Post-quantum", "Required"]);
+    row(&screen, &["Companion", "mldsa44-ed25519"]);
+    view.send("\r\roperator\r\r");
+    view.see("Review signer setup");
+    assert!(signer.journal().is_empty());
+    companion(&mut view);
+    view.see("Signer enrolled");
+    let enrollment = signer.enrollment();
+    let key = &enrollment.primary().public;
+    assert_eq!(
+        key.mode,
+        if hello {
+            SignerMode::WindowsHello
+        } else {
+            SignerMode::LinuxFingerprint
+        }
+    );
+    let public = signer.path("platform-enrollment.json");
+    export_enrollment(&mut view, &public);
+    let bytes = std::fs::read_to_string(&public).unwrap();
+    assert!(!bytes.contains("credential") && !bytes.contains(text(&signer.path(""))));
+    sign_companion(&signer, &mut view, "native");
+    sign_step(&mut view, None);
+    let response = signer.path("platform-response.json");
+    finish(&mut view, &response);
+    quit(view);
+    assert!(signer.journal().is_empty());
+
+    let receiver = Installation::new();
+    let mut view = launch(&receiver, &[]);
+    menu(&mut view, TRUST);
+    view.step("Enrollment file", &typed(text(&public)));
+    view.step(FINGERPRINT_FIELD, &typed(&key.fingerprint));
+    view.send(&format!(
+        "{}\r{}\r{RIGHT}\r",
+        RIGHT.repeat(mode),
+        RIGHT.repeat(class)
+    ));
+    view.step(
+        "Companion fingerprint",
+        &typed(&enrollment.keys().companion().unwrap().public.fingerprint),
+    );
+    view.send(ENTER);
+    let preview = view.see("Trust these keys");
+    row(&preview, &["Mode", key.mode.as_str()]);
+    view.send(ENTER);
+    view.see("Signer trusted");
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    let facts = view.see("PRIMARY SIGNATURE");
+    let (_, primary) = facts.split_once("PRIMARY SIGNATURE").unwrap();
+    row(primary, &["Signature valid", "yes"]);
+    for flag in ["User presence (UP)", "User verification (UV)"] {
+        assert_eq!(
+            primary
+                .lines()
+                .any(|l| l.contains(flag) && l.contains("yes")),
+            hello
+        );
+    }
+    assert!(receiver.journal().is_empty());
+    quit(view);
+}
+
+#[test]
+#[trace(
+    "FR-018-AC-2",
+    "FR-018-AC-6",
+    "FR-018-AC-7",
+    "FR-018-AC-12",
+    "FR-018-AC-13",
+    "NFR-002-AC-2"
+)]
+fn platform_hello_dual_signing_and_offline_verification() {
+    platform_round_trip(true);
+}
+
+#[test]
+#[trace(
+    "FR-018-AC-2",
+    "FR-018-AC-6",
+    "FR-018-AC-7",
+    "FR-018-AC-12",
+    "FR-018-AC-13",
+    "NFR-002-AC-2"
+)]
+fn platform_fingerprint_dual_signing_and_offline_verification() {
+    platform_round_trip(false);
 }

@@ -491,6 +491,13 @@ fn observe_role(
             "key type was recognized by another tool",
         ));
     }
+    crate::native::check(
+        receiver.enrollment.primary_mode(),
+        entry.role,
+        payload,
+        namespace,
+        entry.signature.as_bytes(),
+    )?;
     receiver.tool.observe_raw(
         payload,
         entry.signature.as_bytes(),

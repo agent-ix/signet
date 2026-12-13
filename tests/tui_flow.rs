@@ -84,7 +84,9 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("Not configured", "\r"),
         ("Signing method", "\x1b[D"),
         (
-            if cfg!(any(target_os = "macos", windows)) {
+            if cfg!(target_os = "linux") {
+                "Fingerprint · Linux TPM"
+            } else if cfg!(any(target_os = "macos", windows)) {
                 "Required · companion"
             } else {
                 "YubiKey · no required touch"

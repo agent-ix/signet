@@ -81,9 +81,20 @@ pub struct RouteReport {
     /// What a refused route lacks.
     pub reason: Option<Refusal>,
 }
+fn platform_os() -> &'static str {
+    #[cfg(all(test, target_os = "linux", feature = "cli"))]
+    if crate::native::SIMULATED.get() == Some(&SignerMode::WindowsHello) {
+        return "windows";
+    }
+    std::env::consts::OS
+}
+
 /// Read-only prerequisite report; no installation or hardware interaction occurs.
 #[derive(Clone, Debug, Serialize)]
 pub struct SetupReport {
+    /// Platform signing is independent of the OpenSSH FIDO provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_signer: Option<RouteReport>,
     /// Host-level refusal independent of the selected tool's capabilities.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage_refusal: Option<Refusal>,
@@ -156,6 +167,11 @@ pub fn setup(tool: &OpenSsh) -> Result<SetupReport> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(SetupReport {
+        platform_signer: match platform_os() {
+            "windows" => Some(route(tool, KeyType::EcdsaSk, SignerMode::WindowsHello)?),
+            "linux" => Some(route(tool, KeyType::Ecdsa, SignerMode::LinuxFingerprint)?),
+            _ => None,
+        },
         storage_refusal,
         local_verification: platform::inspect(tool),
         keygen: tool.path().to_owned(),
@@ -295,6 +311,29 @@ impl SessionSummary {
         }
     }
 }
+/// Provider for the current step's prompt. Admission is checked again at dispatch.
+#[cfg(feature = "cli")]
+#[implements("FR-007-AC-4", "FR-018-AC-2", "FR-018-AC-15")]
+pub(crate) fn prompt_mode(session: &Checkpoint) -> Result<SignerMode> {
+    match &session.record().work {
+        Work::Sign(work) => work
+            .current()
+            .and_then(|i| work.enrollment.keys().iter().nth(i))
+            .map(|key| key.public.mode),
+        Work::Enroll(work) => work
+            .current()
+            .and_then(|i| work.steps.get(i))
+            .map(|step| step.mode),
+    }
+    .ok_or_else(|| {
+        crate::Error::new(
+            crate::ErrorCode::Invalid,
+            crate::ErrorLayer::Session,
+            "No current step to display",
+        )
+    })
+}
+
 /// The public view of an open or read session.
 #[implements("FR-012-AC-2")]
 pub fn summary(session: &Checkpoint) -> SessionSummary {

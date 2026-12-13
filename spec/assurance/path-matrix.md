@@ -279,7 +279,7 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-175 | - hostile, oversized, truncated or second request | closed, no grant | invalid/request | unchanged | run again | RequestGuard | FR-011-AC-3, FR-011-AC-4 | U |
 | PM-176 | - cancel or deadline after begin | unknown_interaction | cancelled/request or timeout/tool | record | reconcile, retry | GrantGuard | FR-011-AC-5 | U |
 
-### Platform diagnostics and qualification model
+### Platform diagnostics, signing and qualification model
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
@@ -303,6 +303,10 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-268 | - expired, replayed, substituted or absent grant | refused | - | model only | no signature | broker signature | FR-018-AC-9 | U |
 | PM-269 | + verified platform assertion | checked | - | model only | candidate for common checks | credential and request binding | FR-018-AC-10 | U |
 | PM-270 | - wrong assertion context, bad signature or missing flags | refused | - | model only | no candidate | assertion checks | FR-018-AC-10 | U |
+| PM-271 | + Linux platform enrollment and dual signing with simulated P-256 credential | verified | - | companion and plain ECDSA | export, trust and verify offline | VerificationGuard | FR-018-AC-7, FR-018-AC-12, FR-018-AC-13 | D |
+| PM-272 | + Windows platform enrollment and dual signing with simulated WebAuthn credential | verified | - | companion and assertion | export, trust and verify offline | VerificationGuard | FR-018-AC-7, FR-018-AC-10, FR-018-AC-13 | D |
+| PM-273 | - invalid Linux broker frame or mismatched request | refused | no credential use | unchanged | submit a valid request | exact request, principal, key and window | FR-018-AC-8, FR-018-AC-9 | D |
+| PM-274 | - malformed or substituted Windows assertion | refused | signature/provider | no verified response | inspect evidence | exact challenge, origin, flags and signature | FR-018-AC-10 | U |
 
 ## Attested qualification
 

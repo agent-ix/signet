@@ -22,6 +22,10 @@ pub enum AuthenticatorClass {
     MacosSeBiometric,
     /// Declared Windows Hello TPM class; platform support remains unqualified.
     WindowsHelloTpm,
+    /// Declared Linux fingerprint broker key, without attestation.
+    LinuxTpm,
+    /// Windows platform credential, with no claim about the gesture or TPM.
+    WindowsPlatform,
 }
 impl AuthenticatorClass {
     /// The name the class has on the wire.
@@ -31,6 +35,8 @@ impl AuthenticatorClass {
             Self::YubikeyFido2 => "yubikey_fido2",
             Self::MacosSeBiometric => "macos_se_biometric",
             Self::WindowsHelloTpm => "windows_hello_tpm",
+            Self::LinuxTpm => "linux_tpm",
+            Self::WindowsPlatform => "windows_platform",
         }
     }
 }

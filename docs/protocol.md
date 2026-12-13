@@ -94,8 +94,23 @@ OpenSSH capability remains a property of the selected installation.
 The terminal's Windows OpenSSH declaration uses `yubikey_uv`, `ecdsa_sk` and
 `windows_hello_tpm` with a required companion. A receiver checks UP and UV for
 that mode. It never derives the gesture or hardware provenance from either
-flag. Existing v2 touch declarations keep their previous requirements. Neither
-the account check nor the declaration enables a native Windows signing backend.
+flag. Existing v2 touch declarations keep their previous requirements. The separate
+`platform_signer` reports the local adapter and selected tool's type support.
+Neither native mode requires OpenSSH's own FIDO provider. Each requires
+a passphrase-protected `mldsa44_ed25519` companion that signs first.
+
+- `linux_fingerprint` with `linux_tpm` signs using P-256 ECDSA. The receiver
+  gets no UP, UV or biometric evidence.
+- `windows_hello` with `windows_platform` uses the `ecdsa_sk` SSH key and
+  `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature. The relying party
+  is `signet.localhost`. The verifier checks the exact WebAuthn client data,
+  HTTPS origin, SSHSIG challenge, UP and UV. It accepts no extensions or
+  backup flags in this profile.
+
+Both sign the canonical v2 request under its purpose namespace using SSHSIG
+and SHA-512. Public enrollment contains no OS credential identifier. A
+declaration proves no hardware origin. Credential loss needs explicit new
+enrollment and independent trust confirmation.
 
 ## Raw consumer and declared metadata contracts
 

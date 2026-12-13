@@ -318,6 +318,26 @@ pub(super) fn setup_summary(
             report.macos_native.capability,
             true,
         )),
+        Platform::Windows | Platform::Linux
+            if report.platform_signer.as_ref().is_some_and(|route| {
+                route.capability == KeyCapability::Available
+                    && matches!(
+                        (host.platform, route.mode),
+                        (Platform::Windows, SignerMode::WindowsHello)
+                            | (Platform::Linux, SignerMode::LinuxFingerprint)
+                    )
+            }) =>
+        {
+            sections.push(support(
+                if host.platform == Platform::Windows {
+                    "Hello signing"
+                } else {
+                    "Fingerprint key"
+                },
+                companion,
+                true,
+            ));
+        }
         Platform::Windows => sections.push(status(
             "Hello signing",
             "Native signing unavailable",
@@ -368,9 +388,12 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
             .sections
             .insert(2, route_row("macOS identity", &report.macos_native));
     }
+    if let Some(route) = &report.platform_signer {
+        screen.sections.insert(2, route_row("Platform key", route));
+    }
     let advice = match platform {
-        Platform::Windows => Some("Windows Hello can use a PIN, fingerprint or face. Signet checks account availability only. OpenSSH cannot attest the gesture or TPM. Private storage on Windows remains unqualified."),
-        Platform::Linux => Some("Only a running fprintd service is queried. Reader and TPM detection do not establish enrollment or signing access. Use a supported external security key for verified signing."),
+        Platform::Windows => Some("Windows Hello can use a PIN, fingerprint or face. Choose Windows Hello for platform verification. Enter your PIN only in the Windows dialog. The signature cannot identify your gesture."),
+        Platform::Linux => Some("Only a running fprintd service is queried. Reader and TPM detection do not establish enrollment or signing access. Enable the Signet broker socket and enroll a finger in system settings. A verifier sees only the ECDSA signature."),
         Platform::Mac | Platform::Other => None,
     };
     if let Some(text) = advice {
@@ -416,7 +439,12 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
 
 /// Static handoff. Leave room for the child's own prompts and retries.
 #[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6")]
-pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::Result<()> {
+pub(super) fn prompt(
+    heading: &str,
+    exact: Option<&str>,
+    color: bool,
+    mode: SignerMode,
+) -> crate::Result<()> {
     use crossterm::style::{Color, Stylize};
     use std::io::{self, Write};
     let write = || -> io::Result<()> {
@@ -424,14 +452,16 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
         if let Some(request) = exact {
             writeln!(output, "{request}")?;
         }
-        writeln!(
-            output,
-            " A passphrase protects the file. A PIN or biometric verifies you."
-        )?;
-        writeln!(
-            output,
-            " Touch confirms presence. OpenSSH hides typed secrets.\n"
-        )?;
+        if !mode.platform_key() {
+            writeln!(
+                output,
+                " A passphrase protects the file. A PIN or biometric verifies you."
+            )?;
+            writeln!(
+                output,
+                " Touch confirms presence. OpenSSH hides typed secrets.\n"
+            )?;
+        }
         // A full request can scroll a small terminal. Keep the key and action
         // next to the child prompt, after all variable-length content.
         if color {
@@ -445,12 +475,17 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
 }
 
 #[implements("FR-007-AC-3", "FR-007-AC-4")]
-pub(super) fn prompt_heading(action: &str, summary: &SessionSummary) -> String {
+pub(super) fn prompt_heading(action: &str, summary: &SessionSummary, mode: SignerMode) -> String {
     let key = summary
         .role
         .map(|role| format!("  /  {role:?} key"))
         .unwrap_or_default();
-    format!("S I G N E T  /  {action}{key}  /  OpenSSH")
+    let provider = match mode {
+        SignerMode::WindowsHello => "Windows Hello",
+        SignerMode::LinuxFingerprint => "Fingerprint · Linux TPM",
+        _ => "OpenSSH",
+    };
+    format!("S I G N E T  /  {action}{key}  /  {provider}")
 }
 
 #[implements("FR-007-AC-5", "FR-007-AC-11")]
@@ -693,7 +728,12 @@ const HANDOFF_NOTE: &str =
 pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
     let mut sections = vec![field("Signer name", plan.principal())];
     sections.extend(plan.statement().into_iter().map(Section::Text));
-    sections.push(Section::Note(HANDOFF_NOTE.into()));
+    let note=match plan.keys().primary().mode() {
+        SignerMode::LinuxFingerprint=>"Protect the companion with an OpenSSH passphrase first. Then scan your finger. The signature proves use of the enrolled key only.",
+        SignerMode::WindowsHello=>"Protect the companion with an OpenSSH passphrase first. Then approve in Windows Hello with your PIN, face or fingerprint.",
+        _=>HANDOFF_NOTE,
+    };
+    sections.push(Section::Note(note.into()));
     Screen::choice(
         ScreenKind::Confirm,
         "Review signer setup",
@@ -768,6 +808,7 @@ pub(super) mod tests {
             }),
         };
         SetupReport {
+            platform_signer: None,
             storage_refusal: None,
             local_verification: None,
             keygen: "/preview/keygen".into(),

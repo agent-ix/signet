@@ -74,6 +74,14 @@ pub(crate) fn check_identity(enrollment: &Enrollment, tool: &OpenSsh) -> Result<
                 "identity reference must not be a symlink",
             ));
         }
+        if key.public.mode.platform_key() {
+            crate::native::reference(
+                &key.handle,
+                key.public.mode,
+                enrollment.principal(),
+                &read_bounded(&key.public_key, ErrorLayer::Identity)?,
+            )?;
+        }
         let (key_type, fingerprint) = tool.observe_public_key(&key.public_key)?;
         if *key_type.get() != key.public.key_type
             || *fingerprint.get() != key.public.fingerprint

@@ -14,10 +14,11 @@ relationships:
 
 ## Status
 
-Proposed for planning. [FR-018](../functional/FR-018-platform-signing.md) and the
-[attempt model](../objects/signet-platform-attempt-machine.md) describe the target.
-The [current scope](../spec.md) and existing refusal rules still apply. No platform
-qualification, trusted prompt or new wire value is approved by this proposal.
+The opt-in adapters implement the profile below. [FR-018](../functional/FR-018-platform-signing.md)
+and the [attempt model](../objects/signet-platform-attempt-machine.md) define
+the target. Hardware qualification and trusted OS displays remain outside
+the automated evidence. The feasibility and delivery sections track the
+broader qualification goals separately.
 
 ## Context
 
@@ -25,14 +26,26 @@ An operator wants to review a request in Signet, approve it with the local syste
 and send a response that a different OS can verify offline. A receiver may require
 evidence of user verification. The choice of route determines what evidence exists.
 
-The current [Windows menu entry](../../src/tui/flows/enroll.rs) selects YubiKey
-touch with a declared class. The [store](../../src/session/store.rs) refuses
-non-Unix private storage. [Terminal ownership](../../src/attempt.rs) assumes
-`/dev/tty`. The [agent API](../../src/workflow/sign.rs) requires a single-key
-selection. [Docker platform stories](../../docs/terminal-tests.md) simulate hosts.
-These are four separate engineering problems and a test coverage boundary.
+The existing Windows OpenSSH declaration uses a security key with a declared
+class. A separate OS credential needs a different signing adapter. The Windows
+store enforces a private ACL and uses directory handles for locks. OpenSSH
+children start suspended and run inside a kill-on-close job. The portable
+agent API retains its existing single-key restriction.
 
 ## Decision
+
+Implementation profile for opt-in operation. The Linux systemd service owns
+TPM-wrapped private blobs in its private state directory. A socket activation
+serves one peer, one canonical request and one verification. The service checks
+the kernel peer UID and active local logind session, claims fprintd for that UID,
+pins the unique service owner and reader, and signs with the OpenSSL TPM2
+provider only after a fresh match. The service never returns an authorization
+token. This profile relies on OS isolation of the wrapped blob and the broker.
+It does not implement TPM PolicySigned or protect against privileged misuse.
+The Windows route uses a separate platform credential with a pinned relying
+party and exact client data. Both use a private local reference, a public
+OpenSSH key and the ordinary durable primary ticket. No route changes old
+declarations or upgrades a verifier's trust. Deployment qualification is separate.
 
 Keep one portable core for request rendering, key selection, admission, durable
 work, OpenSSH verification and grading. Keep hardware access in small OS adapters.
@@ -54,7 +67,7 @@ fingerprint templates, biometric samples or Windows credentials.
 
 ### Linux feasibility
 
-Use a typed Rust system D-Bus client (candidate `zbus`) for
+Use the Rust `dbus` system bus client for
 [fprintd](https://fprint.freedesktop.org/), which uses libfprint for device support.
 Probe the running service and current account without claiming a reader. Defer any
 check requiring a prompt to explicit setup. Guide missing enrollment to OS settings.

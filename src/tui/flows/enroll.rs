@@ -62,6 +62,22 @@ fn methods(host: Platform) -> Vec<Method> {
         .collect()
 }
 
+#[implements("FR-018-AC-2", "FR-018-AC-3")]
+fn platform_methods(host: Platform, report: &SetupReport) -> Vec<Method> {
+    let mut choices = methods(host);
+    if let Some(route) = report.platform_signer.as_ref() {
+        match (host, route.mode) {
+            (Platform::Linux, SignerMode::LinuxFingerprint) => {
+                choices.push(("Fingerprint · Linux TPM", route.mode, None))
+            }
+            (Platform::Windows, SignerMode::WindowsHello) => {
+                choices.push(("Windows Hello · PIN, face or fingerprint", route.mode, None))
+            }
+            _ => {}
+        }
+    }
+    choices
+}
 fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute {
     let mut route = EnrollmentRoute {
         class,
@@ -114,6 +130,11 @@ impl Setup {
         }
         let key_type = selected.key_type.unwrap_or_else(|| selected.key_types()[0]);
         let primary = match selected.mode {
+            SignerMode::LinuxFingerprint | SignerMode::WindowsHello => self
+                .report
+                .platform_signer
+                .as_ref()
+                .filter(|r| r.mode == selected.mode),
             SignerMode::MacosNative => Some(&self.report.macos_native),
             SignerMode::Software if key_type == KeyType::Ed25519 => Some(&self.report.software),
             _ => self
@@ -155,6 +176,8 @@ impl Draft for Setup {
     fn fields(&mut self) -> Vec<Field<'_>> {
         let selected = self.selected();
         let hint = match selected.mode {
+            SignerMode::LinuxFingerprint => "Scan your enrolled finger for each TPM signature. The verifier sees an ECDSA signature, not a biometric result.",
+            SignerMode::WindowsHello => "Use your PIN, face or fingerprint in Windows Hello. Signet never asks for your PIN.",
             SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
             SignerMode::YubikeyTouch => "Touch your security key to confirm physical presence.",
             SignerMode::YubikeyUv if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
@@ -325,9 +348,10 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
+    let choices = platform_methods(platform(), &report);
     let mut draft = Setup {
         details: screens::setup_details(&report, platform()),
-        methods: methods(platform()),
+        methods: choices,
         report,
         method: 0,
         hybrid: 0,
@@ -372,9 +396,10 @@ pub(super) fn complete(
     let policy = &view.selected.policy;
     while workflow::next_step(session) == NextStep::Enroll {
         let summary = workflow::summary(session);
-        let heading = screens::prompt_heading("Set up signing", &summary);
+        let mode = workflow::prompt_mode(session)?;
+        let heading = screens::prompt_heading("Set up signing", &summary, mode);
         let attempt = view.owner.hand_off(|| {
-            screens::prompt(&heading, None, view.app.color)?;
+            screens::prompt(&heading, None, view.app.color, mode)?;
             workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)
         })?;
         if let Some(refusal) = attempt.refusal {
@@ -447,6 +472,51 @@ mod tests {
             primary: 0,
             name: "alice".into(),
             native: Default::default(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-018-AC-2", "FR-018-AC-3", "FR-018-AC-15")]
+    fn platform_setup_requires_the_right_host_and_a_companion_before_confirmation() {
+        for (host, mode, kind, other) in [
+            (
+                Platform::Linux,
+                SignerMode::LinuxFingerprint,
+                KeyType::Ecdsa,
+                Platform::Windows,
+            ),
+            (
+                Platform::Windows,
+                SignerMode::WindowsHello,
+                KeyType::EcdsaSk,
+                Platform::Linux,
+            ),
+        ] {
+            let mut form = draft(host);
+            form.report.platform_signer = Some(workflow::RouteReport {
+                mode,
+                key_type: kind,
+                tier: kind.tier(),
+                capability: KeyCapability::Available,
+                reason: None,
+            });
+            form.methods = platform_methods(host, &form.report);
+            assert!(!platform_methods(other, &form.report)
+                .iter()
+                .any(|m| m.1 == mode));
+            form.method = form.methods.iter().position(|m| m.1 == mode).unwrap();
+            assert_eq!(form.fields().len(), 3);
+            assert_eq!(form.blocked(), None);
+            let plan = form.selected().plan("alice").unwrap();
+            assert_eq!(plan.keys().primary().key_type(), kind);
+            assert_eq!(
+                plan.keys().companion().unwrap().key_type(),
+                KeyType::COMPANION
+            );
+            form.report
+                .key_types
+                .retain(|r| r.key_type != KeyType::COMPANION);
+            assert!(form.blocked().is_some());
         }
     }
 

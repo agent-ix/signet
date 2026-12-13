@@ -143,7 +143,7 @@ pub struct SignSelection {
 }
 impl SignSelection {
     /// The local handle of this step's key; never part of the public API.
-    pub(super) fn handle(&self) -> &Path {
+    pub(crate) fn handle(&self) -> &Path {
         &self.key.handle
     }
     pub(super) fn has_companion(&self) -> bool {
@@ -357,6 +357,13 @@ pub(super) fn verify_step(
             "signature must be bounded ASCII OpenSSH text",
         ));
     }
+    crate::native::check(
+        receiver.primary_mode(),
+        enrolled.role,
+        payload,
+        namespace,
+        signature,
+    )?;
     tool.recognize(enrolled.key_type)?;
     let principal = receiver.principal();
     let mut raw = tool.observe_raw(
@@ -520,6 +527,10 @@ fn observe_key(
         ));
     }
     let passphrase_protected = match references.native_identity {
+        None if step.mode.platform_key() => {
+            crate::native::reference(&references.handle, step.mode, principal, &bytes)?;
+            false
+        }
         // A native handle is never opened.
         Some(_) => false,
         None => tool.passphrase_protected(&references.handle)?,

@@ -231,9 +231,14 @@ fn controlling_terminal() -> Option<std::fs::File> {
         .write(true)
         .open("/dev/tty")
         .ok();
-    // Until a console and child containment adapter is qualified, there is
-    // no controlling terminal. Never resolve a Unix device path on Windows.
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    return std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
+        .ok()
+        .filter(|file| file.is_terminal() && signet_win32::console::local());
+    #[cfg(not(any(windows, unix)))]
     None
 }
 
@@ -271,6 +276,11 @@ pub(crate) fn run(
         .stderr(Stdio::piped());
     // A prompt killed while reading leaves echo off.
     let terminal = controlling_terminal().and_then(platform::TerminalModes::save);
+    #[cfg(windows)]
+    let Ok((child, job)) = signet_win32::console::spawn(&mut command) else {
+        return ChildOutcome::NotSpawned;
+    };
+    #[cfg(not(windows))]
     let Ok(child) = command.spawn() else {
         return ChildOutcome::NotSpawned;
     };
@@ -297,6 +307,8 @@ pub(crate) fn run(
     if !matches!(status, Some(Ok(_))) {
         platform::kill_tree(&mut child.0);
     }
+    #[cfg(windows)]
+    drop(job);
     if let Some(drained) = drained {
         // A surviving holder of the pipe cannot hang the parent.
         let _ = drained.recv_timeout(DRAIN);
@@ -436,14 +448,17 @@ mod platform {
     }
 }
 
-/// Private storage is unqualified off Unix, so no attempt reaches a child there.
 #[cfg(not(unix))]
 mod platform {
+    use super::{Child, ExitStatus};
+    #[cfg(windows)]
+    pub(super) use signet_win32::console::TerminalModes;
+    #[cfg(not(windows))]
     use std::fs::File;
 
-    use super::{Child, ExitStatus};
-
+    #[cfg(not(windows))]
     pub(super) struct TerminalModes;
+    #[cfg(not(windows))]
     impl TerminalModes {
         pub(super) fn save(_: File) -> Option<Self> {
             None

@@ -234,6 +234,14 @@ pub fn enroll_step(
     // A zero wait limit refuses before anything is saved.
     let deadline = tool.attempt_deadline(None)?;
     let Generation { step, capability } = begin_generation(session, tool, policy, action)?;
+    if step.mode.platform_key() {
+        let result = crate::native::enroll(session, step.mode, deadline);
+        let mut attempt = finish_generation(session, tool, crate::native::outcome(&result))?;
+        if let Err(error) = result {
+            attempt.refusal = Some(error);
+        }
+        return Ok(attempt);
+    }
     let handle = session.key_path(step.role);
     let outcome = match tool.generation_command(
         &capability,

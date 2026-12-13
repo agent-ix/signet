@@ -17,18 +17,22 @@ use crate::keys::SignerMode;
 use crate::session::HomeOperation;
 use crate::workflow::{self, Expectation};
 
-const MODES: [SignerMode; 5] = [
+const MODES: [SignerMode; 7] = [
     SignerMode::Software,
     SignerMode::YubikeyTouch,
     SignerMode::YubikeyUv,
     SignerMode::YubikeyNoTouch,
     SignerMode::MacosNative,
+    SignerMode::LinuxFingerprint,
+    SignerMode::WindowsHello,
 ];
-const CLASSES: [AuthenticatorClass; 4] = [
+const CLASSES: [AuthenticatorClass; 6] = [
     AuthenticatorClass::Software,
     AuthenticatorClass::YubikeyFido2,
     AuthenticatorClass::MacosSeBiometric,
     AuthenticatorClass::WindowsHelloTpm,
+    AuthenticatorClass::LinuxTpm,
+    AuthenticatorClass::WindowsPlatform,
 ];
 
 #[implements("FR-007-AC-10", "FR-014-AC-1", "FR-014-AC-5")]

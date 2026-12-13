@@ -43,7 +43,13 @@ The stories cover importing an existing P-256 security key, rejecting wrong key 
 
 All four combinations of user presence and user verification run through setup, signing and verification for touch, verified, no-touch, macOS import and the Windows OpenSSH declaration. For that declaration, the stand-in prompts for its own FIDO PIN. Only UP and UV together pass. When Signet refuses to export, the test constructs a response from the retained signatures and checks the verifier independently.
 
-The manual Windows CI job compiles every target and runs selected portable contracts with simulated observations. It also checks that private storage refusal leaves no directory. Tests that need the Unix terminal, OpenSSH fixtures or Docker image run separately on Unix.
+The Linux fingerprint and Windows Hello stories exercise setup, dual signing,
+public export, trust and offline verification with software P-256 credentials.
+Only a Docker unit-test child can substitute these credentials. The verifier
+uses the release executable. The Linux image also builds the service and tests
+its frame decoder and fprintd status handling. A network-isolated build step starts swtpm on loopback and runs the broker's actual TPM2 provider commands for generation, public-key extraction and signing. The test checks the result with an independent P-256 verifier and rejects changed bytes.
+
+The manual Windows CI job compiles every target and runs selected portable contracts with simulated observations. It exercises owner-only storage, reader/writer exclusion and durable replacement. Tests that need the Unix terminal, OpenSSH fixtures or Docker image run separately on Unix.
 
 ## What the Rust checks establish
 

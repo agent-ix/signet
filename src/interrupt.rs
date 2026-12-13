@@ -14,6 +14,15 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// True while nothing holds the guard: the handler then takes the default action.
 static IDLE: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// A guarded native prompt has no OpenSSH child to receive Ctrl-C.
+#[implements("FR-018-AC-5", "FR-018-AC-8", "FR-018-AC-11")]
+pub(crate) fn interrupted() -> bool {
+    INTERRUPTED
+        .get()
+        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 static INSTALL: Mutex<()> = Mutex::new(());
 
@@ -29,6 +38,9 @@ fn idle() -> Result<Arc<AtomicBool>> {
     if let Some(flag) = IDLE.get() {
         return Ok(flag.clone());
     }
+    let interrupted = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(SIGINT, interrupted.clone()).map_err(|_| refused())?;
+    let _ = INTERRUPTED.set(interrupted);
     let flag = Arc::new(AtomicBool::new(true));
     signal_hook::flag::register_conditional_default(SIGINT, flag.clone()).map_err(|_| refused())?;
     Ok(IDLE.get_or_init(|| flag).clone())
@@ -42,7 +54,11 @@ impl SurviveInterrupt {
     #[implements("FR-006-AC-7", "FR-007-AC-8")]
     pub fn hold() -> Result<Self> {
         let flag = idle()?;
-        HOLDERS.fetch_add(1, Ordering::SeqCst);
+        if HOLDERS.fetch_add(1, Ordering::SeqCst) == 0 {
+            if let Some(interrupted) = INTERRUPTED.get() {
+                interrupted.store(false, Ordering::SeqCst);
+            }
+        }
         flag.store(false, Ordering::SeqCst);
         Ok(Self(flag))
     }
@@ -74,6 +90,7 @@ mod tests {
             let outer = SurviveInterrupt::hold().unwrap();
             drop(SurviveInterrupt::hold().unwrap());
             signal_hook::low_level::raise(SIGINT).unwrap();
+            assert!(interrupted());
             println!("survived");
             drop(outer);
             signal_hook::low_level::raise(SIGINT).unwrap();
