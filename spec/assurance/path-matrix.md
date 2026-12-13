@@ -279,6 +279,35 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-175 | - hostile, oversized, truncated or second request | closed, no grant | invalid/request | unchanged | run again | RequestGuard | FR-011-AC-3, FR-011-AC-4 | U |
 | PM-176 | - cancel or deadline after begin | unknown_interaction | cancelled/request or timeout/tool | record | reconcile, retry | GrantGuard | FR-011-AC-5 | U |
 
+### Platform diagnostics, signing and qualification model
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-251 | + setup with account verifier or fingerprint reader | OS observation only | - | nothing | inspect tool support | - | FR-018-AC-1, FR-018-AC-16 | U |
+| PM-252 | - missing service, malformed reply or unknown OS result | inconclusive | - | nothing | refresh | - | FR-018-AC-16 | U |
+| PM-253 | + OpenSSH declaration with companion and verified UP and UV | verified | - | both signatures | export | VerificationGuard | FR-018-AC-15 | D |
+| PM-254 | - OpenSSH declaration missing UP or UV | observed_failure | presence/device | retain signatures | inspect | VerificationGuard | FR-018-AC-15 | D |
+| PM-255 | - private host storage unavailable | no session | unqualified/session | nothing | use a supported host | - | FR-018-AC-19 | U |
+| PM-256 | + helper beside selected Windows tool | inspected | - | nothing | check usage | - | FR-018-AC-18 | U |
+| PM-257 | - unrelated helper outside the selected flat installation | undetermined | - | nothing | select complete build | - | FR-018-AC-18 | U |
+| PM-258 | + platform.dispatch | pending | - | model only | await reply | DispatchGuard | FR-018-AC-17 | U |
+| PM-259 | + platform.receive | checking | - | model only | verify | ReplyGuard | FR-018-AC-17 | U |
+| PM-260 | + platform.complete | closed | - | model only | none | CompleteGuard | FR-018-AC-17 | U |
+| PM-261 | - platform.refuse | closed | - | model only | none | RefusalGuard | FR-018-AC-17 | U |
+| PM-262 | - platform.reject | closed | - | model only | none | RejectionGuard | FR-018-AC-17 | U |
+| PM-263 | - platform.abandon from preparing, pending or checking | closed | - | model only | none | - | FR-018-AC-17 | U |
+| PM-264 | - forbidden event, stale reply or failed guard | unchanged | - | model only | no effect | all | FR-018-AC-17 | U |
+| PM-265 | + fresh local match on the claimed reader | released | - | model only | one broker grant | authenticated active account | FR-018-AC-8 | U |
+| PM-266 | - foreign, stale or cancelled scan | released | - | model only | no grant | scan binding | FR-018-AC-8 | U |
+| PM-267 | + valid signed single-use command | consumed | - | model only | one signature | exact key, operation, nonce, digest and deadline | FR-018-AC-9 | U |
+| PM-268 | - expired, replayed, substituted or absent grant | refused | - | model only | no signature | broker signature | FR-018-AC-9 | U |
+| PM-269 | + verified platform assertion | checked | - | model only | candidate for common checks | credential and request binding | FR-018-AC-10 | U |
+| PM-270 | - wrong assertion context, bad signature or missing flags | refused | - | model only | no candidate | assertion checks | FR-018-AC-10 | U |
+| PM-271 | + Linux platform enrollment and dual signing with simulated P-256 credential | verified | - | companion and plain ECDSA | export, trust and verify offline | VerificationGuard | FR-018-AC-7, FR-018-AC-12, FR-018-AC-13 | D |
+| PM-272 | + Windows platform enrollment and dual signing with simulated WebAuthn credential | verified | - | companion and assertion | export, trust and verify offline | VerificationGuard | FR-018-AC-7, FR-018-AC-10, FR-018-AC-13 | D |
+| PM-273 | - invalid Linux broker frame or mismatched request | refused | no credential use | unchanged | submit a valid request | exact request, principal, key and window | FR-018-AC-8, FR-018-AC-9 | D |
+| PM-274 | - malformed or substituted Windows assertion | refused | signature/provider | no verified response | inspect evidence | exact challenge, origin, flags and signature | FR-018-AC-10 | U |
+
 ## Attested qualification
 
 Run by a person on real hardware only to attest a qualification, and recorded as NFR-002-AC-4 states. It covers what a container cannot: Apple's OpenSSH and `ssh-keychain.dylib`, a macOS terminal and its permission prompts, the Secure Enclave and Touch ID, and real authenticator firmware and HID behaviour. Nothing here gates development, tests or merge.

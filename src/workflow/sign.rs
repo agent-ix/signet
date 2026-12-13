@@ -381,7 +381,8 @@ fn window_left(expires_at: Option<u64>) -> Option<Duration> {
     "FR-012-AC-6",
     "NFR-001-AC-2",
     "NFR-001-AC-3",
-    "FR-015-AC-8"
+    "FR-015-AC-8",
+    "FR-018-AC-7"
 )]
 pub fn sign_step(
     session: &mut Session,
@@ -404,6 +405,22 @@ pub fn sign_step(
         &|| Ok(()),
         &clock,
     )?;
+    if selection.mode().platform_key() {
+        let result = tool
+            .attempt_deadline(window_left(selection.expires_at()))
+            .and_then(|deadline| crate::native::sign(&ticket.selection, &payload, deadline));
+        let mut attempt = finish_step(
+            ticket,
+            tool,
+            policy,
+            crate::native::outcome(&result),
+            &clock,
+        )?;
+        if let Err(error) = result {
+            attempt.refusal = Some(error);
+        }
+        return Ok(attempt);
+    }
     let command = tool.signing_command(
         ticket.capability(),
         KeyUse {

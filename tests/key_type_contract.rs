@@ -624,6 +624,9 @@ fn native_import_records_a_p256_security_key_with_the_selected_fingerprint() {
     .unwrap();
     identity(observe(FINGERPRINT));
     std::fs::remove_file(&handle).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&public, &handle).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&public, &handle).unwrap();
     identity(observe(FINGERPRINT));
 }

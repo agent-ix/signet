@@ -14,6 +14,17 @@ fn native_terminal(signer: &Installation) -> ViewDriver {
 }
 
 fn platform_terminal(signer: &Installation, native: bool) -> ViewDriver {
+    fixture_terminal(
+        signer,
+        if native {
+            "capability::simulated_native::terminal"
+        } else {
+            "capability::simulated_native::windows_terminal"
+        },
+    )
+}
+
+fn fixture_terminal(signer: &Installation, fixture: &str) -> ViewDriver {
     assert_contained();
     // Ask Cargo for the exact unit-test executable, never search by filename.
     static DRIVER: OnceLock<PathBuf> = OnceLock::new();
@@ -58,11 +69,7 @@ fn platform_terminal(signer: &Installation, native: bool) -> ViewDriver {
         &[
             "--ignored",
             "--exact",
-            if native {
-                "capability::simulated_native::terminal"
-            } else {
-                "capability::simulated_native::windows_terminal"
-            },
+            fixture,
             "--nocapture",
             "--test-threads=1",
         ],
@@ -112,6 +119,8 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     };
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
+    assert!(row(&screen, &["Signing method"]) < row(&screen, &["Post-quantum"]));
+    assert!(row(&screen, &["Post-quantum"]) < row(&screen, &["Signer name"]));
     row(&screen, &["Post-quantum", "Required"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
@@ -140,6 +149,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
 fn review(view: &mut ViewDriver, existing: Option<&Identity>) {
     configure(view, existing);
     let plan = view.see("Review signer setup");
+    assert!(plan.contains("declared class proves neither"), "{plan}");
     assert!(
         plan.contains("mldsa44-ed25519") && plan.contains("ecdsa-sk"),
         "{plan}"
@@ -191,7 +201,7 @@ fn enroll(signer: &Installation, view: &mut ViewDriver, existing: Option<&Identi
             AuthenticatorClass::MacosSeBiometric
         );
     } else {
-        assert_eq!(primary.public.mode, SignerMode::YubikeyTouch);
+        assert_eq!(primary.public.mode, SignerMode::YubikeyUv);
         assert_eq!(
             primary.public.declared_class,
             AuthenticatorClass::WindowsHelloTpm
@@ -235,18 +245,18 @@ fn round_trip(native: bool) {
     let before = signer.journal().len();
     sign_companion(&signer, &mut view, "platform");
     assert_eq!(signer.journal().len(), before);
-    // A simulated platform confirmation, independent of a typed PIN.
+    // The Windows declaration uses verified OpenSSH, which owns its PIN prompt.
     signer.script(&Scenario {
         reported_flags: Some(0x05),
         ..Scenario::default()
     });
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     let response = signer.path("response.json");
     finish(&mut view, &response);
     let calls = signer.calls_since(before);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].operation, Operation::Sign);
-    assert!(!calls[0].pin_given);
+    assert_eq!(calls[0].pin_given, !native);
     assert_eq!(calls[0].reported_flags, Some(5));
     quit(view);
     // The verifier always runs the shipping binary in a separate home.
@@ -258,7 +268,7 @@ fn round_trip(native: bool) {
     menu(&mut view, TRUST);
     view.step("Enrollment file", &typed(text(&public)));
     view.step(FINGERPRINT_FIELD, &typed(&key.fingerprint));
-    let (mode, class) = if native { (4, 2) } else { (1, 3) };
+    let (mode, class) = if native { (4, 2) } else { (2, 3) };
     view.send(&format!(
         "{}\r{}\r{RIGHT}\r",
         RIGHT.repeat(mode),
@@ -276,6 +286,11 @@ fn round_trip(native: bool) {
     assert!(primary.contains(&key.fingerprint) && primary.contains("ecdsa-sk (classical_256)"));
     row(primary, &["Mode", key.mode.as_str()]);
     row(primary, &["Declared class", key.declared_class.as_str()]);
+    if !native {
+        let text = primary.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("does not identify the method"), "{text}");
+        assert!(text.contains("nothing attests"), "{text}");
+    }
     assert!(!receiver.path("home/policy/enrollment.json").exists());
     view.send(ENTER);
     view.see("Signer trusted");
@@ -297,7 +312,6 @@ fn round_trip(native: bool) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-005-AC-15",
     "FR-007-AC-15",
@@ -312,21 +326,22 @@ fn native_import_dual_signing_and_verifier_handover() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-007-AC-15",
     "FR-014-AC-5",
     "FR-014-AC-2",
     "FR-015-AC-10",
     "FR-017-AC-9",
-    "NFR-002-AC-1"
+    "NFR-002-AC-1",
+    "FR-018-AC-2",
+    "FR-018-AC-12",
+    "FR-018-AC-14"
 )]
 fn windows_hello_declaration_dual_signing_and_verifier_handover() {
     round_trip(false);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-13", "FR-005-AC-15", "FR-015-AC-4", "NFR-002-AC-2")]
 fn native_import_requires_the_selected_handle_type_and_fingerprint_before_generation() {
     let signer = Installation::new();
@@ -391,8 +406,13 @@ fn native_import_requires_the_selected_handle_type_and_fingerprint_before_genera
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-005-AC-14", "FR-005-AC-15", "FR-007-AC-10", "FR-015-AC-3")]
+#[trace(
+    "FR-005-AC-14",
+    "FR-005-AC-15",
+    "FR-007-AC-10",
+    "FR-015-AC-3",
+    "FR-018-AC-6"
+)]
 fn native_public_file_is_rechecked_after_companion_and_recovers_without_another_generation() {
     let signer = Installation::new();
     let real = identity(&signer, "existing", "ecdsa-sk");
@@ -431,12 +451,13 @@ fn native_public_file_is_rechecked_after_companion_and_recovers_without_another_
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-004-AC-21",
     "FR-004-AC-24",
     "FR-015-AC-10",
     "FR-015-AC-3",
+    "FR-018-AC-7",
+    "FR-018-AC-11",
     "NFR-002-AC-7"
 )]
 fn platform_failures_retry_only_the_primary() {
@@ -489,13 +510,14 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     sign_companion(&signer, &mut view, "failed");
     signer.script(&scenario);
     let before = signer.journal().len();
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     view.see("Operation needs attention");
     let calls = signer.calls_since(before);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].failure, Some(reason));
     let saved = session(&signer, "sign");
     assert_eq!(saved.stage(), Stage::Sign(SignStage::ObservedFailure));
+    let failed_operation = saved.record().operation_id;
     assert!(workflow::response(&saved).is_err());
     let steps = &saved.record().signing().unwrap().steps;
     let first = steps[0].verified.clone().unwrap();
@@ -513,10 +535,11 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
     menu(&mut view, SIGN);
     view.step("Choose what to sign", &down(1));
     view.see("Primary key");
-    sign_step(&mut view, None);
+    sign_step(&mut view, (!native).then_some(("Enter PIN for", PIN)));
     finish(&mut view, &signer.path("response.json"));
     let saved = session(&signer, "sign");
     assert_eq!(saved.stage(), Stage::Sign(SignStage::Verified));
+    assert_ne!(saved.record().operation_id, failed_operation);
     assert_eq!(
         saved.record().signing().unwrap().steps[0].verified.as_ref(),
         Some(&first)
@@ -529,7 +552,6 @@ fn retry_primary(native: bool, scenario: Scenario, reason: Failure) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-11", "FR-005-AC-7", "NFR-002-AC-2")]
 fn linux_release_refuses_the_same_identity_the_test_child_can_import() {
     let signer = Installation::new();
@@ -651,14 +673,15 @@ fn flag_matrix(choice: DeviceChoice) {
             reported_flags: Some(byte),
             ..Scenario::default()
         });
-        let pin = matches!(choice, Verified);
-        sign_step(
-            &mut view,
-            pin.then_some(("Enter PIN for ED25519-SK key", PIN)),
-        );
+        let prompt = match choice {
+            Verified => Some(("Enter PIN for ED25519-SK key", PIN)),
+            Hello => Some(("Enter PIN for ECDSA-SK key", PIN)),
+            Touch | Native | NoTouch => None,
+        };
+        sign_step(&mut view, prompt);
         let accepted = match choice {
-            Touch | Native | Hello => up,
-            Verified => up && uv,
+            Touch | Native => up,
+            Verified | Hello => up && uv,
             NoTouch => true,
         };
         let response = signer.path("response.json");
@@ -694,49 +717,49 @@ fn flag_matrix(choice: DeviceChoice) {
         let calls = signer.calls_since(before);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].operation, Operation::Sign);
-        assert_eq!(calls[0].pin_given, pin);
+        assert_eq!(calls[0].pin_given, prompt.is_some());
         assert_eq!(calls[0].reported_flags, Some(byte));
         quit(view);
     }
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn touch_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Touch);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn verified_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Verified);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn no_touch_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::NoTouch);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
 fn native_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Native);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-003-AC-14", "FR-015-AC-9", "FR-017-AC-4", "NFR-002-AC-7")]
+#[trace(
+    "FR-003-AC-14",
+    "FR-015-AC-9",
+    "FR-017-AC-4",
+    "NFR-002-AC-7",
+    "FR-018-AC-15"
+)]
 fn hello_checks_all_presence_and_verification_combinations() {
     flag_matrix(DeviceChoice::Hello);
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-005-AC-16", "FR-015-AC-3", "FR-007-AC-10", "NFR-002-AC-7")]
 fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generation() {
     for (scenario, reason) in [
@@ -792,8 +815,15 @@ fn hello_primary_failure_keeps_the_companion_private_and_never_retries_generatio
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
-#[trace("FR-007-AC-16", "FR-007-AC-5", "FR-015-AC-2", "NFR-002-AC-2")]
+#[trace(
+    "FR-007-AC-16",
+    "FR-007-AC-5",
+    "FR-015-AC-2",
+    "NFR-002-AC-2",
+    "FR-018-AC-1",
+    "FR-018-AC-15",
+    "FR-018-AC-19"
+)]
 fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
     for (native, label, method, hidden) in [
         (true, "macOS identity", "macOS · import", "Windows Hello"),
@@ -810,7 +840,12 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
             assert!(!screen.contains("FIDO advertised"), "{screen}");
         }
         row(&screen, &["✓ FIDO provider", "helper working"]);
-        row(&screen, &[label, "Supported with a companion"]);
+        if native {
+            row(&screen, &[label, "Supported with a companion"]);
+        } else {
+            row(&screen, &[label, "Could not check"]);
+            row(&screen, &["Hello signing", "Native signing unavailable"]);
+        }
         assert!(!screen.contains(hidden), "{screen}");
         view.send(DETAILS);
         let details = view.see("UNAVAILABLE ACTIONS");
@@ -818,6 +853,10 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
         menu(&mut view, ENROLL);
         view.step("Signing method", "\x1b[D");
         let last = view.see(method);
+        if !native {
+            assert!(last.contains("Windows Hello declaration"), "{last}");
+            assert!(last.contains("never in OpenSSH"), "{last}");
+        }
         row(&last, &["Post-quantum", "Required"]);
         assert_eq!(last.contains("CTK reference"), native);
         assert!(!last.contains(hidden));
@@ -828,4 +867,116 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
         assert!(signer.journal().is_empty());
         assert!(!signer.path("home").exists());
     }
+}
+
+fn platform_round_trip(hello: bool) {
+    let signer = Installation::new();
+    let (fixture, steps, label, mode, class) = if hello {
+        (
+            "capability::simulated_native::hello_terminal",
+            5,
+            "Windows Hello · PIN",
+            6,
+            5,
+        )
+    } else {
+        (
+            "capability::simulated_native::fingerprint_terminal",
+            4,
+            "Fingerprint · Linux TPM",
+            5,
+            4,
+        )
+    };
+    let mut view = fixture_terminal(&signer, fixture);
+    menu(&mut view, ENROLL);
+    view.step("Signing method", &RIGHT.repeat(steps));
+    let screen = view.see(label);
+    row(&screen, &["Post-quantum", "Required"]);
+    row(&screen, &["Companion", "mldsa44-ed25519"]);
+    view.send("\r\roperator\r\r");
+    view.see("Review signer setup");
+    assert!(signer.journal().is_empty());
+    companion(&mut view);
+    view.see("Signer enrolled");
+    let enrollment = signer.enrollment();
+    let key = &enrollment.primary().public;
+    assert_eq!(
+        key.mode,
+        if hello {
+            SignerMode::WindowsHello
+        } else {
+            SignerMode::LinuxFingerprint
+        }
+    );
+    let public = signer.path("platform-enrollment.json");
+    export_enrollment(&mut view, &public);
+    let bytes = std::fs::read_to_string(&public).unwrap();
+    assert!(!bytes.contains("credential") && !bytes.contains(text(&signer.path(""))));
+    sign_companion(&signer, &mut view, "native");
+    sign_step(&mut view, None);
+    let response = signer.path("platform-response.json");
+    finish(&mut view, &response);
+    quit(view);
+    assert!(signer.journal().is_empty());
+
+    let receiver = Installation::new();
+    let mut view = launch(&receiver, &[]);
+    menu(&mut view, TRUST);
+    view.step("Enrollment file", &typed(text(&public)));
+    view.step(FINGERPRINT_FIELD, &typed(&key.fingerprint));
+    view.send(&format!(
+        "{}\r{}\r{RIGHT}\r",
+        RIGHT.repeat(mode),
+        RIGHT.repeat(class)
+    ));
+    view.step(
+        "Companion fingerprint",
+        &typed(&enrollment.keys().companion().unwrap().public.fingerprint),
+    );
+    view.send(ENTER);
+    let preview = view.see("Trust these keys");
+    row(&preview, &["Mode", key.mode.as_str()]);
+    view.send(ENTER);
+    view.see("Signer trusted");
+    assert!(verify_file(&mut view, &response, ACCEPT));
+    let facts = view.see("PRIMARY SIGNATURE");
+    let (_, primary) = facts.split_once("PRIMARY SIGNATURE").unwrap();
+    row(primary, &["Signature valid", "yes"]);
+    for flag in ["User presence (UP)", "User verification (UV)"] {
+        assert_eq!(
+            primary
+                .lines()
+                .any(|l| l.contains(flag) && l.contains("yes")),
+            hello
+        );
+    }
+    assert!(receiver.journal().is_empty());
+    quit(view);
+}
+
+#[test]
+#[trace(
+    "FR-018-AC-2",
+    "FR-018-AC-6",
+    "FR-018-AC-7",
+    "FR-018-AC-12",
+    "FR-018-AC-13",
+    "NFR-002-AC-2"
+)]
+fn platform_hello_dual_signing_and_offline_verification() {
+    platform_round_trip(true);
+}
+
+#[test]
+#[trace(
+    "FR-018-AC-2",
+    "FR-018-AC-6",
+    "FR-018-AC-7",
+    "FR-018-AC-12",
+    "FR-018-AC-13",
+    "NFR-002-AC-2"
+)]
+fn platform_fingerprint_dual_signing_and_offline_verification() {
+    platform_round_trip(false);
 }

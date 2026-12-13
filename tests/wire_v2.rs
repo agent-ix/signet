@@ -467,6 +467,40 @@ fn dual_enrollment() -> Enrollment {
 }
 
 #[test]
+#[trace("FR-018-AC-6", "FR-018-AC-14", "FR-018-AC-15")]
+fn legacy_windows_declarations_preserve_flags_and_cannot_name_a_native_adapter() {
+    for (mode, presence, verification) in [
+        (SignerMode::YubikeyTouch, true, false),
+        (SignerMode::YubikeyUv, true, true),
+        (SignerMode::YubikeyNoTouch, false, false),
+    ] {
+        let mut keys = dual_keys();
+        keys[1] = public_key(KeyRole::Primary, mode, KeyType::EcdsaSk, "B");
+        keys[1].declared_class = AuthenticatorClass::WindowsHelloTpm;
+        let public = PublicEnrollment::new("operator", keys).unwrap();
+        let bytes = serde_json::to_vec(&public).unwrap();
+        let decoded = PublicEnrollment::decode(&bytes).unwrap();
+        assert_eq!(decoded, public);
+        let primary = decoded.keys().primary();
+        let flags = ix_signet::keys::required_flags(primary.role, primary.mode);
+        assert_eq!(
+            (flags.user_present, flags.user_verified),
+            (presence, verification)
+        );
+        for (field, value) in [
+            ("mode", "windows_hello"),
+            ("mode", "linux_fingerprint"),
+            ("native_identity", "local-key"),
+            ("handle", "private-reference"),
+        ] {
+            let mut changed = serde_json::to_value(&public).unwrap();
+            changed["keys"][1][field] = json!(value);
+            assert!(PublicEnrollment::decode(&serde_json::to_vec(&changed).unwrap()).is_err());
+        }
+    }
+}
+
+#[test]
 #[trace("FR-003-AC-9", "FR-015-AC-1", "FR-015-AC-6", "FR-014-AC-2")]
 fn enrollment_records_are_strict_version_two_and_bound_to_their_signer_lines() {
     let enrollment = dual_enrollment();

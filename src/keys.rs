@@ -187,8 +187,17 @@ pub enum SignerMode {
     YubikeyNoTouch,
     /// Existing macOS native SK handle with Apple's measured provider.
     MacosNative,
+    /// Linux broker with a TPM key and fprintd authorization.
+    LinuxFingerprint,
+    /// Windows platform WebAuthn with required verification.
+    WindowsHello,
 }
 impl SignerMode {
+    /// True only for keys created by Signet's platform adapters.
+    #[implements("FR-018-AC-14")]
+    pub const fn platform_key(self) -> bool {
+        matches!(self, Self::LinuxFingerprint | Self::WindowsHello)
+    }
     /// The name the mode has on the wire.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -197,6 +206,8 @@ impl SignerMode {
             Self::YubikeyUv => "yubikey_uv",
             Self::YubikeyNoTouch => "yubikey_no_touch",
             Self::MacosNative => "macos_native",
+            Self::LinuxFingerprint => "linux_fingerprint",
+            Self::WindowsHello => "windows_hello",
         }
     }
 }
@@ -215,6 +226,18 @@ const YUBIKEY_MODES: &[SignerMode] = &[
     SignerMode::YubikeyNoTouch,
 ];
 const MODE_ROWS: &[ModeRow] = &[
+    ModeRow {
+        modes: &[SignerMode::LinuxFingerprint],
+        class: AuthenticatorClass::LinuxTpm,
+        primary: &[KeyType::Ecdsa],
+        companion: &[],
+    },
+    ModeRow {
+        modes: &[SignerMode::WindowsHello],
+        class: AuthenticatorClass::WindowsPlatform,
+        primary: &[KeyType::EcdsaSk],
+        companion: &[],
+    },
     ModeRow {
         modes: &[SignerMode::Software],
         class: AuthenticatorClass::Software,
@@ -250,6 +273,8 @@ pub const fn default_class(mode: SignerMode) -> AuthenticatorClass {
             AuthenticatorClass::YubikeyFido2
         }
         SignerMode::MacosNative => AuthenticatorClass::MacosSeBiometric,
+        SignerMode::LinuxFingerprint => AuthenticatorClass::LinuxTpm,
+        SignerMode::WindowsHello => AuthenticatorClass::WindowsPlatform,
     }
 }
 
@@ -361,11 +386,16 @@ impl CompanionRule {
     #[implements("FR-015-AC-1", "FR-015-AC-2")]
     pub const fn for_primary(mode: Option<SignerMode>, declared_class: AuthenticatorClass) -> Self {
         match declared_class {
-            AuthenticatorClass::MacosSeBiometric | AuthenticatorClass::WindowsHelloTpm => {
-                Self::Required
-            }
+            AuthenticatorClass::MacosSeBiometric
+            | AuthenticatorClass::WindowsHelloTpm
+            | AuthenticatorClass::LinuxTpm
+            | AuthenticatorClass::WindowsPlatform => Self::Required,
             AuthenticatorClass::Software | AuthenticatorClass::YubikeyFido2 => match mode {
-                Some(SignerMode::MacosNative) => Self::Required,
+                Some(
+                    SignerMode::MacosNative
+                    | SignerMode::WindowsHello
+                    | SignerMode::LinuxFingerprint,
+                ) => Self::Required,
                 Some(SignerMode::Software) => Self::Forbidden,
                 Some(
                     SignerMode::YubikeyTouch | SignerMode::YubikeyUv | SignerMode::YubikeyNoTouch,
@@ -501,13 +531,16 @@ impl RequiredFlags {
 
 /// The flags a key of this role and enrolled mode must show. A companion
 /// requires none.
-#[implements("FR-003-AC-14")]
+#[implements("FR-003-AC-14", "FR-018-AC-12")]
 pub const fn required_flags(role: KeyRole, mode: SignerMode) -> RequiredFlags {
     let (user_present, user_verified) = match (role, mode) {
         (KeyRole::Companion, _)
-        | (KeyRole::Primary, SignerMode::Software | SignerMode::YubikeyNoTouch) => (false, false),
+        | (
+            KeyRole::Primary,
+            SignerMode::Software | SignerMode::YubikeyNoTouch | SignerMode::LinuxFingerprint,
+        ) => (false, false),
         (KeyRole::Primary, SignerMode::YubikeyTouch | SignerMode::MacosNative) => (true, false),
-        (KeyRole::Primary, SignerMode::YubikeyUv) => (true, true),
+        (KeyRole::Primary, SignerMode::YubikeyUv | SignerMode::WindowsHello) => (true, true),
     };
     RequiredFlags {
         user_present,

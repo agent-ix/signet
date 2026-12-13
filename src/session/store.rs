@@ -253,49 +253,70 @@ fn read_record(directory: &Path, id: Uuid) -> Result<SessionRecord> {
 
 /// A held lock on a session directory itself, so a session whose files are
 /// wrong can still be locked and nothing is created inside it.
+#[implements("FR-004-AC-22", "FR-018-AC-19", "FR-018-AC-4")]
 fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
+    require_private_storage(ErrorLayer::Session)?;
     let refused = |message| Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message);
     let metadata = fs::symlink_metadata(path).map_err(|_| refused("no such session"))?;
     if !metadata.is_dir() {
         return Err(changed("session path is not a directory"));
     }
-    let file = File::open(path).map_err(|_| changed("session directory cannot be opened"))?;
-    let locked = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    locked.map_err(|_| {
-        Error::new(
-            ErrorCode::Locked,
-            ErrorLayer::Session,
-            "another process holds this session",
-        )
-    })?;
-    let lock = FileLock(file);
-    check_still_named(&lock, path)?;
-    Ok(lock)
+    #[cfg(windows)]
+    {
+        check_private(path, true, ErrorLayer::Session)?;
+        return signet_win32::storage::lock_dir(path, shared)
+            .map(FileLock)
+            .map_err(|err| {
+                if err.raw_os_error() == Some(32) {
+                    Error::new(
+                        ErrorCode::Locked,
+                        ErrorLayer::Session,
+                        "another process holds this session",
+                    )
+                } else {
+                    changed("session directory cannot be locked")
+                }
+            });
+    }
+    #[cfg(not(windows))]
+    {
+        let file = File::open(path).map_err(|_| changed("session directory cannot be opened"))?;
+        let locked = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        locked.map_err(|_| {
+            Error::new(
+                ErrorCode::Locked,
+                ErrorLayer::Session,
+                "another process holds this session",
+            )
+        })?;
+        let lock = FileLock(file);
+        #[cfg(unix)]
+        check_still_named(&lock, path)?;
+        Ok(lock)
+    }
 }
 
 /// After locking, the path must still name the locked directory: an archive may
 /// have moved it between opening and locking.
+#[cfg(unix)]
 #[implements("FR-004-AC-22")]
 fn check_still_named(lock: &FileLock, path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let moved = || {
-            Error::new(
-                ErrorCode::Interrupted,
-                ErrorLayer::Session,
-                "session was archived while it was being opened",
-            )
-        };
-        let locked = lock.0.metadata().map_err(|_| moved())?;
-        let named = fs::symlink_metadata(path).map_err(|_| moved())?;
-        if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
-            return Err(moved());
-        }
+    use std::os::unix::fs::MetadataExt;
+    let moved = || {
+        Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Session,
+            "session was archived while it was being opened",
+        )
+    };
+    let locked = lock.0.metadata().map_err(|_| moved())?;
+    let named = fs::symlink_metadata(path).map_err(|_| moved())?;
+    if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
+        return Err(moved());
     }
     Ok(())
 }
@@ -432,7 +453,7 @@ impl Session {
         private_dir(parent, ErrorLayer::Session)
     }
     /// Give the files a child made private modes. Unexpected types refuse.
-    #[implements("NFR-001-AC-1", "FR-012-AC-6")]
+    #[implements("NFR-001-AC-1", "FR-012-AC-6", "FR-018-AC-4")]
     pub(crate) fn seal(&self, paths: &[PathBuf]) -> Result<()> {
         for path in paths {
             let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -441,6 +462,8 @@ impl Session {
             if !metadata.is_file() {
                 return Err(changed("owned artifact has unexpected type"));
             }
+            #[cfg(windows)]
+            check_private(path, false, ErrorLayer::Session)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -461,21 +484,28 @@ fn write_record(directory: &Path, record: &SessionRecord) -> Result<()> {
     )
 }
 
+#[cfg(not(windows))]
 fn sync_directory(path: &Path, layer: ErrorLayer) -> Result<()> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(Error::io_at(layer))
 }
 /// One atomic, synced rename.
+#[implements("FR-018-AC-4")]
 fn rename(from: &Path, to: &Path, layer: ErrorLayer) -> Result<()> {
     point(layer)?;
-    fs::rename(from, to).map_err(Error::io_at(layer))?;
-    for path in [from, to] {
-        if let Some(parent) = path.parent() {
-            sync_directory(parent, layer)?;
+    #[cfg(windows)]
+    return signet_win32::storage::rename(from, to, false).map_err(Error::io_at(layer));
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to).map_err(Error::io_at(layer))?;
+        for path in [from, to] {
+            if let Some(parent) = path.parent() {
+                sync_directory(parent, layer)?;
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Every session in the listing, by id.
@@ -623,24 +653,47 @@ fn check_archivable(directory: &Path, record: &SessionRecord) -> Result<()> {
     Ok(())
 }
 
+/// Check the host before even creating the first private directory.
+#[implements("FR-018-AC-19")]
+pub(crate) fn require_private_storage(layer: ErrorLayer) -> Result<()> {
+    if cfg!(any(unix, windows)) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorCode::Unqualified,
+            layer,
+            "private storage ACL qualification is pending on this platform",
+        ))
+    }
+}
+
 /// Create/check a private directory without relaxing existing permissions.
-#[implements("NFR-001-AC-1")]
+#[implements("NFR-001-AC-1", "FR-018-AC-19", "FR-018-AC-4")]
 pub fn private_dir(path: &Path, layer: ErrorLayer) -> Result<()> {
+    require_private_storage(layer)?;
     if !path.exists() {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            point(layer)?;
+            signet_win32::storage::create_dir(path).map_err(Error::io_at(layer))?;
         }
-        point(layer)?;
-        builder.create(path).map_err(Error::io_at(layer))?;
+        #[cfg(not(windows))]
+        {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            point(layer)?;
+            builder.create(path).map_err(Error::io_at(layer))?;
+        }
     }
     check_private(path, true, layer)
 }
 /// Reject symlinks and insecure existing files/directories before use.
-#[implements("FR-004-AC-6", "NFR-001-AC-1")]
+#[implements("FR-004-AC-6", "NFR-001-AC-1", "FR-018-AC-4")]
 pub fn check_private(path: &Path, directory: bool, layer: ErrorLayer) -> Result<()> {
     let metadata = fs::symlink_metadata(path).map_err(Error::io_at(layer))?;
     if metadata.file_type().is_symlink()
@@ -664,16 +717,15 @@ pub fn check_private(path: &Path, directory: bool, layer: ErrorLayer) -> Result<
             ));
         }
     }
-    #[cfg(not(unix))]
-    {
-        return Err(Error::new(
-            ErrorCode::Unqualified,
+    #[cfg(windows)]
+    signet_win32::storage::check(path).map_err(|_| {
+        Error::new(
+            ErrorCode::Artifact,
             layer,
-            "private storage ACL qualification is pending on this platform",
-        ));
-    }
-    #[allow(unreachable_code)]
-    Ok(())
+            "private storage requires a local path and an owner-only ACL",
+        )
+    })?;
+    require_private_storage(layer)
 }
 /// Read a bounded private public-data artifact, never a private key handle.
 pub fn read_private(path: &Path, layer: ErrorLayer) -> Result<Vec<u8>> {
@@ -708,37 +760,56 @@ fn options() -> OpenOptions {
 }
 /// Create a fresh private artifact that appears complete or not at all; never
 /// overwrite an existing key, signature, policy or output.
-#[implements("FR-005-AC-4", "NFR-001-AC-1", "FR-004-AC-17")]
+#[implements("FR-005-AC-4", "NFR-001-AC-1", "FR-004-AC-17", "FR-018-AC-4")]
 pub fn write_new(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
-    let (temporary, parent) = staged(path, bytes, layer)?;
-    temporary.persist_noclobber(path).map_err(|_| {
-        Error::new(
-            ErrorCode::Storage,
-            layer,
-            "fresh artifact could not be created",
-        )
-    })?;
-    sync_directory(parent, layer)
+    #[cfg(windows)]
+    {
+        let (temporary, _) = staged(path, bytes, layer)?;
+        let temp = temporary.into_temp_path();
+        return signet_win32::storage::rename(&temp, path, false).map_err(Error::io_at(layer));
+    }
+    #[cfg(not(windows))]
+    {
+        let (temporary, parent) = staged(path, bytes, layer)?;
+        temporary.persist_noclobber(path).map_err(|_| {
+            Error::new(
+                ErrorCode::Storage,
+                layer,
+                "fresh artifact could not be created",
+            )
+        })?;
+        sync_directory(parent, layer)
+    }
 }
 /// Replace only one known session-owned checkpoint using a synced atomic rename.
-#[implements("FR-004-AC-1", "FR-005-AC-4")]
+#[implements("FR-004-AC-1", "FR-005-AC-4", "FR-018-AC-4")]
 pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> {
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
     }
-    let (temporary, parent) = staged(path, bytes, layer)?;
-    temporary.persist(path).map_err(|_| {
-        Error::new(
-            ErrorCode::Storage,
-            layer,
-            "atomic artifact replacement failed",
-        )
-    })?;
-    sync_directory(parent, layer)
+    #[cfg(windows)]
+    {
+        let (temporary, _) = staged(path, bytes, layer)?;
+        let temp = temporary.into_temp_path();
+        return signet_win32::storage::rename(&temp, path, true).map_err(Error::io_at(layer));
+    }
+    #[cfg(not(windows))]
+    {
+        let (temporary, parent) = staged(path, bytes, layer)?;
+        temporary.persist(path).map_err(|_| {
+            Error::new(
+                ErrorCode::Storage,
+                layer,
+                "atomic artifact replacement failed",
+            )
+        })?;
+        sync_directory(parent, layer)
+    }
 }
 /// Name prefix of a staged file; one remains only if its writer was killed.
 pub(crate) const STAGED_PREFIX: &str = ".signet-staged-";
 /// A synced private temporary file beside its destination.
+#[implements("FR-018-AC-4")]
 fn staged<'p>(
     path: &'p Path,
     bytes: &[u8],
@@ -749,6 +820,12 @@ fn staged<'p>(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    #[cfg(windows)]
+    let mut temporary = tempfile::Builder::new()
+        .prefix(STAGED_PREFIX)
+        .make_in(parent, signet_win32::storage::create_file)
+        .map_err(Error::io_at(layer))?;
+    #[cfg(not(windows))]
     let mut temporary = tempfile::Builder::new()
         .prefix(STAGED_PREFIX)
         .tempfile_in(parent)
@@ -794,19 +871,33 @@ pub(crate) fn lock_file_shared(path: &Path, layer: ErrorLayer) -> Result<FileLoc
 pub fn lock_file(path: &Path, layer: ErrorLayer) -> Result<FileLock> {
     lock(path, layer, File::try_lock)
 }
+#[implements("FR-004-AC-4", "FR-002-AC-2", "FR-018-AC-19", "FR-018-AC-4")]
 fn lock(
     path: &Path,
     layer: ErrorLayer,
     take: fn(&File) -> std::result::Result<(), std::fs::TryLockError>,
 ) -> Result<FileLock> {
+    require_private_storage(layer)?;
     if fs::symlink_metadata(path).is_ok() {
         check_private(path, false, layer)?;
     }
+    #[cfg(windows)]
+    let file = match signet_win32::storage::create_file(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            check_private(path, false, layer)?;
+            options().open(path)
+        }
+        result => result,
+    }
+    .map_err(Error::io_at(layer))?;
+    #[cfg(not(windows))]
     let file = options()
         .create(true)
         .truncate(false)
         .open(path)
         .map_err(Error::io_at(layer))?;
+    #[cfg(windows)]
+    check_private(path, false, layer)?;
     take(&file).map_err(|_| {
         Error::new(
             ErrorCode::Locked,
@@ -822,6 +913,30 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[trace("FR-018-AC-4", "FR-004-AC-22")]
+    fn windows_private_storage_excludes_other_writers_and_publishes_atomically() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("private");
+        let layer = ErrorLayer::Session;
+        private_dir(&path, layer).unwrap();
+        let first = lock_directory(&path, true).unwrap();
+        let second = lock_directory(&path, true).unwrap();
+        assert_eq!(
+            lock_directory(&path, false).unwrap_err().code,
+            ErrorCode::Locked
+        );
+        drop((first, second));
+        let _lock = lock_directory(&path, false).unwrap();
+        let file = path.join("record");
+        write_new(&file, b"first", layer).unwrap();
+        assert!(write_new(&file, b"second", layer).is_err());
+        assert_eq!(read_private(&file, layer).unwrap(), b"first");
+        atomic_write(&file, b"last", layer).unwrap();
+        assert_eq!(read_private(&file, layer).unwrap(), b"last");
+    }
 
     /// PM-246: a process that opened the directory before an archive moved it,
     /// and locks it afterwards, is refused.

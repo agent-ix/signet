@@ -339,6 +339,12 @@ fn oversized(message: &'static str) -> Error {
 fn unencodable(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
 }
+#[implements("FR-006-AC-3", "FR-018-AC-18")]
+fn user_home() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    config::xdg::honour_override(std::env::var_os(var).as_deref())
+}
+
 /// Only discover settings in an absolute user home, never the current directory.
 #[implements("FR-006-AC-3", "FR-007-AC-12")]
 fn file_config(named: Option<&Path>) -> Result<FileConfig> {
@@ -346,8 +352,7 @@ fn file_config(named: Option<&Path>) -> Result<FileConfig> {
     let path = if let Some(path) = named {
         path
     } else {
-        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let Some(home) = config::xdg::honour_override(std::env::var_os(var).as_deref()) else {
+        let Some(home) = user_home() else {
             return Ok(FileConfig::default());
         };
         default = home.join(".ix/signet/config.json");
@@ -384,20 +389,41 @@ fn file_config(named: Option<&Path>) -> Result<FileConfig> {
     Ok(file)
 }
 
-#[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12")]
-fn settings(cli: &Cli) -> Result<Settings> {
-    let file = file_config(cli.config.as_deref())?;
-    let default_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
+#[implements("FR-006-AC-3", "FR-018-AC-18")]
+fn state_home(
+    flag: Option<PathBuf>,
+    environment: Option<PathBuf>,
+    file: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    windows: bool,
+) -> Result<PathBuf> {
+    let default_home = profile
+        .filter(|p| p.is_absolute())
         .map(|p| p.join(".signet"))
-        .unwrap_or_else(|| PathBuf::from(".signet"));
+        .or_else(|| (!windows).then(|| PathBuf::from(".signet")));
     let home = config::resolve(
-        cli.home.clone(),
-        std::env::var_os("SIGNET_HOME").map(|v| ("SIGNET_HOME", PathBuf::from(v))),
-        file.home,
-        default_home,
+        flag,
+        environment.map(|p| ("SIGNET_HOME", p)),
+        file,
+        default_home.unwrap_or_default(),
     )
     .value;
+    if home.as_os_str().is_empty() {
+        return Err(invalid("Set --home or SIGNET_HOME for local state"));
+    }
+    Ok(home)
+}
+
+#[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12", "FR-018-AC-18")]
+fn settings(cli: &Cli) -> Result<Settings> {
+    let file = file_config(cli.config.as_deref())?;
+    let home = state_home(
+        cli.home.clone(),
+        std::env::var_os("SIGNET_HOME").map(PathBuf::from),
+        file.home,
+        user_home(),
+        cfg!(windows),
+    )?;
     let keygen = config::resolve(
         cli.keygen.clone(),
         std::env::var_os("SIGNET_KEYGEN").map(|v| ("SIGNET_KEYGEN", PathBuf::from(v))),
@@ -654,7 +680,13 @@ fn trust(settings: &Settings, command: &TrustCommand) -> Result<Output> {
     }
 }
 /// Enroll a new plan, or continue a saved enrollment.
-#[implements("FR-005-AC-17", "FR-006-AC-1", "FR-005-AC-13", "FR-006-AC-11")]
+#[implements(
+    "FR-005-AC-17",
+    "FR-006-AC-1",
+    "FR-005-AC-13",
+    "FR-006-AC-11",
+    "FR-018-AC-2"
+)]
 fn enroll(
     cli: &Cli,
     settings: &Settings,
@@ -674,7 +706,7 @@ fn enroll(
             mode: arguments.mode,
             class: arguments.class,
             key_type: arguments.key_type,
-            companion: arguments.companion,
+            companion: arguments.companion || arguments.mode.platform_key(),
         }
         .plan(arguments.principal.as_deref().unwrap_or_default())?;
         for line in plan.statement() {
@@ -797,6 +829,44 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-006-AC-3", "FR-018-AC-18")]
+    fn windows_state_requires_a_profile_or_explicit_home() {
+        for profile in [None, Some(PathBuf::new()), Some("relative".into())] {
+            assert_eq!(
+                state_home(None, None, None, profile, true)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Invalid
+            );
+        }
+        let profile = std::env::current_dir().unwrap();
+        assert_eq!(
+            state_home(None, None, None, Some(profile.clone()), true).unwrap(),
+            profile.join(".signet")
+        );
+        for (flag, env, file, expected) in [
+            (Some("flag"), Some("env"), Some("file"), "flag"),
+            (None, Some("env"), Some("file"), "env"),
+            (None, None, Some("file"), "file"),
+        ] {
+            let home = state_home(
+                flag.map(PathBuf::from),
+                env.map(PathBuf::from),
+                file.map(PathBuf::from),
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(home, Path::new(expected));
+        }
+        assert!(state_home(None, Some(PathBuf::new()), None, None, true).is_err());
+        assert_eq!(
+            state_home(None, None, None, None, false).unwrap(),
+            Path::new(".signet")
+        );
+    }
 
     #[test]
     #[trace("FR-015-AC-2")]

@@ -432,13 +432,19 @@ impl OpenSsh {
     }
     /// The one command that generates a new key. It is only built: Signet runs
     /// it with the local terminal after saving its checkpoint.
-    #[implements("FR-005-AC-2", "FR-005-AC-7", "FR-005-AC-8", "FR-005-AC-12")]
+    #[implements(
+        "FR-005-AC-2",
+        "FR-005-AC-7",
+        "FR-005-AC-8",
+        "FR-005-AC-12",
+        "FR-018-AC-3"
+    )]
     pub fn generation_command(
         &self,
         capability: &SignerCapability,
         key: KeyUse<'_>,
     ) -> Result<Command> {
-        if key.mode == SignerMode::MacosNative {
+        if key.mode == SignerMode::MacosNative || key.mode.platform_key() {
             return Err(Error::new(
                 ErrorCode::Unqualified,
                 ErrorLayer::Provider,
@@ -471,13 +477,17 @@ impl OpenSsh {
             SignerMode::YubikeyNoTouch => {
                 command.args(["-O", "no-touch-required"]);
             }
-            SignerMode::Software | SignerMode::YubikeyTouch | SignerMode::MacosNative => {}
+            SignerMode::Software
+            | SignerMode::YubikeyTouch
+            | SignerMode::MacosNative
+            | SignerMode::LinuxFingerprint
+            | SignerMode::WindowsHello => {}
         }
         command.arg("-f").arg(key);
         command
     }
     /// The one command that signs immutable file bytes into a fresh `.sig`.
-    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12")]
+    #[implements("FR-003-AC-1", "FR-004-AC-2", "FR-005-AC-12", "FR-018-AC-3")]
     pub fn signing_command(
         &self,
         capability: &SignerCapability,
@@ -485,6 +495,13 @@ impl OpenSsh {
         payload: &Path,
         namespace: &str,
     ) -> Result<Command> {
+        if key.mode.platform_key() {
+            return Err(Error::new(
+                ErrorCode::Unqualified,
+                ErrorLayer::Provider,
+                "Platform keys require native dispatch",
+            ));
+        }
         capability.check(self, key.mode, key.key_type)?;
         validate_atom(namespace)?;
         if std::fs::symlink_metadata(signature_path(payload)).is_ok() {
@@ -630,7 +647,7 @@ impl OpenSsh {
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
-    #[implements("FR-003-AC-5", "FR-011-AC-5")]
+    #[implements("FR-003-AC-5", "FR-011-AC-5", "FR-018-AC-5")]
     pub(crate) fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
         if self.expired(Instant::now()) {
             return Err(Error::new(
@@ -645,6 +662,11 @@ impl OpenSsh {
         command
             .stdout(stdout.try_clone().map_err(&storage)?)
             .stderr(stderr.try_clone().map_err(&storage)?);
+        #[cfg(windows)]
+        let (child, _job) = signet_win32::console::spawn(&mut command).map_err(&storage)?;
+        #[cfg(windows)]
+        let mut child = ReapedChild(child);
+        #[cfg(not(windows))]
         let mut child = ReapedChild(command.spawn().map_err(|_| {
             Error::new(
                 ErrorCode::Unavailable,

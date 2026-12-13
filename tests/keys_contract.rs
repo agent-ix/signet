@@ -11,18 +11,22 @@ use ix_signet::keys::{
 use ix_signet::openssh::Flags;
 use ix_trace_rs::trace;
 
-const MODES: [SignerMode; 5] = [
+const MODES: [SignerMode; 7] = [
     SignerMode::Software,
     SignerMode::YubikeyTouch,
     SignerMode::YubikeyUv,
     SignerMode::YubikeyNoTouch,
     SignerMode::MacosNative,
+    SignerMode::LinuxFingerprint,
+    SignerMode::WindowsHello,
 ];
-const CLASSES: [AuthenticatorClass; 4] = [
+const CLASSES: [AuthenticatorClass; 6] = [
     AuthenticatorClass::Software,
     AuthenticatorClass::YubikeyFido2,
     AuthenticatorClass::MacosSeBiometric,
     AuthenticatorClass::WindowsHelloTpm,
+    AuthenticatorClass::LinuxTpm,
+    AuthenticatorClass::WindowsPlatform,
 ];
 const ROLES: [KeyRole; 2] = [KeyRole::Primary, KeyRole::Companion];
 
@@ -95,6 +99,8 @@ fn admitted(mode: SignerMode, class: AuthenticatorClass, role: KeyRole) -> &'sta
             KeyRole::Primary,
         )
         | (Mode::MacosNative, Class::MacosSeBiometric, KeyRole::Primary) => &[KeyType::EcdsaSk],
+        (Mode::LinuxFingerprint, Class::LinuxTpm, KeyRole::Primary) => &[KeyType::Ecdsa],
+        (Mode::WindowsHello, Class::WindowsPlatform, KeyRole::Primary) => &[KeyType::EcdsaSk],
         _ => &[],
     }
 }
@@ -167,6 +173,16 @@ fn key_lists_order_the_companion_first_and_keep_never_sole_keys_paired() {
 
     for never_sole in [
         choice(
+            SignerMode::LinuxFingerprint,
+            AuthenticatorClass::LinuxTpm,
+            KeyRole::Primary,
+        ),
+        choice(
+            SignerMode::WindowsHello,
+            AuthenticatorClass::WindowsPlatform,
+            KeyRole::Primary,
+        ),
+        choice(
             SignerMode::MacosNative,
             AuthenticatorClass::MacosSeBiometric,
             KeyRole::Primary,
@@ -214,6 +230,8 @@ fn each_role_and_mode_requires_exactly_its_flags() {
         (SignerMode::YubikeyUv, true, true),
         (SignerMode::YubikeyNoTouch, false, false),
         (SignerMode::MacosNative, true, false),
+        (SignerMode::LinuxFingerprint, false, false),
+        (SignerMode::WindowsHello, true, true),
     ] {
         let required = required_flags(KeyRole::Primary, mode);
         assert_eq!(

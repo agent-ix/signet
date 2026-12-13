@@ -3,7 +3,6 @@
 
 //! The one interactive generation or signing child: its terminal, its stderr
 //! relay and failure class, its wait limit and its end.
-use std::fs::OpenOptions;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -224,12 +223,23 @@ impl ChildOutcome {
     }
 }
 
+#[implements("NFR-001-AC-2", "FR-018-AC-5")]
 fn controlling_terminal() -> Option<std::fs::File> {
-    OpenOptions::new()
+    #[cfg(unix)]
+    return std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
+        .ok();
+    #[cfg(windows)]
+    return std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
         .ok()
+        .filter(|file| file.is_terminal() && signet_win32::console::local());
+    #[cfg(not(any(windows, unix)))]
+    None
 }
 
 /// Refuse unless OpenSSH can read secrets from a local terminal with echo off:
@@ -251,7 +261,7 @@ pub(crate) fn require_local_terminal() -> Result<()> {
 
 /// Run one child with the inherited terminal, relaying its stderr byte for byte
 /// to `relay`, until it ends or `deadline` passes.
-#[implements("NFR-001-AC-2", "NFR-001-AC-3")]
+#[implements("NFR-001-AC-2", "NFR-001-AC-3", "FR-018-AC-5")]
 pub(crate) fn run(
     mut command: Command,
     deadline: Instant,
@@ -266,6 +276,11 @@ pub(crate) fn run(
         .stderr(Stdio::piped());
     // A prompt killed while reading leaves echo off.
     let terminal = controlling_terminal().and_then(platform::TerminalModes::save);
+    #[cfg(windows)]
+    let Ok((child, job)) = signet_win32::console::spawn(&mut command) else {
+        return ChildOutcome::NotSpawned;
+    };
+    #[cfg(not(windows))]
     let Ok(child) = command.spawn() else {
         return ChildOutcome::NotSpawned;
     };
@@ -292,6 +307,8 @@ pub(crate) fn run(
     if !matches!(status, Some(Ok(_))) {
         platform::kill_tree(&mut child.0);
     }
+    #[cfg(windows)]
+    drop(job);
     if let Some(drained) = drained {
         // A surviving holder of the pipe cannot hang the parent.
         let _ = drained.recv_timeout(DRAIN);
@@ -431,14 +448,17 @@ mod platform {
     }
 }
 
-/// Private storage is unqualified off Unix, so no attempt reaches a child there.
 #[cfg(not(unix))]
 mod platform {
+    use super::{Child, ExitStatus};
+    #[cfg(windows)]
+    pub(super) use signet_win32::console::TerminalModes;
+    #[cfg(not(windows))]
     use std::fs::File;
 
-    use super::{Child, ExitStatus};
-
+    #[cfg(not(windows))]
     pub(super) struct TerminalModes;
+    #[cfg(not(windows))]
     impl TerminalModes {
         pub(super) fn save(_: File) -> Option<Self> {
             None

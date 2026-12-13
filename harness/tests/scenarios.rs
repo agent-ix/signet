@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Signet against a real OpenSSH build and the fake FIDO provider. Run only in
-//! the harness image (`make fido-harness`), where these are not ignored.
+//! the harness image (`make fido-harness`) with the image-tests feature.
 mod support;
 
 use std::{path::Path, process::Command, time::Duration};
@@ -150,14 +150,12 @@ fn stage(installation: &Installation, session: &str) -> String {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-2")]
 fn the_container_has_no_device_route_or_privilege() {
     assert_contained();
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-8")]
 fn openssh_is_the_release_build_with_its_builtin_provider() {
     assert_contained();
@@ -178,7 +176,6 @@ fn openssh_is_the_release_build_with_its_builtin_provider() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-3")]
 fn only_the_selected_tool_path_brings_in_the_fake() {
     let installation = Installation::new();
@@ -214,7 +211,6 @@ fn only_the_selected_tool_path_brings_in_the_fake() {
 
 /// PM-032, PM-083 and PM-084.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-005-AC-2", "FR-003-AC-14")]
 fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
     for (mode, flags) in MODES {
@@ -252,7 +248,6 @@ fn every_signet_security_key_mode_enrolls_signs_and_verifies() {
 
 /// PM-082.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-7", "FR-003-AC-14")]
 fn a_scripted_flag_byte_reaches_signets_verification() {
     let installation = Installation::new();
@@ -321,7 +316,6 @@ fn a_scripted_flag_byte_reaches_signets_verification() {
 /// A signature the authenticator got wrong refuses the signing step, prints and
 /// writes no Response, and stays in the session.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-003-AC-2", "FR-008-AC-2")]
 fn a_rejected_signature_yields_no_response() {
     let installation = Installation::new();
@@ -355,7 +349,6 @@ fn a_rejected_signature_yields_no_response() {
 /// Ambient helper and provider variables never reach a security-key child: the
 /// checked helper of the selected installation runs it.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-11")]
 fn hostile_ambient_variables_do_not_replace_the_checked_helper() {
     let installation = Installation::new();
@@ -378,7 +371,6 @@ fn hostile_ambient_variables_do_not_replace_the_checked_helper() {
 /// Signet offers three of the four option combinations and one algorithm, so
 /// the rest go to the installation's `ssh-keygen` directly.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-7")]
 fn every_touch_and_verification_option_generates_and_signs_for_both_algorithms() {
     let installation = Installation::new();
@@ -429,7 +421,6 @@ fn every_touch_and_verification_option_generates_and_signs_for_both_algorithms()
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-012-AC-6")]
 fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
     let base = Scenario::default;
@@ -549,7 +540,6 @@ fn each_scripted_signing_failure_reaches_signet_and_leaves_no_signature() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-1", "NFR-002-AC-7", "FR-012-AC-6", "FR-005-AC-16")]
 fn each_scripted_enrollment_failure_publishes_no_identity() {
     let base = Scenario::default;
@@ -649,7 +639,6 @@ fn each_scripted_enrollment_failure_publishes_no_identity() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-1", "NFR-002-AC-7")]
 fn an_authenticator_that_never_answers_holds_signet_until_interrupted() {
     let installation = Installation::new();
@@ -684,7 +673,6 @@ fn an_authenticator_that_never_answers_holds_signet_until_interrupted() {
 /// PM-095: the library wait limit ends a child the authenticator never answers,
 /// with its helper. The test runs itself on a terminal for the prompt route.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-001-AC-3", "FR-004-AC-1")]
 fn the_wait_limit_reaps_a_child_whose_authenticator_never_answers() {
     const INSTALLATION: &str = "SIGNET_HARNESS_INSTALLATION";
@@ -736,7 +724,6 @@ fn the_wait_limit_reaps_a_child_whose_authenticator_never_answers() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("NFR-002-AC-7")]
 fn an_authenticator_without_a_pin_enrolls_a_verification_key_it_cannot_sign_with() {
     let installation = Installation::new();

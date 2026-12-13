@@ -18,6 +18,12 @@ The key type answer comes from the selected `ssh-keygen` refusing or accepting a
 
 Verification does not consume `KeyCapability`. Its input is the `TypeRecognition` value that the tool layer alone yields; it never asks the provider question. The capability is observed again in the commit that uses it. Every path is listed in the [path matrix](../assurance/path-matrix.md).
 
+For Windows executable layouts, check `ssh-sk-helper.exe` beside the resolved
+`ssh-keygen.exe` first. Only a `bin` directory permits the prefix-relative
+search above. The helper usage line must name the exact program, optionally
+with the Windows suffix. Neither a Windows Hello account nor a fingerprint
+reader changes this machine's result.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |

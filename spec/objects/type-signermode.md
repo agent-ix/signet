@@ -20,3 +20,5 @@ The route one key signs through. The mode decides the prompt route, the provider
 | yubikey_uv | A FIDO security key with user verification; requires UP and UV |
 | yubikey_no_touch | A FIDO security key with no presence test; requires no flag and promises no human action |
 | macos_native | An existing Secure Enclave identity through `/usr/lib/ssh-keychain.dylib`; requires UP; imported, never generated; never the sole key |
+| linux_fingerprint | Broker-owned TPM P-256 key gated by fprintd. No remote UP or UV claim. Requires a companion. |
+| windows_hello | Windows platform WebAuthn credential with ES256 and verified UP and UV. Requires a companion. |

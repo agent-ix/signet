@@ -10,4 +10,7 @@
 !spec/objects
 !harness
 !helpers/macos/bridge
+!helpers/linux
+!helpers/windows/Cargo.toml
+!helpers/windows/src
 **/target

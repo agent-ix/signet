@@ -159,7 +159,6 @@ fn import<'a>(
 /// US-001: a dual signature stops between its keys and is finished, without
 /// signing the first again.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-21", "FR-004-AC-24", "FR-006-AC-6", "FR-006-AC-10")]
 fn us001_interrupted_dual_signing_is_resumed() {
     let signer = enrolled(true);
@@ -203,7 +202,6 @@ fn us001_interrupted_dual_signing_is_resumed() {
 
 /// US-002: setup reports each route and changes nothing.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-1", "FR-005-AC-6", "FR-006-AC-1")]
 fn us002_setup_reports_each_route() {
     let installation = Installation::new();
@@ -224,7 +222,6 @@ fn us002_setup_reports_each_route() {
 
 /// US-003: enrollment publishes the identity.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-005-AC-3", "FR-005-AC-5", "FR-006-AC-1")]
 fn us003_enroll_and_publish() {
     let signer = enrolled(false);
@@ -242,7 +239,6 @@ fn us003_enroll_and_publish() {
 
 /// US-005: a host with no signer makes a request for somebody else's.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-23", "FR-001-AC-1", "FR-006-AC-9")]
 fn us005_request_on_a_host_with_no_signer() {
     let signer = enrolled(false);
@@ -256,7 +252,6 @@ fn us005_request_on_a_host_with_no_signer() {
 
 /// US-006: import, sign once, and write the verified response again.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-3", "FR-006-AC-8", "FR-006-AC-9")]
 fn us006_import_sign_and_write_the_response_again() {
     let signer = enrolled(false);
@@ -285,7 +280,6 @@ fn us006_import_sign_and_write_the_response_again() {
 
 /// US-007: accepted once; grading again consumes and accepts nothing.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-002-AC-2", "FR-003-AC-2", "FR-017-AC-6")]
 fn us007_accept_once_and_reevaluate() {
     let signer = enrolled(false);
@@ -311,7 +305,6 @@ fn us007_accept_once_and_reevaluate() {
 
 /// US-008: public evidence holds no private path.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-008-AC-1", "FR-008-AC-2")]
 fn us008_export_public_evidence() {
     let signer = enrolled(false);
@@ -360,7 +353,6 @@ fn us008_export_public_evidence() {
 
 /// US-009: saved work is listed, retried and archived.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-006-AC-6", "FR-004-AC-21", "FR-004-AC-22")]
 fn us009_list_retry_and_archive() {
     let signer = enrolled(false);
@@ -447,7 +439,6 @@ fn hand_over(companion: bool) {
 
 /// US-010.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-014-AC-1", "FR-014-AC-2", "FR-014-AC-3", "FR-014-AC-5")]
 fn us010_trust_hand_over() {
     hand_over(false);
@@ -455,7 +446,6 @@ fn us010_trust_hand_over() {
 
 /// US-010 with a companion: PM-188.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-014-AC-2", "FR-015-AC-6")]
 fn us010_dual_trust_hand_over() {
     hand_over(true);

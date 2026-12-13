@@ -10,6 +10,8 @@ pub(in crate::tui) trait Draft {
     fn title(&self) -> &'static str;
     fn submit(&self) -> &'static str;
     fn fields(&mut self) -> Vec<Field<'_>>;
+    /// Invalidate dependent selections after the field borrow ends.
+    fn choice_changed(&mut self, _field: usize) {}
     fn summary(&self) -> Vec<Section> {
         Vec::new()
     }
@@ -140,7 +142,7 @@ pub(in crate::tui) struct Editor {
 }
 
 impl Editor {
-    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
+    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7", "FR-018-AC-2")]
     pub(in crate::tui) fn key(
         &mut self,
         draft: &mut impl Draft,
@@ -205,10 +207,18 @@ impl Editor {
                         {
                             s.push(c)
                         }
-                        (Value::Choice(i, opts), KeyCode::Left) => {
-                            **i = (**i + opts.len() - 1) % opts.len()
+                        (Value::Choice(i, opts), KeyCode::Left | KeyCode::Right)
+                            if opts.len() > 1 =>
+                        {
+                            let step = if key == KeyCode::Left {
+                                opts.len() - 1
+                            } else {
+                                1
+                            };
+                            **i = (**i + step) % opts.len();
+                            drop(fields);
+                            draft.choice_changed(self.focus);
                         }
-                        (Value::Choice(i, opts), KeyCode::Right) => **i = (**i + 1) % opts.len(),
                         _ => {}
                     }
                 }

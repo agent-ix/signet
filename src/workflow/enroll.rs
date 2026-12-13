@@ -31,7 +31,8 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
     "FR-005-AC-13",
     "FR-005-AC-15",
     "FR-012-AC-4",
-    "FR-015-AC-3"
+    "FR-015-AC-3",
+    "FR-018-AC-19"
 )]
 pub fn begin_enrollment(
     root: &Path,
@@ -40,6 +41,7 @@ pub fn begin_enrollment(
     policy: &LocalPolicy,
     native: Option<&NativeImport<'_>>,
 ) -> Result<Session> {
+    crate::session::require_private_storage(ErrorLayer::Session)?;
     create_enrollment(
         root,
         tool,
@@ -214,7 +216,8 @@ fn import_step(session: &mut Session, tool: &OpenSsh, policy: &LocalPolicy) -> R
     "FR-012-AC-6",
     "FR-015-AC-3",
     "NFR-001-AC-2",
-    "NFR-001-AC-3"
+    "NFR-001-AC-3",
+    "FR-018-AC-6"
 )]
 pub fn enroll_step(
     session: &mut Session,
@@ -232,6 +235,14 @@ pub fn enroll_step(
     // A zero wait limit refuses before anything is saved.
     let deadline = tool.attempt_deadline(None)?;
     let Generation { step, capability } = begin_generation(session, tool, policy, action)?;
+    if step.mode.platform_key() {
+        let result = crate::native::enroll(session, step.mode, deadline);
+        let mut attempt = finish_generation(session, tool, crate::native::outcome(&result))?;
+        if let Err(error) = result {
+            attempt.refusal = Some(error);
+        }
+        return Ok(attempt);
+    }
     let handle = session.key_path(step.role);
     let outcome = match tool.generation_command(
         &capability,

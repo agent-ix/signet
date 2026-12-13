@@ -143,7 +143,7 @@ pub struct SignSelection {
 }
 impl SignSelection {
     /// The local handle of this step's key; never part of the public API.
-    pub(super) fn handle(&self) -> &Path {
+    pub(crate) fn handle(&self) -> &Path {
         &self.key.handle
     }
     pub(super) fn has_companion(&self) -> bool {
@@ -333,7 +333,13 @@ pub(super) fn step_refusal(
 }
 
 /// Verify the bytes of one step's signature with the selected tool.
-#[implements("FR-003-AC-1", "FR-003-AC-6", "FR-004-AC-19", "FR-015-AC-9")]
+#[implements(
+    "FR-003-AC-1",
+    "FR-003-AC-6",
+    "FR-004-AC-19",
+    "FR-015-AC-9",
+    "FR-018-AC-10"
+)]
 pub(super) fn verify_step(
     tool: &OpenSsh,
     snapshot: &IdentitySnapshot,
@@ -357,6 +363,13 @@ pub(super) fn verify_step(
             "signature must be bounded ASCII OpenSSH text",
         ));
     }
+    crate::native::check(
+        receiver.primary_mode(),
+        enrolled.role,
+        payload,
+        namespace,
+        signature,
+    )?;
     tool.recognize(enrolled.key_type)?;
     let principal = receiver.principal();
     let mut raw = tool.observe_raw(
@@ -503,7 +516,8 @@ pub(super) fn step_guard(
     "FR-015-AC-4",
     "FR-015-AC-5",
     "FR-005-AC-3",
-    "FR-012-AC-6"
+    "FR-012-AC-6",
+    "FR-018-AC-6"
 )]
 fn observe_key(
     tool: &OpenSsh,
@@ -520,6 +534,10 @@ fn observe_key(
         ));
     }
     let passphrase_protected = match references.native_identity {
+        None if step.mode.platform_key() => {
+            crate::native::reference(&references.handle, step.mode, principal, &bytes)?;
+            false
+        }
         // A native handle is never opened.
         Some(_) => false,
         None => tool.passphrase_protected(&references.handle)?,

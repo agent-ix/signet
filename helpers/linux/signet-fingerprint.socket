@@ -1,0 +1,13 @@
+[Unit]
+Description=Signet fingerprint verification socket
+
+[Socket]
+ListenStream=/run/signet-fingerprint.sock
+SocketGroup=signet
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

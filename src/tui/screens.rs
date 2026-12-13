@@ -16,7 +16,8 @@ use crate::keys::{KeyType, SignerMode};
 use crate::session::OperatorAction;
 use crate::statement::{Purpose, Statement};
 use crate::workflow::{
-    self, Condition, Refusal, SessionSummary, SetupReport, TrustPreview, TrustedKey,
+    self, Condition, LocalVerification, Probe, Refusal, SessionSummary, SetupReport, TrustPreview,
+    TrustedKey,
 };
 use crate::Error;
 
@@ -158,7 +159,9 @@ fn host_rows(report: &SetupReport, host: &Observations) -> [Section; 5] {
         Platform::Other => "THIS COMPUTER",
     };
     let device = match host.usb {
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
         Usb::YubiKeyFido => status("YubiKey", "USB connected · FIDO advertised", Tone::Positive),
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
         Usb::YubiKey => status("YubiKey", "USB connected", Tone::Positive),
         Usb::Yubico => status("Yubico USB", "Connected · model unknown", Tone::Neutral),
         Usb::Absent => status("YubiKey", "Not detected on USB", Tone::Negative),
@@ -184,9 +187,63 @@ fn host_rows(report: &SetupReport, host: &Observations) -> [Section; 5] {
     ]
 }
 
+#[implements("FR-018-AC-1", "FR-018-AC-16")]
+fn observation(label: &str, probe: Probe, available: &str) -> Section {
+    let (text, tone) = match probe {
+        Probe::Available => (available, Tone::Positive),
+        Probe::Absent => ("Not detected", Tone::Negative),
+        Probe::Disabled => ("Disabled by policy", Tone::Negative),
+        Probe::Busy => ("Busy · check again", Tone::Caution),
+        Probe::NotConfigured => ("Set up in Windows sign-in options", Tone::Negative),
+        Probe::Unknown => ("Could not check", Tone::Caution),
+    };
+    status(label, text, tone)
+}
+
+#[implements("FR-018-AC-1", "FR-018-AC-15", "FR-018-AC-16")]
+fn local_checks(
+    sections: &mut Vec<Section>,
+    platform: Platform,
+    checks: Option<LocalVerification>,
+) {
+    match platform {
+        Platform::Windows => {
+            let hello = match checks {
+                Some(LocalVerification::Windows { hello }) => hello,
+                _ => Probe::Unknown,
+            };
+            sections.push(observation(
+                "Windows Hello",
+                hello,
+                "Account verification available",
+            ));
+        }
+        Platform::Linux => {
+            let (reader, tpm) = match checks {
+                Some(LocalVerification::Linux { fingerprint, tpm }) => (fingerprint, tpm),
+                _ => (Probe::Unknown, Probe::Unknown),
+            };
+            sections.push(observation(
+                "Fingerprint",
+                reader,
+                "Reader detected by fprintd",
+            ));
+            sections.push(observation("TPM", tpm, "Resource manager detected"));
+        }
+        Platform::Mac | Platform::Other => {}
+    }
+}
+
 /// Summarize tool support only. Keep platform imports distinct from the
 /// identically named security key type checked with the built-in provider.
-#[implements("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
+#[implements(
+    "FR-005-AC-1",
+    "FR-007-AC-5",
+    "FR-007-AC-16",
+    "FR-015-AC-2",
+    "FR-018-AC-1",
+    "FR-018-AC-19"
+)]
 pub(super) fn setup_summary(
     report: &SetupReport,
     host: &Observations,
@@ -229,8 +286,23 @@ pub(super) fn setup_summary(
         })
         .unwrap_or(Undetermined);
     sections.extend(host_rows(report, host));
+    local_checks(&mut sections, host.platform, report.local_verification);
+    if report.storage_refusal.is_some() {
+        sections.push(status(
+            "Local signing",
+            "Blocked · private storage unavailable",
+            Tone::Negative,
+        ));
+    }
     sections.extend([
-        Section::Heading("\nSIGNING OPTIONS".into()),
+        Section::Heading(
+            if report.storage_refusal.is_some() {
+                "\nOPENSSH CAPABILITIES"
+            } else {
+                "\nSIGNING OPTIONS"
+            }
+            .into(),
+        ),
         support("Software key", report.software.capability, false),
         support("YubiKey signing", yubikey, false),
         support("Post-quantum", companion, false),
@@ -246,10 +318,37 @@ pub(super) fn setup_summary(
             report.macos_native.capability,
             true,
         )),
-        Platform::Windows => {
-            sections.push(support("Windows Hello", capability(KeyType::EcdsaSk), true))
+        Platform::Windows | Platform::Linux
+            if report.platform_signer.as_ref().is_some_and(|route| {
+                route.capability == KeyCapability::Available
+                    && matches!(
+                        (host.platform, route.mode),
+                        (Platform::Windows, SignerMode::WindowsHello)
+                            | (Platform::Linux, SignerMode::LinuxFingerprint)
+                    )
+            }) =>
+        {
+            sections.push(support(
+                if host.platform == Platform::Windows {
+                    "Hello signing"
+                } else {
+                    "Fingerprint key"
+                },
+                companion,
+                true,
+            ));
         }
-        Platform::Linux | Platform::Other => {}
+        Platform::Windows => sections.push(status(
+            "Hello signing",
+            "Native signing unavailable",
+            Tone::Negative,
+        )),
+        Platform::Linux => sections.push(status(
+            "Fingerprint key",
+            "Native signing unavailable",
+            Tone::Negative,
+        )),
+        Platform::Other => {}
     }
     Screen::new(ScreenKind::Setup, "Signing setup", sections)
 }
@@ -259,7 +358,8 @@ pub(super) fn setup_summary(
     "FR-005-AC-10",
     "FR-005-AC-17",
     "FR-007-AC-5",
-    "FR-007-AC-16"
+    "FR-007-AC-16",
+    "FR-018-AC-15"
 )]
 pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen {
     let mut screen = Screen::new(
@@ -287,6 +387,17 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
         screen
             .sections
             .insert(2, route_row("macOS identity", &report.macos_native));
+    }
+    if let Some(route) = &report.platform_signer {
+        screen.sections.insert(2, route_row("Platform key", route));
+    }
+    let advice = match platform {
+        Platform::Windows => Some("Windows Hello can use a PIN, fingerprint or face. Choose Windows Hello for platform verification. Enter your PIN only in the Windows dialog. The signature cannot identify your gesture."),
+        Platform::Linux => Some("Only a running fprintd service is queried. Reader and TPM detection do not establish enrollment or signing access. Enable the Signet broker socket and enroll a finger in system settings. A verifier sees only the ECDSA signature."),
+        Platform::Mac | Platform::Other => None,
+    };
+    if let Some(text) = advice {
+        screen.sections.insert(1, Section::Note(text.into()));
     }
     screen.sections.extend(
         report
@@ -328,7 +439,12 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
 
 /// Static handoff. Leave room for the child's own prompts and retries.
 #[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6")]
-pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::Result<()> {
+pub(super) fn prompt(
+    heading: &str,
+    exact: Option<&str>,
+    color: bool,
+    mode: SignerMode,
+) -> crate::Result<()> {
     use crossterm::style::{Color, Stylize};
     use std::io::{self, Write};
     let write = || -> io::Result<()> {
@@ -336,14 +452,16 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
         if let Some(request) = exact {
             writeln!(output, "{request}")?;
         }
-        writeln!(
-            output,
-            " A passphrase protects the file. A PIN or biometric verifies you."
-        )?;
-        writeln!(
-            output,
-            " Touch confirms presence. OpenSSH hides typed secrets.\n"
-        )?;
+        if !mode.platform_key() {
+            writeln!(
+                output,
+                " A passphrase protects the file. A PIN or biometric verifies you."
+            )?;
+            writeln!(
+                output,
+                " Touch confirms presence. OpenSSH hides typed secrets.\n"
+            )?;
+        }
         // A full request can scroll a small terminal. Keep the key and action
         // next to the child prompt, after all variable-length content.
         if color {
@@ -356,13 +474,18 @@ pub(super) fn prompt(heading: &str, exact: Option<&str>, color: bool) -> crate::
     write().map_err(super::owner::terminal_error)
 }
 
-#[implements("FR-007-AC-3", "FR-007-AC-4")]
-pub(super) fn prompt_heading(action: &str, summary: &SessionSummary) -> String {
+#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-018-AC-15")]
+pub(super) fn prompt_heading(action: &str, summary: &SessionSummary, mode: SignerMode) -> String {
     let key = summary
         .role
         .map(|role| format!("  /  {role:?} key"))
         .unwrap_or_default();
-    format!("S I G N E T  /  {action}{key}  /  OpenSSH")
+    let provider = match mode {
+        SignerMode::WindowsHello => "Windows Hello",
+        SignerMode::LinuxFingerprint => "Fingerprint · Linux TPM",
+        _ => "OpenSSH",
+    };
+    format!("S I G N E T  /  {action}{key}  /  {provider}")
 }
 
 #[implements("FR-007-AC-5", "FR-007-AC-11")]
@@ -601,11 +724,16 @@ const HANDOFF_NOTE: &str =
      Touch is a separate physical action.";
 
 /// What the operator confirms before any key of the plan is created.
-#[implements("FR-005-AC-17", "FR-007-AC-5")]
+#[implements("FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
 pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
     let mut sections = vec![field("Signer name", plan.principal())];
     sections.extend(plan.statement().into_iter().map(Section::Text));
-    sections.push(Section::Note(HANDOFF_NOTE.into()));
+    let note=match plan.keys().primary().mode() {
+        SignerMode::LinuxFingerprint=>"Protect the companion with an OpenSSH passphrase first. Then scan your finger. The signature proves use of the enrolled key only.",
+        SignerMode::WindowsHello=>"Protect the companion with an OpenSSH passphrase first. Then approve in Windows Hello with your PIN, face or fingerprint.",
+        _=>HANDOFF_NOTE,
+    };
+    sections.push(Section::Note(note.into()));
     Screen::choice(
         ScreenKind::Confirm,
         "Review signer setup",
@@ -652,7 +780,7 @@ pub(super) fn trust_sections(preview: &TrustPreview) -> Vec<Section> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
@@ -667,7 +795,7 @@ mod tests {
         }
     }
 
-    fn sample_report() -> SetupReport {
+    pub(in crate::tui) fn sample_report() -> SetupReport {
         let route = |key_type: KeyType, capability, reason: Option<&str>| workflow::RouteReport {
             mode: SignerMode::Software,
             key_type,
@@ -680,6 +808,9 @@ mod tests {
             }),
         };
         SetupReport {
+            platform_signer: None,
+            storage_refusal: None,
+            local_verification: None,
             keygen: "/preview/keygen".into(),
             openssh_version: "preview-version".into(),
             software: route(KeyType::Ed25519, KeyCapability::Available, None),
@@ -746,7 +877,13 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-005-AC-1", "FR-007-AC-5", "FR-007-AC-16", "FR-015-AC-2")]
+    #[trace(
+        "FR-005-AC-1",
+        "FR-007-AC-5",
+        "FR-007-AC-16",
+        "FR-015-AC-2",
+        "FR-018-AC-1"
+    )]
     fn every_support_summary_respects_companions_and_distinct_providers() {
         use KeyCapability::*;
         let states = [Available, Unsupported, Undetermined, NoFidoProvider];
@@ -781,10 +918,8 @@ mod tests {
                         "macOS identity",
                         native == Available && companion == Available,
                     ),
-                    (
-                        "Windows Hello",
-                        hello == Available && companion == Available,
-                    ),
+                    ("Windows Hello", false),
+                    ("Hello signing", false),
                 ] {
                     let found = screen.sections.iter().find_map(|section| match section {
                         Section::Status { label, value, tone } if label == name => {
@@ -793,7 +928,8 @@ mod tests {
                         _ => None,
                     });
                     if (name == "macOS identity" && platform != Platform::Mac)
-                        || (name == "Windows Hello" && platform != Platform::Windows)
+                        || (matches!(name, "Windows Hello" | "Hello signing")
+                            && platform != Platform::Windows)
                     {
                         assert!(found.is_none());
                         continue;
@@ -808,6 +944,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-018-AC-1", "FR-018-AC-15", "FR-018-AC-16", "FR-018-AC-19")]
+    fn account_and_reader_visibility_cannot_authorize_platform_signing() {
+        let mut report = sample_report();
+        report.storage_refusal = Some(Refusal {
+            code: "unqualified",
+            layer: "session",
+            message: "Unavailable".into(),
+        });
+        for (probe, tone, value) in [
+            (
+                Probe::Available,
+                Tone::Positive,
+                "Account verification available",
+            ),
+            (
+                Probe::NotConfigured,
+                Tone::Negative,
+                "Set up in Windows sign-in options",
+            ),
+            (Probe::Disabled, Tone::Negative, "Disabled by policy"),
+            (Probe::Busy, Tone::Caution, "Busy · check again"),
+            (Probe::Absent, Tone::Negative, "Not detected"),
+            (Probe::Unknown, Tone::Caution, "Could not check"),
+        ] {
+            report.local_verification = Some(LocalVerification::Windows { hello: probe });
+            let rows = setup_summary(&report, &host(Platform::Windows), vec![]).sections;
+            assert!(rows.contains(&status("Windows Hello", value, tone)));
+            assert!(rows.contains(&status(
+                "Local signing",
+                "Blocked · private storage unavailable",
+                Tone::Negative
+            )));
+            assert!(!rows.contains(&Section::Heading("\nSIGNING OPTIONS".into())));
+            assert!(rows.contains(&status(
+                "Hello signing",
+                "Native signing unavailable",
+                Tone::Negative
+            )));
+        }
+        report.storage_refusal = None;
+        report.local_verification = Some(LocalVerification::Linux {
+            fingerprint: Probe::Available,
+            tpm: Probe::Absent,
+        });
+        let rows = setup_summary(&report, &host(Platform::Linux), vec![]).sections;
+        assert!(rows.contains(&status(
+            "Fingerprint",
+            "Reader detected by fprintd",
+            Tone::Positive
+        )));
+        assert!(rows.contains(&status("TPM", "Not detected", Tone::Negative)));
+        assert!(rows.contains(&status(
+            "Fingerprint key",
+            "Native signing unavailable",
+            Tone::Negative
+        )));
     }
 
     #[test]

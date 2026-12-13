@@ -100,22 +100,86 @@ pub fn classify_provider(exit: Option<i32>, stdout: &[u8]) -> ProviderAnswer {
 
 /// Whether the helper's answer to an unknown option shows that the program and
 /// its libraries load: its usage line and exit 1.
-#[implements("FR-005-AC-9")]
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
 pub fn classify_helper(exit: Option<i32>, stderr: &[u8]) -> bool {
     exit == Some(1)
         && String::from_utf8_lossy(stderr).lines().any(|line| {
-            line.starts_with("usage: ") && line.trim_end().ends_with("ssh-sk-helper [-v]")
+            let Some(binary) = line
+                .trim_end()
+                .strip_prefix("usage: ")
+                .and_then(|s| s.strip_suffix(" [-v]"))
+            else {
+                return false;
+            };
+            let name = binary.rsplit(std::path::is_separator).next();
+            name == Some("ssh-sk-helper") || (cfg!(windows) && name == Some("ssh-sk-helper.exe"))
         })
 }
 
 /// The helper of the installation holding `keygen`, if it has one.
-#[implements("FR-005-AC-9")]
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
 pub fn find_helper(keygen: &Path) -> Option<PathBuf> {
-    let prefix = keygen.parent()?.parent()?;
+    installation_helper(keygen, std::env::consts::EXE_SUFFIX)
+}
+
+#[implements("FR-005-AC-9", "FR-018-AC-18")]
+fn installation_helper(keygen: &Path, suffix: &str) -> Option<PathBuf> {
+    let directory = keygen.parent()?;
+    if suffix == ".exe" {
+        let sibling = directory.join("ssh-sk-helper.exe");
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+        if !directory.file_name()?.eq_ignore_ascii_case("bin") {
+            return None;
+        }
+    }
+    let prefix = directory.parent()?;
     HELPER_LOCATIONS
         .iter()
-        .map(|location| prefix.join(format!("{location}{}", std::env::consts::EXE_SUFFIX)))
+        .map(|location| prefix.join(format!("{location}{suffix}")))
         .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod windows_layout {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-018-AC-18", "FR-005-AC-9")]
+    fn flat_installations_do_not_borrow_a_parent_helper() {
+        let base = tempfile::tempdir().unwrap();
+        let prefix = base.path().join("libexec");
+        std::fs::create_dir(&prefix).unwrap();
+        let other = prefix.join("ssh-sk-helper.exe");
+        std::fs::write(&other, []).unwrap();
+        let flat = base.path().join("OpenSSH");
+        std::fs::create_dir(&flat).unwrap();
+        let selected = flat.join("ssh-keygen.exe");
+        assert_eq!(installation_helper(&selected, ".exe"), None);
+        let sibling = flat.join("ssh-sk-helper.exe");
+        std::fs::write(&sibling, []).unwrap();
+        assert_eq!(installation_helper(&selected, ".exe"), Some(sibling));
+        assert_eq!(
+            installation_helper(&base.path().join("bin/ssh-keygen.exe"), ".exe"),
+            Some(other)
+        );
+        assert!(!classify_helper(
+            Some(1),
+            b"usage: other-ssh-sk-helper [-v]\n"
+        ));
+        for bad in ["ssh-sk-helper/", "ssh-sk-helper/.", "ssh-sk-helper//"] {
+            assert!(!classify_helper(
+                Some(1),
+                format!("usage: {bad} [-v]").as_bytes()
+            ));
+        }
+        assert_eq!(
+            classify_helper(Some(1), b"usage: ssh-sk-helper.exe [-v]\r\n"),
+            cfg!(windows)
+        );
+    }
 }
 
 /// The tool layer's fact about a key type.
@@ -299,6 +363,8 @@ pub enum CapabilityReason {
     HelperNotFound,
     /// Not macOS, no native library, or its helper does not load.
     NativeLibraryAbsent,
+    /// Native credential service unavailable on this host.
+    PlatformUnavailable,
 }
 impl CapabilityReason {
     const fn layer(self) -> ErrorLayer {
@@ -308,7 +374,8 @@ impl CapabilityReason {
             | Self::HelperBroken
             | Self::ProviderUnanswered
             | Self::HelperNotFound
-            | Self::NativeLibraryAbsent => ErrorLayer::Provider,
+            | Self::NativeLibraryAbsent
+            | Self::PlatformUnavailable => ErrorLayer::Provider,
         }
     }
     /// The refusal for `key_type` and the selected tool.
@@ -347,6 +414,10 @@ impl CapabilityReason {
                     "the FIDO security key provider of {path} could not be established; select a \
                      complete OpenSSH installation with a built-in FIDO provider"
                 ),
+            ),
+            Self::PlatformUnavailable => (
+                "platform",
+                "Native signing service unavailable on this computer".into(),
             ),
             Self::NativeLibraryAbsent => (
                 PROVIDER_CAPABILITY,
@@ -531,8 +602,37 @@ impl OpenSsh {
         Err(reason.refusal(key_type, self.path()))
     }
     /// Observe the key capability of one route afresh.
-    #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11")]
+    #[implements("FR-005-AC-6", "FR-005-AC-9", "FR-005-AC-11", "FR-018-AC-3")]
     pub fn assess(&self, key_type: KeyType, mode: SignerMode) -> Result<Assessment> {
+        if mode.platform_key() {
+            let reason = if !crate::native::available(mode) {
+                Some(CapabilityReason::PlatformUnavailable)
+            } else if !crate::keys::primary_key_types(mode, crate::keys::default_class(mode))
+                .contains(&key_type)
+            {
+                Some(CapabilityReason::KeyTypeRefused)
+            } else {
+                match self.type_recognition(key_type)? {
+                    TypeRecognition::Recognized => None,
+                    TypeRecognition::Refused => Some(CapabilityReason::KeyTypeRefused),
+                    TypeRecognition::Unanswered => Some(CapabilityReason::KeyTypeUnanswered),
+                }
+            };
+            return Ok(Assessment {
+                capability: match reason {
+                    None => KeyCapability::Available,
+                    Some(CapabilityReason::KeyTypeRefused) => KeyCapability::Unsupported,
+                    Some(_) => KeyCapability::Undetermined,
+                },
+                reason,
+                signer: SignerCapability {
+                    keygen: self.path().to_owned(),
+                    mode,
+                    key_type,
+                    provider: Provider::NotNeeded,
+                },
+            });
+        }
         let mut state = CapabilityState::Unobserved;
         let mut reason = None;
         let mut provider = Provider::NotNeeded;
@@ -914,6 +1014,26 @@ mod simulated_native {
     #[trace("NFR-002-AC-2", "FR-007-AC-16")]
     fn windows_terminal() {
         run(crate::tui::host::Platform::Windows);
+    }
+
+    #[test]
+    #[ignore = "driven by the isolated Docker TUI stories"]
+    #[trace("FR-018-AC-6", "FR-018-AC-7", "NFR-002-AC-2")]
+    fn hello_terminal() {
+        crate::native::SIMULATED
+            .set(SignerMode::WindowsHello)
+            .unwrap();
+        run(crate::tui::host::Platform::Windows);
+    }
+
+    #[test]
+    #[ignore = "driven by the isolated Docker TUI stories"]
+    #[trace("FR-018-AC-6", "FR-018-AC-7", "NFR-002-AC-2")]
+    fn fingerprint_terminal() {
+        crate::native::SIMULATED
+            .set(SignerMode::LinuxFingerprint)
+            .unwrap();
+        run(crate::tui::host::Platform::Linux);
     }
 
     fn run(platform: crate::tui::host::Platform) {

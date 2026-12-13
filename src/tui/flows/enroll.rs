@@ -13,6 +13,7 @@ use super::super::view::form::{choice, text, Draft, Field};
 use super::super::view::{Screen, Section, Tone};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
+use crate::capability::KeyCapability;
 use crate::enrollment::EnrollmentRoute;
 use crate::identity::NativeImport;
 use crate::keys::{CompanionRule, KeyType, SignerMode};
@@ -43,13 +44,13 @@ const ROUTES: [Method; 6] = [
         None,
     ),
     (
-        "Windows Hello TPM · touch",
-        SignerMode::YubikeyTouch,
+        "OpenSSH · Windows Hello declaration (UV)",
+        SignerMode::YubikeyUv,
         Some(AuthenticatorClass::WindowsHelloTpm),
     ),
 ];
 
-#[implements("FR-007-AC-16")]
+#[implements("FR-007-AC-16", "FR-018-AC-15")]
 fn methods(host: Platform) -> Vec<Method> {
     ROUTES
         .into_iter()
@@ -61,6 +62,22 @@ fn methods(host: Platform) -> Vec<Method> {
         .collect()
 }
 
+#[implements("FR-018-AC-2", "FR-018-AC-3")]
+fn platform_methods(host: Platform, report: &SetupReport) -> Vec<Method> {
+    let mut choices = methods(host);
+    if let Some(route) = report.platform_signer.as_ref() {
+        match (host, route.mode) {
+            (Platform::Linux, SignerMode::LinuxFingerprint) => {
+                choices.push(("Fingerprint · Linux TPM", route.mode, None))
+            }
+            (Platform::Windows, SignerMode::WindowsHello) => {
+                choices.push(("Windows Hello · PIN, face or fingerprint", route.mode, None))
+            }
+            _ => {}
+        }
+    }
+    choices
+}
 fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute {
     let mut route = EnrollmentRoute {
         class,
@@ -99,22 +116,25 @@ impl Setup {
         }
         chosen
     }
-    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10")]
-    fn routes(&self) -> Vec<(&'static str, &workflow::RouteReport)> {
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-10", "FR-018-AC-3")]
+    fn routes(&self) -> Vec<(&'static str, Option<&workflow::RouteReport>)> {
         let selected = self.selected();
         let mut keys = Vec::new();
         if selected.companion {
-            if let Some(route) = self
+            let route = self
                 .report
                 .key_types
                 .iter()
-                .find(|r| r.key_type == KeyType::COMPANION)
-            {
-                keys.push(("Companion", route));
-            }
+                .find(|r| r.key_type == KeyType::COMPANION);
+            keys.push(("Companion", route));
         }
         let key_type = selected.key_type.unwrap_or_else(|| selected.key_types()[0]);
         let primary = match selected.mode {
+            SignerMode::LinuxFingerprint | SignerMode::WindowsHello => self
+                .report
+                .platform_signer
+                .as_ref()
+                .filter(|r| r.mode == selected.mode),
             SignerMode::MacosNative => Some(&self.report.macos_native),
             SignerMode::Software if key_type == KeyType::Ed25519 => Some(&self.report.software),
             _ => self
@@ -123,13 +143,20 @@ impl Setup {
                 .iter()
                 .find(|r| r.key_type == key_type),
         };
-        if let Some(route) = primary {
-            keys.push(("Primary", route));
-        }
+        keys.push(("Primary", primary));
         keys
     }
 }
 impl Draft for Setup {
+    #[implements("FR-018-AC-2")]
+    fn choice_changed(&mut self, field: usize) {
+        if field == 0 {
+            self.hybrid = 0;
+            self.companion = 0;
+            self.primary = 0;
+            self.native = Default::default();
+        }
+    }
     #[implements("FR-007-AC-5")]
     fn title(&self) -> &'static str {
         "Set up signing"
@@ -138,12 +165,24 @@ impl Draft for Setup {
     fn submit(&self) -> &'static str {
         "Review setup"
     }
-    #[implements("FR-007-AC-5", "FR-005-AC-17", "FR-007-AC-4")]
+    #[implements(
+        "FR-007-AC-5",
+        "FR-005-AC-17",
+        "FR-007-AC-4",
+        "FR-018-AC-2",
+        "FR-018-AC-15",
+        "FR-018-AC-19"
+    )]
     fn fields(&mut self) -> Vec<Field<'_>> {
         let selected = self.selected();
         let hint = match selected.mode {
+            SignerMode::LinuxFingerprint => "Scan your enrolled finger for each TPM signature. The verifier sees an ECDSA signature, not a biometric result.",
+            SignerMode::WindowsHello => "Use your PIN, face or fingerprint in Windows Hello. Signet never asks for your PIN.",
             SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
             SignerMode::YubikeyTouch => "Touch your security key to confirm physical presence.",
+            SignerMode::YubikeyUv if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
+                "OpenSSH requires verification. Enter a Windows PIN only in Windows Hello, never in OpenSSH."
+            }
             SignerMode::YubikeyUv => {
                 "Confirm presence and verify yourself with a PIN or biometric."
             }
@@ -225,11 +264,19 @@ impl Draft for Setup {
         }
         rows
     }
-    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5")]
+    #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
     fn summary(&self) -> Vec<Section> {
         let selected = self.selected();
         let mut rows = vec![Section::Heading("YOUR SETUP".into())];
         for (label, route) in self.routes() {
+            let Some(route) = route else {
+                rows.push(screens::status(
+                    label,
+                    "Could not check support",
+                    Tone::Negative,
+                ));
+                continue;
+            };
             rows.push(field(
                 label,
                 format!(
@@ -242,7 +289,13 @@ impl Draft for Setup {
                 rows.push(screens::refusal_section("OpenSSH", reason));
             }
         }
-        if self.blocked().is_none() {
+        if self.blocked().is_some() {
+            rows.push(Section::Note(if self.report.storage_refusal.is_some() {
+                self.report.next_action.into()
+            } else {
+                "Choose a supported signing method. F2 shows the tool details.".into()
+            }));
+        } else {
             rows.push(screens::status(
                 "OpenSSH",
                 "Supports this selection",
@@ -261,13 +314,20 @@ impl Draft for Setup {
         ));
         rows
     }
-    #[implements("FR-007-AC-10", "FR-005-AC-6")]
+    #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-3", "FR-018-AC-19")]
     fn blocked(&self) -> Option<String> {
-        self.routes().iter().find_map(|(_, route)| {
-            route
-                .reason
-                .as_ref()
-                .map(|reason| format!("{}/{}: {}", reason.code, reason.layer, reason.message))
+        if let Some(reason) = &self.report.storage_refusal {
+            return Some(reason.message.clone());
+        }
+        self.routes().into_iter().find_map(|(role, route)| {
+            if let Some(reason) = route.and_then(|r| r.reason.as_ref()) {
+                return Some(format!(
+                    "{}/{}: {}",
+                    reason.code, reason.layer, reason.message
+                ));
+            }
+            (!matches!(route, Some(r) if r.capability == KeyCapability::Available))
+                .then(|| format!("{role} support unavailable. Check F2 for details."))
         })
     }
     #[implements("FR-007-AC-5")]
@@ -288,9 +348,10 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
+    let choices = platform_methods(platform(), &report);
     let mut draft = Setup {
         details: screens::setup_details(&report, platform()),
-        methods: methods(platform()),
+        methods: choices,
         report,
         method: 0,
         hybrid: 0,
@@ -326,7 +387,13 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.
-#[implements("FR-007-AC-3", "FR-005-AC-16", "FR-012-AC-2", "FR-007-AC-15")]
+#[implements(
+    "FR-007-AC-3",
+    "FR-005-AC-16",
+    "FR-012-AC-2",
+    "FR-007-AC-15",
+    "FR-018-AC-2"
+)]
 pub(super) fn complete(
     view: &mut View<'_, '_>,
     tool: &OpenSsh,
@@ -335,9 +402,10 @@ pub(super) fn complete(
     let policy = &view.selected.policy;
     while workflow::next_step(session) == NextStep::Enroll {
         let summary = workflow::summary(session);
-        let heading = screens::prompt_heading("Set up signing", &summary);
+        let mode = workflow::prompt_mode(session)?;
+        let heading = screens::prompt_heading("Set up signing", &summary, mode);
         let attempt = view.owner.hand_off(|| {
-            screens::prompt(&heading, None, view.app.color)?;
+            screens::prompt(&heading, None, view.app.color, mode)?;
             workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)
         })?;
         if let Some(refusal) = attempt.refusal {
@@ -393,6 +461,154 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    fn draft(platform: Platform) -> Setup {
+        let mut report = screens::tests::sample_report();
+        for route in &mut report.key_types {
+            route.capability = KeyCapability::Available;
+            route.reason = None;
+        }
+        Setup {
+            details: screens::setup_details(&report, platform),
+            methods: methods(platform),
+            report,
+            method: 0,
+            hybrid: 0,
+            companion: 0,
+            primary: 0,
+            name: "alice".into(),
+            native: Default::default(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-018-AC-2", "FR-018-AC-3", "FR-018-AC-15")]
+    fn platform_setup_requires_the_right_host_and_a_companion_before_confirmation() {
+        for (host, mode, kind, other) in [
+            (
+                Platform::Linux,
+                SignerMode::LinuxFingerprint,
+                KeyType::Ecdsa,
+                Platform::Windows,
+            ),
+            (
+                Platform::Windows,
+                SignerMode::WindowsHello,
+                KeyType::EcdsaSk,
+                Platform::Linux,
+            ),
+        ] {
+            let mut form = draft(host);
+            form.report.platform_signer = Some(workflow::RouteReport {
+                mode,
+                key_type: kind,
+                tier: kind.tier(),
+                capability: KeyCapability::Available,
+                reason: None,
+            });
+            form.methods = platform_methods(host, &form.report);
+            assert!(!platform_methods(other, &form.report)
+                .iter()
+                .any(|m| m.1 == mode));
+            form.method = form.methods.iter().position(|m| m.1 == mode).unwrap();
+            assert_eq!(form.fields().len(), 3);
+            assert_eq!(form.blocked(), None);
+            let plan = form.selected().plan("alice").unwrap();
+            assert_eq!(plan.keys().primary().key_type(), kind);
+            assert_eq!(
+                plan.keys().companion().unwrap().key_type(),
+                KeyType::COMPANION
+            );
+            form.report
+                .key_types
+                .retain(|r| r.key_type != KeyType::COMPANION);
+            assert!(form.blocked().is_some());
+        }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-018-AC-2")]
+    fn switching_method_preserves_only_the_public_name() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode;
+        for host in [Platform::Mac, Platform::Windows, Platform::Linux] {
+            let mut draft = draft(host);
+            let mut editor = Editor::default();
+            let mut app = Dashboard::default();
+            for key in [KeyCode::Right, KeyCode::Left] {
+                for _ in 0..draft.methods.len() {
+                    draft.hybrid = 1;
+                    draft.primary = 1;
+                    draft.companion = 1;
+                    draft.native = std::array::from_fn(|_| "previous".to_owned());
+                    let before = draft.method;
+                    editor.key(&mut draft, &mut app, key);
+                    assert_ne!(draft.method, before);
+                    assert!(draft.native.iter().all(String::is_empty));
+                    assert_eq!((draft.hybrid, draft.primary, draft.companion), (0, 0, 0));
+                    assert_eq!(draft.name, "alice");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-005-AC-6", "FR-018-AC-2", "FR-018-AC-3")]
+    fn missing_and_indeterminate_facts_never_offer_a_different_key() {
+        use KeyCapability::*;
+        for key in [KeyType::COMPANION, KeyType::EcdsaSk] {
+            for capability in [
+                None,
+                Some(Available),
+                Some(Unsupported),
+                Some(NoFidoProvider),
+                Some(Undetermined),
+            ] {
+                let mut draft = draft(Platform::Windows);
+                draft.method = draft.methods.len() - 1;
+                let routes = &mut draft.report.key_types;
+                if let Some(status) = capability {
+                    routes
+                        .iter_mut()
+                        .find(|r| r.key_type == key)
+                        .unwrap()
+                        .capability = status;
+                } else {
+                    routes.retain(|r| r.key_type != key);
+                }
+                assert_eq!(draft.blocked().is_none(), capability == Some(Available));
+                assert_eq!(
+                    draft.selected().declared_class(),
+                    AuthenticatorClass::WindowsHelloTpm
+                );
+                assert!(draft.selected().companion);
+                assert!(draft.details().is_some());
+                draft.method = 0;
+                assert!(draft.blocked().is_none());
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-018-AC-15")]
+    fn windows_declaration_requires_verified_presence_and_a_companion() {
+        let options = methods(Platform::Windows);
+        let (label, mode, class) = options
+            .into_iter()
+            .find(|(_, _, c)| *c == Some(AuthenticatorClass::WindowsHelloTpm))
+            .unwrap();
+        assert!(label.contains("declaration"));
+        let plan = route(mode, class).plan("signer").unwrap();
+        let primary = plan.keys().primary();
+        assert_eq!(primary.mode(), SignerMode::YubikeyUv);
+        assert_eq!(primary.key_type(), KeyType::EcdsaSk);
+        assert_eq!(
+            plan.keys().companion().unwrap().key_type(),
+            KeyType::COMPANION
+        );
+        let required = crate::keys::required_flags(primary.role(), primary.mode());
+        assert!(required.user_verified && required.user_present);
+    }
 
     /// The first route is the one a confirmation without a move selects.
     #[test]

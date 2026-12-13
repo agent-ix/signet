@@ -50,7 +50,18 @@ The CLI and TUI use the same settings. To choose an OpenSSH installation, put it
 
 `--keygen` takes precedence over `SIGNET_KEYGEN`, then the config file, then the system default. `--config` selects a different file in place of the default. The optional `home` and `verifier_policy` fields also take absolute paths. The default state directory remains `~/.signet`.
 
-Choose post-quantum protection separately when setting up a signer. Local setup offers macOS identities on macOS and Windows Hello on Windows. A verifier can trust a signer from another platform.
+Choose post-quantum protection separately when setting up a signer. A verifier can trust a signer from another platform.
+
+**Check OpenSSH** also reports local verification options. Linux checks a running fprintd service for readers and checks for the TPM resource manager separately. Windows checks account verification availability, which can include a PIN, fingerprint or face. Neither check prompts you or authorizes a signature.
+
+**Windows Hello** and **Linux fingerprint** are opt-in signing methods. Both
+require a selected OpenSSH build with `mldsa44-ed25519`. Protect that
+companion with a passphrase, then approve the primary key on the same host.
+The Windows OpenSSH declaration remains a separate security-key option.
+
+See [platform setup](docs/platform-signing.md) for installation, evidence
+limits and recovery. Physical devices and native Windows runtime behavior
+still need qualification.
 
 ## Terminal tests
 

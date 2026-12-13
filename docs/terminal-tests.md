@@ -7,9 +7,18 @@ description: Coverage of terminal workflows, guard invariants and their environm
 
 Run `make tui-harness` to test the terminal in Docker. Run `make fido-harness` for the full Docker suite including these tests, the command line, the core, interrupted writes and the Linux bridge contract. The full run executes the four image-only workflow tests separately after the ordinary library tests.
 
-Run `make tui-proof` with Kani installed to check the Rust terminal state machine symbolically. This is a separate host check. The Docker tests do not require Kani.
+Run `make tui-proof` and `make platform-proof` with Kani installed to check the Rust terminal and attempt state machines symbolically. The Docker tests do not require Kani.
+
+Run `cargo test -j 4 --locked --manifest-path harness/Cargo.toml --test platform_contract -- --test-threads=4` for the device-free broker, TPM and Windows assertion models. These fixtures use deterministic software keys with public seeds. They exercise protocol checks only. Native signing stays disabled until the platform adapters meet ADR-007.
 
 ## What runs through the terminal
+
+The test-only harness enables its five integration targets with `image-tests` in
+Docker. The image runs these tests by default. Host linting compiles all five
+targets, while ordinary host tests leave the image targets disabled. The
+runtime isolation checks remain mandatory even if someone sets the feature
+outside Docker. Use `make tui-harness` for terminal stories and `make fido-harness`
+for all image scenarios.
 
 [Workflow stories](../harness/tests/stories_tui.rs) and [edge cases](../harness/tests/stories_tui/edges.rs) launch the release binary under a pseudo-terminal. They send keys, read rendered frames, wait for prompts and check the saved state or provider calls. The simulated provider runs behind OpenSSH. Some stories use the library or command line to arrange a starting state or independently verify the result.
 
@@ -32,14 +41,23 @@ Run `make tui-proof` with Kani installed to check the Rust terminal state machin
 
 The stories cover importing an existing P-256 security key, rejecting wrong key types, symlinks, directories and mismatched fingerprints, and recovering after a public file changes during setup. Both platform routes require the post-quantum companion. A separate verifier imports the public enrollment and checks both signatures. For each route, refusal, timeout, removal, absence and a different authenticator require explicit retry and must preserve the completed companion signature.
 
-All four combinations of user presence and user verification run through setup, signing and verification for touch, verified, no-touch, macOS import and Windows Hello. When Signet refuses to export, the test constructs a response from the retained signatures and checks the verifier independently.
+All four combinations of user presence and user verification run through setup, signing and verification for touch, verified, no-touch, macOS import and the Windows OpenSSH declaration. For that declaration, the stand-in prompts for its own FIDO PIN. Only UP and UV together pass. When Signet refuses to export, the test constructs a response from the retained signatures and checks the verifier independently.
+
+The Linux fingerprint and Windows Hello stories exercise setup, dual signing,
+public export, trust and offline verification with software P-256 credentials.
+Only a Docker unit-test child can substitute these credentials. The verifier
+uses the release executable. The Linux image also builds the service and tests
+its frame decoder and fprintd status handling. A network-isolated build step starts swtpm on loopback and runs the broker's actual TPM2 provider commands for generation, public-key extraction and signing. The test checks the result with an independent P-256 verifier and rejects changed bytes.
+
+The manual Windows CI job compiles every target and runs selected portable contracts with simulated observations. It exercises owner-only storage, reader/writer exclusion and durable replacement. Tests that need the Unix terminal, OpenSSH fixtures or Docker image run separately on Unix.
 
 ## What the Rust checks establish
 
 - [Mock signatures](../harness/src/authenticator.rs) cover every reported flag byte for both Ed25519 and P-256 under all four touch and verification settings. Each signature is verified against the enrolled public key. [Key requirements](../tests/keys_contract.rs) check all 256 diagnostic bytes and absent diagnostics for both roles and every mode.
 - [Machine properties](../src/tui/machine/properties.rs) check 7 source states × 7 destinations × 256 guard inputs against a separate decision function. Every refused step must return a terminal error and preserve the prior state. The [table comparison](../src/tui/machine.rs) checks the declared events and guards against the [terminal contract](../spec/objects/signet-terminal-machine.md).
 - The two Kani proofs check the step relation and exclusive ownership while a child is live. The unwind bound covers the transition table. The proofs skip destruction of diagnostics. They assume the facts passed into the machine and do not establish that the operating system delivered a signal or reaped a process.
-- [OpenSSH summary tests](../src/tui/screens.rs) combine all four probe outcomes across six inputs (4,096 combinations per platform across macOS, Linux and Windows). The macOS and Windows Hello rows need both primary and companion support. The native provider and built-in security key provider are independent. [USB inventory tests](../src/tui/host.rs) use synthetic registry, sysfs and PnP data. The terminal tests vary the configured executable, override it with a flag and remove its helper between checks.
+- [OpenSSH summary tests](../src/tui/screens.rs) combine all four probe outcomes across six inputs (4,096 combinations per platform across macOS, Linux and Windows). Neither a working FIDO provider nor a positive OS account check enables native signing. [USB inventory tests](../src/tui/host.rs) use synthetic registry, sysfs and PnP data. The terminal tests vary the configured executable, override it with a flag and remove its helper between checks.
+- The [platform attempt model](../src/workflow/platform/attempt.rs) compares 6,144 combinations with the transition table and guard expressions in the specification. Run `make platform-proof` to check the one-step invariants with Kani. The model has no authority to sign. It assumes the guard inputs and establishes no fact about OS callbacks or hardware.
 - [Menu tests](../src/tui/view.rs) traverse every nonempty action mask in both directions. [Form tests](../src/tui/view/form/tests.rs) check navigation, conditional validation, direct submission, details, printable input, length and fingerprint boundaries.
 - [Rendering](../tests/tui_render.rs), [terminal flows](../tests/tui_flow.rs), [PTY contracts](../tests/pty_contract.rs), [driver audit](../tests/driver_audit.rs) and [CLI parity](../tests/driver_parity.rs) cover layout, restoration, terminal requirements, deferred interrupts, policy ownership and refusal codes.
 

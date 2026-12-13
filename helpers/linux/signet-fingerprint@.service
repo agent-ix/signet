@@ -1,0 +1,26 @@
+[Unit]
+Description=Signet fingerprint verification for one local operation
+
+[Service]
+ExecStart=/usr/local/libexec/signet-fingerprint-broker
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=signet-fingerprint
+StateDirectoryMode=0700
+UMask=0077
+RuntimeMaxSec=70
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tpmrm0 rw
+SupplementaryGroups=tss
+CapabilityBoundingSet=

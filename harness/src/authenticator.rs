@@ -152,7 +152,7 @@ pub fn enroll(
         ALG_ECDSA => p256::ecdsa::SigningKey::from_slice(&secret)
             .map_err(|_| refusal(Failure::Unsupported, ERR_GENERAL))?
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec(),
         _ => return Err(refusal(Failure::Unsupported, ERR_GENERAL)),

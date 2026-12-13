@@ -13,10 +13,11 @@ help:
 	@echo "  make test             - cargo test"
 	@echo "  make build            - Release build"
 	@echo "  make clean            - cargo clean"
-	@echo "  make deny             - cargo deny check licenses"
+	@echo "  make deny             - Check dependencies of Signet and its harness"
 	@echo "  make audit-unsafe     - Enforce // SAFETY: comments on unsafe blocks"
 	@echo "  make fido-harness     - Signet test suite and authenticator scenarios in local Docker"
 	@echo "  make tui-proof        - Prove terminal state and child ownership invariants with Kani"
+	@echo "  make platform-proof   - Check the platform attempt model with Kani"
 	@echo "  make tui-harness      - Terminal workflows, rendering and PTY checks in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
@@ -61,8 +62,8 @@ clean:
 
 .PHONY: deny
 deny:
-	$(CARGO) deny check licenses
-	$(CARGO) deny --manifest-path harness/Cargo.toml check licenses
+	$(CARGO) deny check
+	$(CARGO) deny --manifest-path harness/Cargo.toml check
 
 .PHONY: cargo-audit
 cargo-audit:
@@ -91,14 +92,18 @@ harness-image:
 tui-proof:
 	$(CARGO) kani -j 4 --lib --output-format=terse --harness tui::machine::properties::
 
+.PHONY: platform-proof
+platform-proof:
+	$(CARGO) kani -j 4 --lib --output-format=terse --harness workflow::platform::attempt::
+
 .PHONY: tui-harness
 tui-harness: harness-image
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
-		--manifest-path $(HARNESS_MANIFEST) --test stories_tui -- --include-ignored --test-threads=4
+		--manifest-path $(HARNESS_MANIFEST) --features image-tests --test stories_tui -- --test-threads=4
 	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen \
 		--test tui_render --test driver_audit --test driver_parity --test tui_flow --test pty_contract \
 		-- --test-threads=4
-	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib tui:: -- --test-threads=4
+	$(HARNESS_RUN) $(HARNESS_IMAGE) cargo test -j 4 --release --frozen --lib -- tui:: workflow::platform:: --test-threads=4
 
 .PHONY: fido-harness
 fido-harness: harness-image
@@ -112,7 +117,7 @@ fido-harness: harness-image
 .PHONY: fido-harness-check
 fido-harness-check:
 	$(CARGO) fmt --manifest-path $(HARNESS_MANIFEST) -- --check
-	$(CARGO) clippy --manifest-path $(HARNESS_MANIFEST) --locked --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path $(HARNESS_MANIFEST) --locked --all-targets --features image-tests -- -D warnings
 	$(CARGO) test --manifest-path $(HARNESS_MANIFEST) --locked -- --test-threads=4
 
 .PHONY: release-check

@@ -27,7 +27,6 @@ fn open_session(view: &mut ViewDriver, signer: &Installation, stage: &str) {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "FR-005-AC-16", "FR-012-AC-6")]
 fn enrollment_failures_restore_the_view_and_never_publish() {
     let base = Scenario::default;
@@ -107,7 +106,6 @@ fn enrollment_failures_restore_the_view_and_never_publish() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-3", "FR-007-AC-14", "FR-004-AC-21", "FR-012-AC-6")]
 fn signing_device_failures_keep_each_refusal_and_allow_explicit_recovery() {
     let base = Scenario::default;
@@ -175,7 +173,6 @@ fn signing_device_failures_keep_each_refusal_and_allow_explicit_recovery() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-4", "FR-007-AC-14", "FR-003-AC-14", "FR-012-AC-6")]
 fn verification_key_failures_do_not_turn_an_operator_note_into_success() {
     let base = Scenario::default;
@@ -242,7 +239,6 @@ fn verification_key_failures_do_not_turn_an_operator_note_into_success() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-3", "FR-007-AC-13", "FR-007-AC-14", "FR-004-AC-21")]
 fn interrupt_during_device_wait_returns_control_without_repeating_the_sign_step() {
     let signer = enrolled(false);
@@ -279,7 +275,6 @@ fn interrupt_during_device_wait_returns_control_without_repeating_the_sign_step(
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-2", "FR-003-AC-14", "FR-007-AC-14", "FR-008-AC-2")]
 fn corrupt_and_presence_deficient_signatures_never_become_responses() {
     for scenario in [
@@ -318,7 +313,6 @@ fn corrupt_and_presence_deficient_signatures_never_become_responses() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-1", "FR-007-AC-7", "FR-007-AC-9", "FR-007-AC-10")]
 fn empty_home_navigation_and_cancellation_are_read_only() {
     let signer = Installation::new();
@@ -350,7 +344,6 @@ fn empty_home_navigation_and_cancellation_are_read_only() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-007-AC-1",
     "FR-007-AC-5",
@@ -389,7 +382,6 @@ fn signer_support_survives_resize_scroll_and_return_without_changing_policy() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7")]
 fn live_resize_preserves_draft_cursor_and_detail_return() {
     let signer = Installation::new();
@@ -428,7 +420,6 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-11")]
 fn request_purpose_and_source_changes_preserve_separate_drafts() {
     let signer = enrolled(false);
@@ -461,7 +452,6 @@ fn request_purpose_and_source_changes_preserve_separate_drafts() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-006-AC-10", "FR-007-AC-7", "FR-007-AC-11", "FR-012-AC-2")]
 fn malformed_files_fail_at_the_boundary_without_creating_sessions_or_receipts() {
     let signer = enrolled(false);
@@ -495,7 +485,6 @@ fn malformed_files_fail_at_the_boundary_without_creating_sessions_or_receipts() 
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-7", "FR-007-AC-10", "FR-007-AC-11", "FR-007-AC-14")]
 fn sign_from_saved_operation_decline_then_finish_without_writing() {
     let signer = enrolled(false);
@@ -524,7 +513,6 @@ fn sign_from_saved_operation_decline_then_finish_without_writing() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-006-AC-6", "FR-007-AC-10", "FR-012-AC-5", "FR-013-AC-6")]
 fn locked_and_damaged_sessions_never_hide_the_healthy_entry() {
     let signer = enrolled(false);
@@ -568,7 +556,6 @@ fn locked_and_damaged_sessions_never_hide_the_healthy_entry() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-004-AC-22", "FR-007-AC-7", "FR-007-AC-10")]
 fn cancel_archive_leaves_the_same_session_and_bytes() {
     let signer = enrolled(false);
@@ -585,7 +572,6 @@ fn cancel_archive_leaves_the_same_session_and_bytes() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace(
     "FR-007-AC-5",
     "FR-007-AC-12",
@@ -647,7 +633,6 @@ fn stricter_verifier_rules_deny_acceptance_without_spending_the_nonce() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-5", "FR-017-AC-1", "FR-017-AC-4", "FR-017-AC-5")]
 fn signature_for_another_request_fails_before_single_use_consumption() {
     let signer = enrolled(false);
@@ -678,7 +663,6 @@ fn signature_for_another_request_fails_before_single_use_consumption() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-003-AC-14", "FR-017-AC-1", "FR-017-AC-4", "FR-007-AC-5")]
 fn deficient_presence_is_a_separate_observation_even_when_the_signature_is_valid() {
     use ix_signet::statement::{Response, SignatureEntry};
@@ -715,7 +699,6 @@ fn deficient_presence_is_a_separate_observation_even_when_the_signature_is_valid
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-004-AC-15", "FR-007-AC-11", "FR-007-AC-3")]
 fn closed_and_future_requests_are_refused_before_the_signing_prompt() {
     use ix_signet::statement::{Profile, Statement};
@@ -743,7 +726,6 @@ fn closed_and_future_requests_are_refused_before_the_signing_prompt() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-014-AC-2", "FR-014-AC-5", "FR-007-AC-5")]
 fn trust_rejects_each_independent_mismatch_and_a_missing_companion() {
     let signer = enrolled(true);
@@ -779,7 +761,6 @@ fn trust_rejects_each_independent_mismatch_and_a_missing_companion() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-006-AC-9", "FR-014-AC-1", "FR-007-AC-7")]
 fn existing_and_symlinked_output_targets_are_preserved_in_trust_export() {
     let signer = enrolled(false);
@@ -804,7 +785,6 @@ fn existing_and_symlinked_output_targets_are_preserved_in_trust_export() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-017-AC-1", "FR-017-AC-3", "FR-017-AC-4", "FR-007-AC-5")]
 fn different_verifier_keys_distinguish_wrong_key_type_and_untrusted_identity() {
     let signer = enrolled(false);
@@ -841,7 +821,6 @@ fn different_verifier_keys_distinguish_wrong_key_type_and_untrusted_identity() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-004-AC-10", "FR-005-AC-16", "FR-007-AC-7", "FR-007-AC-10")]
 fn publishing_a_recovered_identity_requires_confirmation_and_never_regenerates() {
     // Stop a real enrollment at the persisted boundary before publication.
@@ -905,7 +884,6 @@ fn publishing_a_recovered_identity_requires_confirmation_and_never_regenerates()
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-004-AC-12", "FR-007-AC-11", "FR-007-AC-7")]
 fn a_duplicate_import_cannot_create_another_session_or_sign_a_second_time() {
     let signer = enrolled(false);
@@ -937,7 +915,6 @@ fn a_duplicate_import_cannot_create_another_session_or_sign_a_second_time() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-9", "FR-007-AC-10", "FR-007-AC-12")]
 fn malformed_policy_and_a_missing_tool_do_not_start_enrollment() {
     let signer = Installation::new();
@@ -983,7 +960,6 @@ fn malformed_policy_and_a_missing_tool_do_not_start_enrollment() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-007-AC-7", "FR-007-AC-13")]
 fn interrupt_each_public_form_without_creating_or_mutating_durable_state() {
     let fresh = Installation::new();
@@ -1005,7 +981,6 @@ fn interrupt_each_public_form_without_creating_or_mutating_durable_state() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-006-AC-3", "FR-007-AC-12", "FR-007-AC-16", "FR-005-AC-9")]
 fn status_follows_the_configured_tool_refreshes_and_honors_a_flag() {
     let selected = Installation::new();

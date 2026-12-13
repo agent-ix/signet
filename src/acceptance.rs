@@ -475,7 +475,7 @@ fn observe_set(
 
 /// The cryptography and trust runs of one signature, with a tool observed to
 /// recognize the enrolled key type.
-#[implements("FR-003-AC-6", "FR-003-AC-5", "FR-017-AC-8")]
+#[implements("FR-003-AC-6", "FR-003-AC-5", "FR-017-AC-8", "FR-018-AC-10")]
 fn observe_role(
     receiver: &Receiver<'_>,
     recognized: &Recognized,
@@ -491,6 +491,13 @@ fn observe_role(
             "key type was recognized by another tool",
         ));
     }
+    crate::native::check(
+        receiver.enrollment.primary_mode(),
+        entry.role,
+        payload,
+        namespace,
+        entry.signature.as_bytes(),
+    )?;
     receiver.tool.observe_raw(
         payload,
         entry.signature.as_bytes(),

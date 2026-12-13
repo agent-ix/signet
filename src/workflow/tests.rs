@@ -22,7 +22,9 @@ use super::sign::{admit, finish_step, retry_at, WorkTicket};
 use super::*;
 use crate::acceptance::ReceiverClock;
 use crate::attempt::{Classifier, FailureClass};
-use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicEnrollment};
+#[cfg(unix)]
+use crate::enrollment::EnrolledKey;
+use crate::enrollment::{Enrollment, EnrollmentPlan, KeyRequest, PublicEnrollment};
 use crate::identity::{IdentityPolicy, LocalPolicy, NativeImport, PolicyState};
 use crate::keys::default_class;
 use crate::openssh::KeyUse;
@@ -428,7 +430,7 @@ fn only_the_exact_generated_identity_is_recorded() {
             "symlinked" => {
                 let elsewhere = bench.base.join(Uuid::new_v4().to_string());
                 std::fs::rename(&public, &elsewhere).unwrap();
-                std::os::unix::fs::symlink(&elsewhere, &public).unwrap();
+                link_file(&elsewhere, &public).unwrap();
             }
             _ => {
                 let other = bench.base.join(Uuid::new_v4().to_string());
@@ -465,6 +467,7 @@ fn only_the_exact_generated_identity_is_recorded() {
     "FR-005-AC-3",
     "NFR-001-AC-1"
 )]
+#[cfg(unix)]
 fn publication_writes_only_its_own_two_files() {
     use std::os::unix::fs::PermissionsExt;
     let bench = Bench::new();
@@ -1287,7 +1290,7 @@ fn a_native_import_that_does_not_match_creates_no_session() {
     none(create(NATIVE_FINGERPRINT));
     std::fs::write(&public, NATIVE_PUBLIC).unwrap();
     std::fs::remove_file(&handle).unwrap();
-    std::os::unix::fs::symlink(&public, &handle).unwrap();
+    link_file(&public, &handle).unwrap();
     none(create(NATIVE_FINGERPRINT));
 
     std::fs::remove_file(&handle).unwrap();
@@ -1296,6 +1299,12 @@ fn a_native_import_that_does_not_match_creates_no_session() {
     assert_eq!(session.stage(), enrolling(EnrollStage::NotStarted));
 }
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink as link_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as link_file;
+
+#[cfg(unix)]
 mod image;
 
 /// What a child left that cannot be read is the artifact's or identity's
@@ -1311,7 +1320,10 @@ fn an_unreadable_child_artifact_is_not_a_storage_fault() {
         if blocked == "directory" {
             std::fs::create_dir(&signature).unwrap();
         } else {
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&signer.bench.base, &signature).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(&signer.bench.base, &signature).unwrap();
         }
         let refusal = match signer.finish(ticket, exited(0, None)) {
             Ok(attempt) => attempt.refusal.expect(blocked),

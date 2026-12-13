@@ -80,6 +80,38 @@ Every refusal names a code and the failing layer: `code/layer: message`, or with
 
 `signet setup` reports a `KeyCapability` and tier for the software route, `ed25519-sk`, `ecdsa-sk`, `ecdsa384-sk`, `mldsa44-ed25519`, `mldsa87-p384` and macOS native import: `available`, `no_fido_provider`, `unsupported` or `undetermined`, with the reason for a refused route. `available` means the selected tool recognizes the type and, for a security-key type, names a built-in FIDO provider whose helper loads; it says nothing about a device. Generation, import and signing refuse as `unavailable` before any key child unless the capability of the exact tool, mode and key type is `available`. Verification needs only that the tool recognizes the type.
 
+### Local verification diagnostics
+
+On Linux and Windows, `setup` includes `local_verification`. Windows reports
+`hello` from the account availability query. Linux reports `fingerprint` from
+the running fprintd manager and `tpm` from the resource manager device node.
+The values are `available`, `absent`, `not_configured`, `disabled`, `busy` or
+`unknown`. An absent busctl executable, a stopped service or an inconclusive
+answer gives `unknown`. No scan or consent request occurs. On a host where
+private storage is unqualified, `storage_refusal` explains the local limit.
+OpenSSH capability remains a property of the selected installation.
+
+The terminal's Windows OpenSSH declaration uses `yubikey_uv`, `ecdsa_sk` and
+`windows_hello_tpm` with a required companion. A receiver checks UP and UV for
+that mode. It never derives the gesture or hardware provenance from either
+flag. Existing v2 touch declarations keep their previous requirements. The separate
+`platform_signer` reports the local adapter and selected tool's type support.
+Neither native mode requires OpenSSH's own FIDO provider. Each requires
+a passphrase-protected `mldsa44_ed25519` companion that signs first.
+
+- `linux_fingerprint` with `linux_tpm` signs using P-256 ECDSA. The receiver
+  gets no UP, UV or biometric evidence.
+- `windows_hello` with `windows_platform` uses the `ecdsa_sk` SSH key and
+  `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature. The relying party
+  is `signet.localhost`. The verifier checks the exact WebAuthn client data,
+  HTTPS origin, SSHSIG challenge, UP and UV. It accepts no extensions or
+  backup flags in this profile.
+
+Both sign the canonical v2 request under its purpose namespace using SSHSIG
+and SHA-512. Public enrollment contains no OS credential identifier. A
+declaration proves no hardware origin. Credential loss needs explicit new
+enrollment and independent trust confirmation.
+
 ## Raw consumer and declared metadata contracts
 
 With `default-features = false`, the library exposes pure `openssh` observations and `authenticator` declared metadata without process/storage/CLI dependencies. These existing import paths retain one shared definition. Optional `runtime` adds `OpenSsh`, statements, errors, identity, sessions and workflows; `cli` implies runtime and adds argument parsing, CLI/TUI and ix-cli-kit provenance. Defaults enable cli, and the signet binary requires cli. The CLI-only `ErrorCode::outcome` helper is unavailable with runtime alone; runtime session source revision is explicitly `unknown` when CLI provenance is absent. EA keeps its own process host, snapshots and limits when consuming the pure baseline.

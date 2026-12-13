@@ -179,7 +179,6 @@ fn create_request(view: &mut ViewDriver, public: Option<&Path>, output: &Path) {
 /// EA-244's functional workflow with a simulated authenticator, including the
 /// terminal prompts, public evidence, and a receiver with its own trust policy.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-007-AC-15",
     "FR-008-AC-1",
@@ -188,7 +187,8 @@ fn create_request(view: &mut ViewDriver, public: Option<&Path>, output: &Path) {
     "FR-014-AC-5",
     "FR-017-AC-1",
     "FR-017-AC-6",
-    "FR-017-AC-9"
+    "FR-017-AC-9",
+    "FR-018-AC-13"
 )]
 fn dual_mode_from_the_view() {
     let signer = Installation::new();
@@ -383,8 +383,7 @@ fn dual_mode_from_the_view() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
-#[trace("FR-005-AC-7")]
+#[trace("FR-005-AC-7", "FR-018-AC-3")]
 fn unsupported_primary_is_refused_before_enrollment_starts() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
@@ -415,7 +414,6 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
 /// US-001 from the view: a dual signature stops between its keys and is
 /// finished after a retry. The report is optional.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-14", "FR-004-AC-24", "FR-004-AC-21", "FR-007-AC-11")]
 fn us001_interrupted_dual_signing_is_resumed_tui() {
     let signer = enrolled(true);
@@ -500,7 +498,6 @@ fn begin_dual_and_stop(installation: &Path) {
 /// US-003 from the view: an enrollment stopped after its companion is continued
 /// and published.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-25", "FR-005-AC-16", "FR-007-AC-10")]
 fn us003_enroll_and_publish_tui() {
     if let Ok(installation) = std::env::var(STEP) {
@@ -543,7 +540,6 @@ fn us003_enroll_and_publish_tui() {
 /// PM-157: an interrupt typed while an operation works is held until it
 /// returns, so its writes are complete, and the view then leaves.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-13", "FR-014-AC-4")]
 fn ctrl_c_while_working_leaves_after_the_operation() {
     let signer = enrolled(false);
@@ -572,7 +568,6 @@ fn ctrl_c_while_working_leaves_after_the_operation() {
 /// PM-159: every goal is reachable from the view, and what it writes the
 /// command line reads, and the reverse.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-11", "FR-013-AC-4", "FR-007-AC-12")]
 fn every_goal_completes_from_the_view() {
     let signer = Installation::new();
@@ -745,7 +740,6 @@ fn quit(mut view: ViewDriver) {
 
 /// US-002 from the view.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-005-AC-1",
     "FR-005-AC-6",
@@ -753,7 +747,8 @@ fn quit(mut view: ViewDriver) {
     "FR-007-AC-12",
     "FR-007-AC-9",
     "FR-007-AC-10",
-    "FR-007-AC-16"
+    "FR-007-AC-16",
+    "FR-018-AC-16"
 )]
 fn us002_setup_reports_each_route_tui() {
     let installation = Installation::new();
@@ -767,6 +762,9 @@ fn us002_setup_reports_each_route_tui() {
     row(&summary, &["✓ YubiKey signing", "Supported"]);
     row(&summary, &["✓ OpenSSH", "10.6p2"]);
     row(&summary, &["✓ FIDO provider", "helper working"]);
+    row(&summary, &["Fingerprint", "Could not check"]);
+    row(&summary, &["Fingerprint key", "Native signing unavailable"]);
+    row(&summary, &["TPM", "Not detected"]);
     row(&summary, &["Using", text(&installation.keygen())]);
     assert!(
         summary.contains("LINUX") && !summary.contains("USB connected"),
@@ -813,7 +811,6 @@ fn us002_setup_reports_each_route_tui() {
 
 /// US-005 from the view: a host with no signer, from a public enrollment file.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-004-AC-23", "FR-007-AC-11")]
 fn us005_request_on_a_host_with_no_signer_tui() {
     let signer = enrolled(false);
@@ -834,7 +831,6 @@ fn us005_request_on_a_host_with_no_signer_tui() {
 
 /// US-006 from the view: import, sign, and write the response twice.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-006-AC-8", "FR-007-AC-11")]
 fn us006_import_sign_and_write_the_response_again_tui() {
     let signer = enrolled(false);
@@ -856,7 +852,6 @@ fn us006_import_sign_and_write_the_response_again_tui() {
 
 /// US-007 from the view: re-evaluation accepts nothing, acceptance is once.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-002-AC-2", "FR-017-AC-6", "FR-006-AC-10")]
 fn us007_accept_once_and_reevaluate_tui() {
     let signer = enrolled(false);
@@ -875,7 +870,6 @@ fn us007_accept_once_and_reevaluate_tui() {
 
 /// US-008 from the view.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-008-AC-1", "FR-008-AC-2", "FR-007-AC-10")]
 fn us008_export_public_evidence_tui() {
     let signer = enrolled(false);
@@ -899,7 +893,6 @@ fn us008_export_public_evidence_tui() {
 
 /// US-009 from the view: a failed attempt is listed, retried and archived.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-10", "FR-004-AC-21", "FR-004-AC-22")]
 fn us009_list_retry_and_archive_tui() {
     let signer = enrolled(false);
@@ -934,7 +927,6 @@ fn us009_list_retry_and_archive_tui() {
 
 /// US-010 from the view: export, preview, import, and verify as the receiver.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-014-AC-1", "FR-014-AC-2", "FR-014-AC-5", "FR-007-AC-12")]
 fn us010_trust_hand_over_tui() {
     let signer = enrolled(false);
@@ -962,7 +954,6 @@ fn us010_trust_hand_over_tui() {
 
 /// Editing a draft must never create a policy or ask the device to act.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-9", "FR-005-AC-17")]
 fn setup_edits_stay_local_until_confirmation() {
     let signer = Installation::new();
@@ -1002,9 +993,8 @@ fn setup_edits_stay_local_until_confirmation() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-16")]
-fn linux_cycles_only_through_software_and_yubikey_methods() {
+fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, ENROLL);
@@ -1018,6 +1008,9 @@ fn linux_cycles_only_through_software_and_yubikey_methods() {
         row(&screen, &["Post-quantum", "Off", "YubiKey only"]);
         view.send(RIGHT);
     }
+    let unavailable = view.see("Fingerprint · Linux TPM");
+    row(&unavailable, &["Post-quantum", "Required"]);
+    view.send(RIGHT);
     let wrapped = view.see("Software key");
     assert!(
         !wrapped.contains("Windows Hello") && !wrapped.contains("CTK reference"),
@@ -1030,7 +1023,6 @@ fn linux_cycles_only_through_software_and_yubikey_methods() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-5", "FR-007-AC-11", "FR-004-AC-23")]
 fn review_and_edit_each_request_purpose_before_writing() {
     let signer = enrolled(false);
@@ -1085,7 +1077,6 @@ fn review_and_edit_each_request_purpose_before_writing() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-5", "FR-007-AC-10", "FR-017-AC-6")]
 fn verification_explains_wrong_audience_and_check_only() {
     let signer = enrolled(false);
@@ -1106,7 +1097,6 @@ fn verification_explains_wrong_audience_and_check_only() {
 
 /// The same device can produce two very different kinds of evidence.
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace(
     "FR-003-AC-14",
     "FR-007-AC-3",
@@ -1151,7 +1141,6 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-15", "NFR-001-AC-2")]
 fn single_software_or_hybrid_key_is_created_only_after_review() {
     for (pq, key_type) in [("", KeyType::Ed25519), (RIGHT, KeyType::Mldsa44Ed25519)] {
@@ -1199,7 +1188,6 @@ fn single_software_or_hybrid_key_is_created_only_after_review() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make fido-harness"]
 #[trace("FR-007-AC-1", "FR-007-AC-6", "FR-007-AC-7", "FR-007-AC-13")]
 fn compact_setup_keeps_focus_and_scrollable_details() {
     assert_contained();
@@ -1228,7 +1216,6 @@ fn compact_setup_keeps_focus_and_scrollable_details() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-014-AC-2", "FR-014-AC-5", "FR-007-AC-5", "FR-007-AC-7")]
 fn trust_edits_preserve_independent_expectations_and_refuse_a_changed_file() {
     let signer = enrolled(false);
@@ -1262,7 +1249,6 @@ fn trust_edits_preserve_independent_expectations_and_refuse_a_changed_file() {
 }
 
 #[test]
-#[ignore = "runs only in the harness image: make tui-harness"]
 #[trace("FR-006-AC-9", "FR-007-AC-10", "FR-007-AC-11")]
 fn export_refuses_existing_files_then_allows_a_fresh_path_without_resigning() {
     let signer = enrolled(false);
