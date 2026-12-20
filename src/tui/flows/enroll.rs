@@ -701,6 +701,67 @@ mod tests {
         }
     }
 
+    #[test]
+    #[trace("FR-007-AC-6", "FR-007-AC-26")]
+    fn one_row_setup_summary_scrolls_through_both_key_details() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut form = draft(Platform::Mac);
+        form.method = 1;
+        form.companion = 1;
+        let mut app = Dashboard::default();
+        let mut editor = Editor::default();
+        let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..12 {
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, None))
+                .unwrap();
+            let frame = terminal.backend().buffer();
+            assert!(frame.content()[11 * 48..]
+                .iter()
+                .all(|cell| cell.symbol() == " "));
+            frames.push(
+                frame.content()[7 * 48..8 * 48]
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>(),
+            );
+            editor.key(&mut form, &mut app, KeyCode::PageDown);
+        }
+        assert!(frames[0].contains("Keys to register") && frames[0].ends_with('↓'));
+        for (index, detail) in [
+            "Companion key",
+            "mldsa44-ed25519",
+            "Primary key",
+            "ed25519-sk",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                frames[index + 1..]
+                    .iter()
+                    .any(|row| row.contains(detail) && row.ends_with('↕')),
+                "Missing {detail} in {frames:#?}"
+            );
+        }
+        assert!(frames[11].contains("Compatibility") && frames[11].ends_with('↑'));
+        for _ in 0..12 {
+            editor.key(&mut form, &mut app, KeyCode::PageUp);
+        }
+        terminal
+            .draw(|f| editor.draw(f, &app, &mut form, None))
+            .unwrap();
+        let returned: String = terminal.backend().buffer().content()[7 * 48..8 * 48]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(returned, frames[0]);
+    }
+
     fn draft(platform: Platform) -> Setup {
         let mut report = screens::tests::sample_report();
         for route in &mut report.key_types {

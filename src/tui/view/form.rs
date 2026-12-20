@@ -496,20 +496,39 @@ fn details(
     palette: &Palette,
     offset: u16,
 ) {
-    let mut text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    if area.is_empty() {
+        return;
+    }
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let count = text.line_count(area.width);
     let mut body = area;
-    if count > usize::from(area.height) && area.height > 1 {
+    let overflow = count > usize::from(area.height);
+    let counter = overflow && area.height > 1;
+    if counter {
         body.height -= 1;
-        let max = count - usize::from(body.height);
-        let pos = usize::from(offset).min(max);
-        text = text.scroll((pos as u16, 0));
+    }
+    let max = count.saturating_sub(usize::from(body.height));
+    let pos = usize::from(offset).min(max);
+    frame.render_widget(text.scroll((pos as u16, 0)), body);
+    if counter {
         frame.render_widget(
             Paragraph::new(format!("PgUp/Dn  {}/{}", pos + 1, max + 1)).style(palette.label()),
             Rect::new(area.x, area.bottom() - 1, area.width, 1),
         );
+    } else if overflow {
+        // The form reserves a right gutter. Keep the only text row available.
+        let arrow = if pos == 0 {
+            "↓"
+        } else if pos == max {
+            "↑"
+        } else {
+            "↕"
+        };
+        frame.render_widget(
+            Paragraph::new(arrow).style(palette.label()),
+            Rect::new(area.right(), area.y, 1, 1),
+        );
     }
-    frame.render_widget(text, body);
 }
 
 #[cfg(test)]
