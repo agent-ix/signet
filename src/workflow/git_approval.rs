@@ -27,11 +27,9 @@ pub struct SignedGitApproval {
 
 #[implements("FR-007-AC-20")]
 fn valid_payload(text: &str) -> bool {
-    if text.len() > 8192
-        || !text
-            .bytes()
-            .all(|b| b == b'\n' || b == b' ' || b.is_ascii_graphic())
-    {
+    // EA validates the record, tagger, reference and meaning. This boundary
+    // admits only its unsigned annotated commit-tag envelope for device touch.
+    if text.len() > 8192 || text.chars().any(|c| c != '\n' && c.is_control()) {
         return false;
     }
     let lines: Vec<_> = text.split('\n').collect();
@@ -40,32 +38,15 @@ fn valid_payload(text: &str) -> bool {
     else {
         return false;
     };
-    let hex = |s: &str| {
-        s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    let value = |s: &str| !s.is_empty() && s.trim() == s;
     object
         .strip_prefix("object ")
-        .is_some_and(|s| matches!(s.len(), 40 | 64) && hex(s))
-        && tag
-            .strip_prefix("tag ")
-            .is_some_and(|s| value(s) && !s.contains(' '))
-        && tagger.strip_prefix("tagger ").is_some_and(value)
-        && id.strip_prefix("Approved-Record-Id: ").is_some_and(|s| {
-            value(s)
-                && s.len() <= 256
-                && !s.starts_with('-')
-                && *subject == format!("Approve change-assurance record {s}")
-        })
-        && digest
-            .strip_prefix("Approved-Record-Digest: sha256:")
-            .is_some_and(|s| s.len() == 64 && hex(s))
-        && meaning
-            .strip_prefix("Signed-off-meaning: ")
-            .is_some_and(|s| value(s) && s.len() <= 256)
-        && !text.contains("-----BEGIN SSH SIGNATURE-----")
-        && !text.contains("-----BEGIN PGP SIGNATURE-----")
+        .is_some_and(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && tag.starts_with("tag ")
+        && tagger.starts_with("tagger ")
+        && subject.starts_with("Approve change-assurance record ")
+        && id.starts_with("Approved-Record-Id: ")
+        && digest.starts_with("Approved-Record-Digest: ")
+        && meaning.starts_with("Signed-off-meaning: ")
 }
 
 #[implements("FR-007-AC-19")]
@@ -127,6 +108,15 @@ fn binding(home: &Path, verifier: &LocalPolicy) -> Result<Binding> {
 // Only verified output crosses the terminal handoff boundary.
 pub(crate) struct Verified(Vec<u8>);
 
+#[implements("FR-007-AC-19")]
+pub(crate) fn child_failure(error: Error) -> Result<Option<SignedGitApproval>> {
+    if error.code == ErrorCode::Cancelled {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
 #[implements("FR-007-AC-20")]
 fn assemble<E: From<Error>>(
     payload: &str,
@@ -159,7 +149,7 @@ impl Approval {
             return Err(Error::new(
                 ErrorCode::Invalid,
                 ErrorLayer::Request,
-                "Expected a carrier-free ASCII EA device_touch approval tag.",
+                "Expected a carrier-free EA device_touch approval tag.",
             ));
         }
         let verifier = LocalPolicy::new(verifier);
@@ -172,12 +162,18 @@ impl Approval {
             tool,
             payload: text.into(),
         };
-        plan.recheck()?;
-        for key in plan.pinned.receiver.keys().iter() {
-            plan.tool.signer_capability(key.key_type, key.mode)?;
-            plan.tool.recognize(key.key_type)?;
-        }
+        plan.preflight()?;
         Ok(plan)
+    }
+
+    #[implements("FR-007-AC-19")]
+    fn preflight(&self) -> Result<()> {
+        self.recheck()?;
+        for key in self.keys() {
+            self.tool.signer_capability(key.key_type, key.mode)?;
+            self.tool.recognize(key.key_type)?;
+        }
+        Ok(())
     }
 
     #[implements("FR-007-AC-19")]

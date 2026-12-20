@@ -11,7 +11,8 @@ use crate::Result;
 use ix_trace_rs::implements;
 use std::path::Path;
 
-/// Review and sign a carrier-free ASCII EA device_touch annotated tag payload.
+/// Review and sign a carrier-free UTF-8 EA device_touch annotated tag payload.
+/// EA must validate the record, target, tag name, tagger and meaning before calling.
 /// Supply trusted local configuration, never paths taken from the tag or repository.
 /// The receiver must already hold an independently imported verifier-only policy.
 /// Owns the foreground terminal until completion. Back or quit returns Ok(None).
@@ -24,13 +25,18 @@ pub fn sign_git_approval(
     payload: &str,
 ) -> Result<Option<SignedGitApproval>> {
     let approval = Approval::prepare(home, verifier_policy, keygen, payload)?;
+    interact(approval)
+}
+
+#[implements("FR-007-AC-19")]
+pub(crate) fn interact(approval: Approval) -> Result<Option<SignedGitApproval>> {
     let mut owner = TerminalOwner::enter()?;
     owner.begin();
     let result = guide(&mut owner, approval);
     match result {
         Ok(signed) => Ok(Some(signed)),
         Err(FlowError::Back | FlowError::Quit) => Ok(None),
-        Err(FlowError::Failed(e)) => Err(e),
+        Err(FlowError::Failed(e)) => crate::workflow::git_approval::child_failure(e),
     }
 }
 
@@ -91,7 +97,9 @@ fn guide(owner: &mut TerminalOwner, approval: Approval) -> FlowResult<SignedGitA
                 },
                 Section::Note(step.instruction().into()),
                 Section::Heading("EXACT TAG PAYLOAD".into()),
-                Section::ExactText(payload.into()),
+                // safe_text escapes non-ASCII. Quote literal backslashes first so
+                // an escape typed in the tag cannot imitate a displayed character.
+                Section::ExactText(payload.replace('\\', "\\\\")),
             ],
             &["Sign these bytes", "Cancel"],
         );

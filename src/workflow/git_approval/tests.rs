@@ -8,6 +8,89 @@ use crate::keys::KeyType;
 use crate::session::private_dir;
 use ix_trace_rs::trace;
 
+#[cfg(unix)]
+#[path = "../../../tests/common/view.rs"]
+mod view;
+
+// The child uses a checked-in public fixture and an inert handle. It never
+// confirms signing or probes for a connected device.
+#[cfg(unix)]
+#[test]
+#[trace("FR-007-AC-19", "FR-007-AC-20")]
+fn git_approval_terminal_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    const CHILD: &str = "ea268-pty-child";
+    if !std::env::args().any(|arg| arg == CHILD) {
+        for action in [None, Some(view::ESCAPE), Some(view::INTERRUPT)] {
+            let mut terminal = view::ViewDriver::launch_fixture(
+                &std::env::current_exe().unwrap(),
+                home,
+                &[
+                    "--exact",
+                    "workflow::git_approval::tests::git_approval_terminal_cancel",
+                    "--nocapture",
+                    "--skip",
+                    CHILD,
+                ],
+            );
+            terminal.see("Use this key set");
+            if let Some(cancel) = action {
+                terminal.send(view::ENTER);
+                let screen = terminal.see("Signing-Gesture: device_touch");
+                assert!(screen.contains("alice") && screen.contains("SHA256:"));
+                assert!(screen.contains(r"Zo\u{eb}") && screen.contains(r"\\u{eb}"));
+                terminal.send(cancel);
+            } else {
+                terminal.send(view::ESCAPE);
+            }
+            assert!(terminal.ended());
+        }
+        return;
+    }
+    let mut tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
+    tool.granted
+        .push((KeyType::Ed25519Sk, SignerMode::YubikeyTouch));
+    let mut key = enrollment(home, false).0.primary().clone();
+    std::fs::write(&key.handle, b"inert").unwrap();
+    std::fs::write(
+        &key.public_key,
+        include_bytes!("../../../tests/fixtures/approval-ed25519-sk.pub"),
+    )
+    .unwrap();
+    key.public.allowed_signers_line =
+        crate::identity::signer_line("alice", &key.public_key).unwrap();
+    key.public.fingerprint = tool.fingerprint(&key.public_key).unwrap();
+    let receiver = PublicEnrollment::new("alice", vec![key.public.clone()]).unwrap();
+    let signer = Enrollment::new("alice", vec![key]).unwrap();
+    let local = LocalPolicy::new(&home.join("policy"));
+    let verifier = LocalPolicy::new(&home.join("receiver"));
+    for policy in [&local, &verifier] {
+        private_dir(policy.directory(), ErrorLayer::Policy).unwrap();
+    }
+    local.intended_files(&signer, true).unwrap();
+    verifier.trusted_files(&receiver, true).unwrap();
+    let plan = Approval {
+        home: home.into(),
+        pinned: binding(home, &verifier).unwrap(),
+        verifier,
+        tool,
+        payload: payload()
+            .replace("A <", "Zoë <")
+            .replace("live check", r"\u{eb}"),
+    };
+    plan.preflight().unwrap();
+    assert!(crate::tui::git_approval::interact(plan).unwrap().is_none());
+}
+
+#[test]
+#[trace("FR-007-AC-19")]
+fn interrupted_child_releases_no_tag() {
+    let interrupted = ChildOutcome::Signalled { signal: 2 }.refusal();
+    assert!(child_failure(interrupted).unwrap().is_none());
+    assert!(child_failure(ChildOutcome::TimedOut.refusal()).is_err());
+}
+
 fn payload() -> String {
     format!("object {}\ntype commit\ntag ea-check\ntagger A <a@example.org> 1234567890 +0000\n\nApprove change-assurance record R1\n\nApproved-Record-Id: R1\nApproved-Record-Digest: sha256:{}\nSigned-off-meaning: live check\nSigning-Gesture: device_touch\n","a".repeat(40),"b".repeat(64))
 }
@@ -100,9 +183,12 @@ fn receiver_must_be_independent_exact_and_unambiguous() {
 fn only_carrier_free_ea_touch_tags_are_admitted() {
     let tag = payload();
     assert!(valid_payload(&tag));
+    assert!(valid_payload(
+        &tag.replace("A <", "Zoë <").replace("live check", "確認")
+    ));
     for bad in [
         tag.replace("device_touch", "agent_confirm"),
-        tag.replace("Id: R1", "Id: R2"),
+        tag.replace("Approved-Record-Id:", "Second-Signature:"),
         tag.replace("type commit", "type blob"),
         tag.replace("live check", "\x1b[2J"),
         format!("{tag}Second-Signature: AAAA\n"),
