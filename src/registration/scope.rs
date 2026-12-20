@@ -3,9 +3,9 @@
 
 #![allow(unsafe_code)]
 
-#[cfg(all(signet_registration_linked, target_os = "linux"))]
+#[cfg(signet_registration_linked)]
 use ix_trace_rs::implements;
-#[cfg(all(test, signet_registration_linked, target_os = "linux"))]
+#[cfg(all(test, signet_registration_linked))]
 use ix_trace_rs::trace;
 
 use std::fs::File;
@@ -269,19 +269,54 @@ pub(super) fn protect_process() -> bool {
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) == 0 }
 }
 
-#[cfg(all(signet_registration_linked, not(target_os = "linux")))]
+#[cfg(all(signet_registration_linked, target_os = "macos"))]
+#[implements("NFR-001-AC-6")]
 pub(super) fn protect_process() -> bool {
-    // SAFETY: the zero hard limit is inherited by both worker and helper,
-    // and this call only changes process-local resource policy.
-    unsafe {
-        libc::setrlimit(
-            libc::RLIMIT_CORE,
-            &libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            },
-        ) == 0
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: only changes process-local resource policy and the pointer
+    // refers to an initialized limit valid for this call.
+    let status = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) };
+    core_limit_installed(status, |observed| {
+        // SAFETY: observed is a writable, suitably aligned limit struct.
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, observed) }
+    })
+}
+
+#[cfg(all(signet_registration_linked, target_os = "macos"))]
+fn core_limit_installed(
+    installed: libc::c_int,
+    observe: impl FnOnce(&mut libc::rlimit) -> libc::c_int,
+) -> bool {
+    if installed != 0 {
+        return false;
     }
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    observe(&mut limits) == 0 && limits.rlim_cur == 0 && limits.rlim_max == 0
+}
+
+#[cfg(all(test, signet_registration_linked, target_os = "macos"))]
+#[test]
+#[trace("NFR-001-AC-6")]
+fn macos_dump_protection_requires_success_and_both_zero_limits() {
+    assert!(core_limit_installed(0, |_| 0));
+    assert!(!core_limit_installed(-1, |_| panic!(
+        "a failed install cannot qualify"
+    )));
+    assert!(!core_limit_installed(0, |_| -1));
+    assert!(!core_limit_installed(0, |limits| {
+        limits.rlim_cur = 1;
+        0
+    }));
+    assert!(!core_limit_installed(0, |limits| {
+        limits.rlim_max = 1;
+        0
+    }));
 }
 
 #[cfg(signet_registration_linked)]

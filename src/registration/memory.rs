@@ -8,6 +8,7 @@ mod mapped {
 
     use std::ptr::{self, NonNull};
 
+    use ix_trace_rs::implements;
     use zeroize::Zeroize;
 
     /// Owned page-isolated bytes. Each mapping has its own lock lifetime.
@@ -21,6 +22,7 @@ mod mapped {
     unsafe impl Send for LockedBytes {}
 
     impl LockedBytes {
+        #[implements("NFR-001-AC-6")]
         pub(crate) fn new(len: usize) -> Option<Self> {
             let mapped_len = len.max(1);
             // SAFETY: requests a fresh private zero-initialized mapping.
@@ -66,6 +68,61 @@ mod mapped {
             // SAFETY: the mapping remains exclusively owned and releasing it
             // also releases its memory lock after bytes have been cleared.
             unsafe { libc::munmap(self.pointer.as_ptr().cast(), self.len.max(1)) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+
+        use ix_trace_rs::trace;
+
+        use super::LockedBytes;
+        use crate::registration::Secret;
+
+        #[test]
+        #[trace("NFR-001-AC-6")]
+        fn kernel_denied_memory_lock_cannot_accept_credentials() {
+            const CHILD: &str = "SIGNET_TEST_MEMORY_LOCK_REFUSAL_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                // The hard limit cannot be restored by this user. Do not
+                // change it in the test harness or affect parallel tests.
+                let (_, module) = module_path!().split_once("::").unwrap();
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        &format!("{module}::kernel_denied_memory_lock_cannot_accept_credentials"),
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "memory-lock refusal probe failed: {}",
+                    String::from_utf8_lossy(&output.stdout),
+                );
+                return;
+            }
+
+            assert!(
+                LockedBytes::new(1).is_some(),
+                "baseline memory locking failed"
+            );
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: modifies only this disposable test process and borrows
+            // a complete, initialized limit for the duration of the call.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+            assert!(
+                LockedBytes::new(1).is_none(),
+                "unlocked storage was accepted"
+            );
+            assert!(Secret::try_new().is_none());
+            assert!(!Secret::new().push('x'));
         }
     }
 }
