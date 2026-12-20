@@ -115,7 +115,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         }
         if matches!(step, 0 | 3 | 7) {
             // Wait for a second complete frame. Idle forms keep a still header
-            // while the main view can shimmer inside the ring.
+            // while the main view can animate the ring.
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut initial: Option<ScreenCapture> = None;
             let first_frame_len = output.len();
@@ -123,18 +123,6 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                 let screen = complete_screen(&output);
                 if screen.text.contains(marker) && (step != 0 || screen.art.len() > 150) {
                     if let Some(first) = &initial {
-                        let mask = |capture: &ScreenCapture| {
-                            capture
-                                .art
-                                .iter()
-                                .map(|p| (p.row, p.column, p.glyph))
-                                .collect::<Vec<_>>()
-                        };
-                        assert_eq!(
-                            mask(first),
-                            mask(&screen),
-                            "idle shimmer moved signet face/band dots"
-                        );
                         if step == 0 {
                             assert!(
                                 screen.art.iter().all(|p| p.foreground.is_some()),
@@ -264,7 +252,7 @@ fn terminal_screen(output: &[u8]) -> ScreenCapture {
     let mut art = Vec::new();
     for (row, line) in cells.iter().enumerate() {
         for (column, glyph) in line.iter().enumerate() {
-            if ('\u{2801}'..='\u{28ff}').contains(glyph) {
+            if "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█".contains(*glyph) {
                 art.push(ColoredDot {
                     row,
                     column,

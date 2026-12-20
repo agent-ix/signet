@@ -527,16 +527,15 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
 
 #[test]
 #[trace("FR-007-AC-8", "FR-007-AC-9")]
-fn signet_shimmer_keeps_fixed_masks_and_hides_undersized_art_without_covering_controls() {
+fn signet_animates_and_hides_undersized_art_without_covering_controls() {
+    fn art(c: char) -> bool {
+        "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█".contains(c) || ('\u{2801}'..='\u{28ff}').contains(&c)
+    }
     fn dots(buffer: &Buffer) -> usize {
         buffer
             .content()
             .iter()
-            .filter(|cell| {
-                cell.symbol()
-                    .chars()
-                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-            })
+            .filter(|cell| cell.symbol().chars().any(art))
             .count()
     }
     for (name, screen) in screens() {
@@ -559,11 +558,7 @@ fn signet_shimmer_keeps_fixed_masks_and_hides_undersized_art_without_covering_co
         }
         for y in 0..32 {
             for x in 0..100 {
-                if first[(x, y)]
-                    .symbol()
-                    .chars()
-                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-                {
+                if first[(x, y)].symbol().chars().any(art) {
                     assert_eq!(x >= 28, hero, "{name}: duplicate or misplaced orbital art");
                 }
             }
@@ -571,21 +566,14 @@ fn signet_shimmer_keeps_fixed_masks_and_hides_undersized_art_without_covering_co
         app.tick = 6;
         let later = render(&app, 100, 32);
         if hero {
-            assert_ne!(first, later, "{name}: brightness did not shimmer");
+            assert_ne!(first, later, "{name}: art did not animate");
         }
         for y in 2..32 {
             for x in 0..100 {
                 let a = &first[(x, y)];
                 let b = &later[(x, y)];
-                assert_eq!(
-                    a.symbol(),
-                    b.symbol(),
-                    "{name}: shimmer moved a glyph at {x}/{y}"
-                );
                 if a != b {
-                    let is_dot = |s: &str| {
-                        s == " " || s.chars().all(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-                    };
+                    let is_dot = |s: &str| s == " " || s.chars().all(art);
                     assert!(
                         is_dot(a.symbol()) && is_dot(b.symbol()),
                         "{name}: art changed UI text at {x}/{y}"

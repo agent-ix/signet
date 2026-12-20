@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Fixed source-image geometry; presentation only, without terminal ownership.
+//! Animated color signet and original monochrome artwork.
+mod orbit;
 use super::signet_asset::{Crop, Point, MAX_POINTS, PALETTE, SOURCE_HEIGHT, SOURCE_WIDTH};
 use ix_trace_rs::implements;
-use ratatui::{layout::Rect, style::Color, Frame};
+use ratatui::{layout::Rect, Frame};
 
 mod data {
     use super::{Crop, Point};
@@ -17,36 +18,11 @@ const MAX_COLUMNS: u16 = 56;
 const MAX_ROWS: u16 = 28;
 const DOTS: [[u8; 4]; 2] = [[1, 2, 4, 64], [8, 16, 32, 128]];
 
-#[derive(Clone, Copy, Default)]
-struct Cell {
-    mask: u8,
-    count: u8,
-    red: u16,
-    green: u16,
-    blue: u16,
-}
-impl Cell {
-    #[implements("FR-007-AC-8")]
-    fn color(self, tick: usize) -> Color {
-        let lift = match tick % 12 {
-            3..=5 | 9..=11 => 2,
-            6..=8 => 4,
-            _ => 0,
-        };
-        let channel = |sum: u16| {
-            u8::try_from(sum.checked_div(u16::from(self.count)).unwrap_or(0))
-                .unwrap_or(u8::MAX)
-                .saturating_add(lift)
-        };
-        Color::Rgb(channel(self.red), channel(self.green), channel(self.blue))
-    }
-}
-
-/// Draw the unchanged face, opening and band with integer aspect-preserving fit.
+/// Center the art inside measured spare space.
 #[implements("FR-007-AC-8")]
 pub(super) fn draw(frame: &mut Frame<'_>, available: Rect, tick: usize, color: bool) {
-    let width = available.width.min(MAX_COLUMNS);
-    let height = available.height.min(MAX_ROWS);
+    let width = available.width.min(if color { 96 } else { MAX_COLUMNS });
+    let height = available.height.min(if color { 48 } else { MAX_ROWS });
     if width < 38 || height < 20 {
         return;
     }
@@ -56,6 +32,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, available: Rect, tick: usize, color: b
         width,
         height,
     );
+    if color {
+        return orbit::draw(frame, area, tick);
+    }
     let crop = data::CROP;
     if crop.width < 2 || crop.height < 2 {
         return;
@@ -72,9 +51,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, available: Rect, tick: usize, color: b
             max_h,
         )
     };
-    let mut cells = vec![Cell::default(); usize::from(width) * usize::from(height)];
+    let mut cells = vec![0u8; usize::from(width) * usize::from(height)];
     for point in data::POINTS.iter().take(MAX_POINTS) {
-        if point.x >= SOURCE_WIDTH || point.y >= SOURCE_HEIGHT {
+        if usize::from(point.palette) >= PALETTE.len()
+            || point.x >= SOURCE_WIDTH
+            || point.y >= SOURCE_HEIGHT
+        {
             continue;
         }
         let (Some(x), Some(y)) = (
@@ -93,30 +75,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, available: Rect, tick: usize, color: b
         let (Ok(px), Ok(py)) = (u16::try_from(px), u16::try_from(py)) else {
             continue;
         };
-        let Some(rgb) = PALETTE.get(usize::from(point.palette)) else {
-            continue;
-        };
         let index = usize::from(py / 4) * usize::from(width) + usize::from(px / 2);
         if let Some(cell) = cells.get_mut(index) {
             let bit = DOTS[usize::from(px % 2)][usize::from(py % 4)];
-            if cell.mask & bit == 0 {
-                cell.mask |= bit;
-                cell.count += 1;
-                cell.red += u16::from(rgb[0]);
-                cell.green += u16::from(rgb[1]);
-                cell.blue += u16::from(rgb[2]);
-            }
+            *cell |= bit;
         }
     }
     for y in 0..height {
         for x in 0..width {
             let index = usize::from(y) * usize::from(width) + usize::from(x);
-            if let Some(dot) = cells.get(index).filter(|dot| dot.mask != 0) {
+            if let Some(dot) = cells.get(index).filter(|dot| **dot != 0) {
                 if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, area.y + y)) {
-                    cell.set_char(char::from_u32(0x2800 + u32::from(dot.mask)).unwrap_or('·'));
-                    if color {
-                        cell.set_fg(dot.color(tick));
-                    }
+                    cell.set_char(char::from_u32(0x2800 + u32::from(*dot)).unwrap_or('·'));
                 }
             }
         }
@@ -127,6 +97,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, available: Rect, tick: usize, color: b
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+    use ratatui::style::Color;
     use ratatui::{backend::TestBackend, Terminal};
     use sha2::{Digest, Sha256};
 
@@ -181,7 +152,7 @@ mod tests {
             && p.palette >= 9));
         let mut terminal = Terminal::new(TestBackend::new(56, 28)).unwrap();
         terminal
-            .draw(|frame| draw(frame, frame.area(), 0, true))
+            .draw(|frame| draw(frame, frame.area(), 0, false))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let mask = buffer
@@ -202,22 +173,6 @@ mod tests {
             include_str!("../../assets/signet/mask-56x28.txt"),
             "visually reviewed face/band mask changed"
         );
-        let blue_face = (0..16)
-            .flat_map(|y| (3..42).map(move |x| (x, y)))
-            .filter(|pos| matches!(buffer[*pos].fg,Color::Rgb(r,_,b) if b.saturating_sub(r)>30))
-            .count();
-        let gray_band = (18..28)
-            .flat_map(|y| (15..50).map(move |x| (x, y)))
-            .filter(|pos| matches!(buffer[*pos].fg,Color::Rgb(r,g,b) if r==g && g==b && r>=96))
-            .count();
-        assert!(
-            blue_face >= 40,
-            "blue engraved face lost its source color: {blue_face}"
-        );
-        assert!(
-            gray_band >= 30,
-            "lower metal band lost its gray/white source tones: {gray_band}"
-        );
         if let Some(directory) = std::env::var_os("SIGNET_TUI_PREVIEW_DIR") {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
@@ -230,44 +185,25 @@ mod tests {
 
     #[test]
     #[trace("FR-007-AC-8")]
-    fn shimmer_never_moves_the_mask_and_small_areas_hide_instead_of_distorting() {
-        assert_eq!(std::mem::size_of::<Cell>(), 8);
-        for (w, h) in [(0, 0), (1, 1), (37, 19), (38, 20), (56, 28), (180, 60)] {
+    fn animation_fits_and_loops() {
+        for (w, h) in [(0, 0), (37, 20), (38, 19), (38, 20), (56, 28), (180, 60)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, frame.area(), 0, true))
-                .unwrap();
-            let first = terminal.backend().buffer().clone();
-            terminal
-                .draw(|frame| draw(frame, frame.area(), 6, true))
-                .unwrap();
-            let later = terminal.backend().buffer();
-            assert_eq!(
-                first
-                    .content()
-                    .iter()
-                    .map(|c| c.symbol())
-                    .collect::<String>(),
-                later
-                    .content()
-                    .iter()
-                    .map(|c| c.symbol())
-                    .collect::<String>()
-            );
-            let dots = first.content().iter().filter(|c| c.symbol() != " ").count();
-            assert!(dots <= 1568);
-            if w >= 38 && h >= 20 {
-                assert!(dots > 150);
-                assert_ne!(&first, later);
-            } else {
-                assert_eq!(dots, 0);
-            }
-            terminal
-                .draw(|frame| draw(frame, frame.area(), usize::MAX, false))
-                .unwrap();
-            assert!(terminal
-                .backend()
-                .buffer()
+            let mut render = |tick, color| {
+                terminal
+                    .draw(|frame| draw(frame, frame.area(), tick, color))
+                    .unwrap();
+                terminal.backend().buffer().clone()
+            };
+            let first = render(0, true);
+            assert_eq!(first, render(240, true));
+            let visible = w >= 38 && h >= 20;
+            assert_eq!(first != render(6, true), visible);
+            let count = first.content().iter().filter(|c| c.symbol() != " ").count();
+            assert_eq!(count > 150, visible);
+            assert!(count <= 96 * 48);
+            let mono = render(usize::MAX, false);
+            assert_eq!(mono, render(0, false));
+            assert!(mono
                 .content()
                 .iter()
                 .all(|c| c.fg == Color::Reset && c.bg == Color::Reset));

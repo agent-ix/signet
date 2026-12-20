@@ -23,4 +23,10 @@ target/encode-signet /private/tmp/signet-reference.rgb assets/signet/points.rs -
 
 Omit `--check` to regenerate the typed point data. The encoder uses the same standard-library-only `Point`, `Crop` and palette declarations as the renderer. It bounds input dimensions, component size and point count. Normal product builds and tests use the checked-in data without FFmpeg.
 
-The widget fits this fixed geometry proportionally into at most 56×28 cells and hides below 38×20 cells. Its shimmer changes brightness only; glyph masks and point positions remain fixed.
+The monochrome widget fits the original geometry proportionally into at most 56×28 cells. Both modes hide below 38×20 available cells.
+
+## Animated color rendering
+
+[The color renderer](../../src/tui/signet_art/orbit.rs) projects the face, bezel and hollow band into at most 96×48 cells. Each cell uses a Unicode quadrant glyph and two terminal colors. The two satellites complete orbits in 8 and 12 seconds at the normal 100 ms cadence. The full pose repeats every 24 seconds.
+
+To inspect the actual glyph colors, set `SIGNET_TUI_PREVIEW_DIR` to an existing directory when running the `export_preview` test. It writes 240 RGB24 frames at 192×96 and 84×42 samples. Display each sample twice as tall as it is wide to simulate a 1:2 terminal cell.
