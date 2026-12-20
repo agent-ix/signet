@@ -707,3 +707,83 @@ fn a_file_swapped_under_the_confirmation_is_refused() {
     assert!(view.ended());
     assert!(!policy.exists());
 }
+
+#[test]
+#[trace("FR-007-AC-17", "FR-007-AC-18", "NFR-001-AC-2")]
+fn add_cancel_and_switch_preserve_both_signers() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    let mut view = ViewDriver::in_color(SIGNET, &home, &[]);
+    view.step("Not configured", ENTER);
+    let enroll = |view: &mut ViewDriver, name: &str| {
+        view.step("Signing method", "\r\r");
+        view.step("Your public name", &format!("{name}\r\r"));
+        view.step("Continue to OpenSSH", ENTER);
+        view.see_prompt("Protect your key");
+        view.see_prompt("Ctrl+C  Cancel");
+        // The foreground/background and focus bar must be *at* the
+        // OpenSSH input cursor, after the footer and before its live prompt.
+        view.see_prompt("\x1b[4A\r\x1b[48;2;29;44;52m\x1b[38;2;232;239;246m\x1b[K\x1b[38;2;121;229;192m▎  \x1b[38;2;232;239;246m");
+        view.prompt("Enter passphrase", &typed(PASSPHRASE));
+        view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
+        view.see("Signer enrolled");
+    };
+    enroll(&mut view, "first");
+    let original = snapshot(&home);
+    view.send("m");
+    view.step("Register a new key set", "j\r");
+    view.step("Signing method", ESCAPE);
+    view.see("Configured as");
+    assert_eq!(original, snapshot(&home));
+    view.send("m");
+    view.step("Register a new key set", "j\r");
+    enroll(&mut view, "second");
+    view.send("m");
+    view.step("Default · first", ENTER);
+    let details = view.see("Use this key set");
+    assert!(details.contains("SHA256:"), "{details}");
+    view.step("Use this key set", ENTER);
+    assert!(view.see("Configured as").contains("first"));
+    view.send("m");
+    view.step("Active · Default", "j\r");
+    view.step("Use this key set", ENTER);
+    assert!(view.see("Configured as").contains("second"));
+    view.send(ESCAPE);
+    assert!(view.ended());
+    let set = std::fs::read_dir(home.join("key-sets"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let policy = set.join("policy");
+    let preserved = snapshot(&home);
+    assert!(original.iter().all(|entry| preserved.contains(entry)));
+    let first = ix_signet::workflow::list(&home.join("sessions")).unwrap()[0].session_id;
+    let second = ix_signet::workflow::list(&set.join("sessions")).unwrap()[0].session_id;
+    let check_sessions = |view: &mut ViewDriver, expected: uuid::Uuid, other: uuid::Uuid| {
+        view.send("jjj\r");
+        let rows = view.see("Choose a session");
+        assert!(rows.contains(&expected.to_string()[..8]), "{rows}");
+        assert!(!rows.contains(&other.to_string()[..8]), "{rows}");
+        view.send(ESCAPE);
+        view.see("Configured as");
+    };
+    let mut explicit = ViewDriver::launch(SIGNET, &home, &["--policy", policy.to_str().unwrap()]);
+    assert!(explicit.see("Configured as").contains("second"));
+    check_sessions(&mut explicit, second, first);
+    explicit.send("m");
+    let listing = explicit.see("Register a new key set");
+    assert_eq!(listing.matches("second").count(), 1, "{listing}");
+    assert!(listing.contains("Default · first"), "{listing}");
+    explicit.send(ENTER);
+    explicit.step("Use this key set", ENTER);
+    assert!(explicit.see("Configured as").contains("first"));
+    check_sessions(&mut explicit, first, second);
+    explicit.send(ESCAPE);
+    assert!(explicit.ended());
+    let mut reopened = ViewDriver::launch(SIGNET, &home, &[]);
+    assert!(reopened.see("Configured as").contains("first"));
+    reopened.send(ESCAPE);
+    assert!(reopened.ended());
+}

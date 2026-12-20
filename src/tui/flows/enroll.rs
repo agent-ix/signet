@@ -402,10 +402,17 @@ pub(super) fn complete(
     let policy = &view.selected.policy;
     while workflow::next_step(session) == NextStep::Enroll {
         let summary = workflow::summary(session);
-        let mode = workflow::prompt_mode(session)?;
+        let (mode, declared_class, number, count) = workflow::prompt_step(session)?;
+        let step = screens::KeyStep {
+            mode,
+            declared_class,
+            number,
+            count,
+            enrolling: true,
+        };
         let heading = screens::prompt_heading("Set up signing", &summary, mode);
         let attempt = view.owner.hand_off(|| {
-            screens::prompt(&heading, None, view.app.color, mode)?;
+            screens::prompt(&heading, None, view.app.color, &step)?;
             workflow::enroll_step(session, tool, policy, OperatorAction::Unknown)
         })?;
         if let Some(refusal) = attempt.refusal {

@@ -607,3 +607,59 @@ fn an_unusable_sign_output_refuses_before_any_claim() {
     assert!(text.contains("invalid/output: "), "{text}");
     assert!(!home.join("sessions").exists());
 }
+
+#[path = "common/view.rs"]
+mod view;
+
+#[test]
+#[trace("FR-007-AC-18", "FR-007-AC-3", "NFR-001-AC-2")]
+fn signing_prompt_survives_interrupt_and_explicit_retry_in_the_tui() {
+    use view::{ViewDriver, ENTER, ESCAPE, INTERRUPT};
+    let home = Home::enrolled();
+    let request = home.request();
+    let binary = env!("CARGO_BIN_EXE_signet");
+    let mut ui = ViewDriver::in_color(binary, &home.path, &[]);
+    ui.step("Configured as", "j\r");
+    ui.step("Choose what to sign", ENTER);
+    ui.step("Request file path", &format!("{}\r", request.display()));
+    ui.step("Review the exact request", ENTER);
+    ui.see_prompt("Unlock signing key");
+    ui.see_prompt("Ctrl+C  Cancel");
+    ui.see_prompt("▎  ");
+    ui.prompt("Enter passphrase", INTERRUPT);
+    ui.step("Optional interaction note", ESCAPE);
+    ui.step("Operation needs attention", ESCAPE);
+    assert!(ui.ended());
+    let saved = home.signing_session();
+    assert_eq!(
+        saved.record().stage(),
+        Stage::Sign(SignStage::UnknownInteraction)
+    );
+    let id = saved.record().session_id;
+    drop(saved);
+    let retry = Command::new(binary)
+        .arg("--home")
+        .arg(&home.path)
+        .args(["--json", "retry", "--session", &id.to_string()])
+        .output()
+        .unwrap();
+    assert!(retry.status.success());
+    let mut ui = ViewDriver::in_color(binary, &home.path, &[]);
+    ui.step("Configured as", "j\r");
+    ui.step("Choose what to sign", "j\r");
+    ui.step("Review the exact request", ENTER);
+    ui.see_prompt("Unlock signing key");
+    ui.see_prompt("Ctrl+C  Cancel");
+    ui.see_prompt("▎  ");
+    ui.prompt("Enter passphrase", &format!("{PASSPHRASE}\r"));
+    ui.step("Optional interaction note", ENTER);
+    ui.step("Signed and verified", "j\r");
+    ui.see("ACTIVITY");
+    assert!(!ui.emitted(PASSPHRASE));
+    ui.send(ESCAPE);
+    assert!(ui.ended());
+    assert_eq!(
+        home.signing_session().record().stage(),
+        Stage::Sign(SignStage::Verified)
+    );
+}

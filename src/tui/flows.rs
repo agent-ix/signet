@@ -4,6 +4,8 @@
 //! One flow per menu action. A flow collects public input, asks the core what
 //! is offered and calls it; it decides no admission.
 mod enroll;
+mod manage;
+pub(super) use manage::manage;
 mod request;
 mod session;
 mod sign;
@@ -29,13 +31,14 @@ use crate::{ErrorLayer, Result};
 /// What the command line selected for this view.
 pub(super) struct Selected<'a> {
     pub(super) home: &'a Path,
+    pub(super) set: crate::workflow::key_sets::KeySet,
     pub(super) keygen: &'a Path,
     pub(super) policy: LocalPolicy,
     pub(super) verifier: &'a PolicySources,
 }
 impl Selected<'_> {
     fn sessions(&self) -> PathBuf {
-        self.home.join("sessions")
+        self.set.root(self.home).join("sessions")
     }
     /// Built only by an operation that runs it.
     #[implements("FR-007-AC-12")]
@@ -180,7 +183,7 @@ pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Scr
         MenuAction::Status => session::status(view),
         MenuAction::Export => session::export(view),
         MenuAction::Trust => trust::run(view),
-        MenuAction::Exit => Err(FlowError::Back),
+        MenuAction::Manage | MenuAction::Exit => Err(FlowError::Back),
     }
 }
 #[implements(

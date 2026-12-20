@@ -127,7 +127,12 @@ impl TerminalOwner {
     #[implements("FR-007-AC-3", "FR-007-AC-8")]
     fn restore(&mut self) -> Result<()> {
         terminal::enable_raw_mode().map_err(terminal_error)?;
-        execute!(self.terminal.backend_mut(), cursor::Hide).map_err(terminal_error)?;
+        execute!(
+            self.terminal.backend_mut(),
+            crossterm::style::ResetColor,
+            cursor::Hide
+        )
+        .map_err(terminal_error)?;
         execute!(
             self.terminal.backend_mut(),
             terminal::Clear(terminal::ClearType::All),
@@ -219,7 +224,7 @@ impl TerminalOwner {
         self.machine.go(State::Entering, self.facts)?;
         app.scroll = 0;
         app.screen = Screen::form(label, "");
-        app.screen.sections.push(Section::Text(hint.into()));
+        app.screen.sections.push(Section::Note(hint.into()));
         self.submitted(app)?;
         match &app.screen.controls {
             Controls::Input { value } => Ok(value.clone()),
@@ -381,6 +386,7 @@ impl Drop for TerminalOwner {
         let _ = terminal::disable_raw_mode();
         let _ = execute!(
             self.terminal.backend_mut(),
+            crossterm::style::ResetColor,
             LeaveAlternateScreen,
             cursor::Show
         );

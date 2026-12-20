@@ -231,7 +231,7 @@ struct Settings {
 }
 impl Settings {
     fn sessions(&self) -> PathBuf {
-        self.home.join("sessions")
+        workflow::session_root(&self.home, &self.policy)
     }
     fn policy(&self) -> LocalPolicy {
         LocalPolicy::new(&self.policy)

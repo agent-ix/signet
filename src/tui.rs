@@ -91,7 +91,8 @@ fn refresh_menu(app: &mut Dashboard, policy: &LocalPolicy) {
     "FR-007-AC-13"
 )]
 pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) -> Result<()> {
-    let selected = Selected {
+    let mut selected = Selected {
+        set: crate::workflow::key_sets::KeySet::for_policy(home, policy),
         home,
         keygen,
         policy: LocalPolicy::new(policy),
@@ -130,14 +131,18 @@ pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) 
         app.scroll = 0;
         app.evidence = None;
         owner.begin();
-        let result = flows::run(
-            &mut View {
-                owner: &mut owner,
-                app: &mut app,
-                selected: &selected,
-            },
-            action,
-        );
+        let result = if action == MenuAction::Manage {
+            flows::manage(&mut owner, &mut app, &mut selected, policy)
+        } else {
+            flows::run(
+                &mut View {
+                    owner: &mut owner,
+                    app: &mut app,
+                    selected: &selected,
+                },
+                action,
+            )
+        };
         if matches!(result, Err(FlowError::Quit)) {
             return Ok(());
         }

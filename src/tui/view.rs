@@ -30,9 +30,10 @@ pub(super) enum MenuAction {
     Export,
     Trust,
     Exit,
+    Manage,
 }
 impl MenuAction {
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Setup,
         Self::Enroll,
         Self::CreateRequest,
@@ -42,12 +43,13 @@ impl MenuAction {
         Self::Export,
         Self::Trust,
         Self::Exit,
+        Self::Manage,
     ];
     pub(super) const fn index(self) -> usize {
         self as usize
     }
 }
-const ACTIONS: [Action; 9] = [
+const ACTIONS: [Action; 10] = [
     Action {
         label: "Check OpenSSH",
         verb: "Check OpenSSH",
@@ -83,6 +85,10 @@ const ACTIONS: [Action; 9] = [
     Action {
         label: "Exit",
         verb: "Exit",
+    },
+    Action {
+        label: "Manage keys",
+        verb: "Manage keys",
     },
 ];
 const ORBIT: [(&str, u8); 4] = [("⋅", 60), ("∘", 67), ("⊙", 75), ("∘", 117)];
@@ -144,6 +150,13 @@ pub enum Tone {
 /// Semantic content shared by workflow producers, the renderer and previews.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Section {
+    /// Position in a signing ceremony. Never derived from statement text.
+    SigningStep {
+        /// One-based position.
+        current: usize,
+        /// Number of required signatures.
+        total: usize,
+    },
     /// Local subsection title.
     Heading(String),
     /// Ordinary explanatory text, with terminal escapes removed for display.
@@ -254,7 +267,7 @@ pub struct Dashboard {
     /// Selected dashboard action index.
     pub selected: usize,
     /// Actions hidden because the selected local policy does not offer them.
-    pub hidden: [bool; 9],
+    pub hidden: [bool; 10],
     /// This policy can share the local signing identity.
     pub can_share: bool,
     /// Alternate diagnostic or verification view toggled by F2.
@@ -330,6 +343,7 @@ impl Dashboard {
             Export,
             Trust,
             Setup,
+            Manage,
             Exit,
         ]
         .into_iter()
@@ -359,6 +373,7 @@ impl Dashboard {
                 };
                 self.selected = rows[(current + delta) % rows.len()];
             }
+            KeyCode::Char('m' | 'M') => return Some(MenuAction::Manage.index()),
             KeyCode::Enter => return Some(self.selected),
             KeyCode::Esc | KeyCode::Char('q') => return Some(MenuAction::Exit.index()),
             _ => {}
@@ -367,18 +382,18 @@ impl Dashboard {
     }
 }
 
-// Indexed orbital blues match ix-ui-cli; layered surfaces follow cloud-command.
+// Orbital blues for navigation, mint for the current action.
 struct Palette {
     color: bool,
 }
 impl Palette {
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn base(&self) -> Style {
-        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(10, 16, 28))
+        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(16, 22, 29))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn panel(&self) -> Style {
-        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(17, 27, 43))
+        self.pair(Color::Rgb(221, 231, 246), Color::Rgb(23, 32, 40))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn pair(&self, fg: Color, bg: Color) -> Style {
@@ -402,12 +417,12 @@ impl Palette {
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn label(&self) -> Style {
-        self.ink(Color::Indexed(67))
+        self.ink(Color::Rgb(163, 182, 200))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn selected(&self) -> Style {
         if self.color {
-            self.pair(Color::Rgb(10, 16, 28), Color::Indexed(75))
+            self.pair(Color::Rgb(121, 229, 192), Color::Rgb(25, 51, 47))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
@@ -416,7 +431,7 @@ impl Palette {
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
     fn keycap(&self) -> Style {
         if self.color {
-            self.pair(Color::Rgb(10, 16, 28), Color::Indexed(117))
+            self.pair(Color::Rgb(10, 16, 28), Color::Rgb(121, 229, 192))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
@@ -433,6 +448,15 @@ impl Palette {
         (glyph, self.ink(color).add_modifier(Modifier::BOLD))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
+    fn band(&self, tone: Tone) -> Style {
+        match tone {
+            Tone::Neutral => self.pair(Color::Rgb(189, 215, 239), Color::Rgb(24, 37, 51)),
+            Tone::Positive => self.pair(Color::Rgb(121, 229, 192), Color::Rgb(25, 51, 47)),
+            Tone::Caution => self.pair(Color::Rgb(255, 208, 138), Color::Rgb(50, 41, 30)),
+            Tone::Negative => self.pair(Color::Rgb(255, 178, 172), Color::Rgb(57, 32, 36)),
+        }
+    }
+    #[implements("FR-007-AC-5")]
     fn block(&self, title: String) -> Block<'static> {
         Block::default()
             .title(Line::styled(title, self.heading()))
@@ -471,6 +495,7 @@ fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Lin
         .min(usize::from(width / 2));
     for section in sections {
         match section {
+            Section::SigningStep { .. } => continue,
             Section::Heading(text) => lines.extend(
                 safe_text(text)
                     .split('\n')
@@ -482,14 +507,18 @@ fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Lin
             Section::Note(text) => lines.extend(
                 safe_text(text)
                     .split('\n')
-                    .map(|s| Line::styled(s.to_owned(), palette.label())),
+                    .map(|s| Line::styled(format!(" i  {s}"), palette.band(Tone::Neutral))),
             ),
             Section::Field { label, value } => {
                 row_lines(&mut lines, label, value, " ", palette.label(), label_width);
             }
             Section::Status { label, value, tone } => {
                 let (glyph, style) = palette.tone(*tone);
+                let start = lines.len();
                 row_lines(&mut lines, label, value, glyph, style, label_width);
+                for line in &mut lines[start..] {
+                    line.style = palette.band(*tone);
+                }
             }
         }
         if !matches!(
@@ -525,6 +554,7 @@ fn help(frame: &mut Frame<'_>, area: Rect, app: &Dashboard, palette: &Palette) {
     let keys = match &app.screen.controls {
         Controls::Menu => vec![
             ("↑↓/jk", "Move"),
+            ("M", "Keys"),
             ("Enter", ACTIONS[app.selected.min(ACTIONS.len() - 1)].verb),
             if app.evidence.is_some() {
                 ("F2", "Toggle details")
@@ -565,7 +595,7 @@ fn draw_keys(frame: &mut Frame<'_>, area: Rect, keys: Vec<(&str, &str)>, palette
         used += width;
     }
     lines.push(Line::from(spans));
-    frame.render_widget(Paragraph::new(lines).style(palette.base()), area);
+    frame.render_widget(Paragraph::new(lines).style(palette.panel()), area);
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
 fn draw_controls(
@@ -651,7 +681,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         return;
     }
     // "F2 Toggle details" takes one more column than "PgUp/Dn Details".
-    let footer_width = if app.evidence.is_some() { 73 } else { 72 };
+    let footer_width = if app.evidence.is_some() { 84 } else { 83 };
     let footer_height = if area.width < footer_width { 2 } else { 1 };
     let regions = Layout::vertical([
         Constraint::Length(2),
@@ -677,46 +707,83 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         ]),
         regions[0],
     );
-    let detail =
-        if area.width >= 90 && matches!(app.screen.controls, Controls::Menu | Controls::Wait) {
-            let columns =
-                Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).split(regions[1]);
-            let mut items = Vec::new();
-            let mut selected = 0;
-            for action in app.menu() {
-                let group = match action {
-                    MenuAction::Enroll | MenuAction::CreateRequest if items.is_empty() => {
-                        Some("SIGNING")
-                    }
-                    MenuAction::Status => Some("ACTIVITY"),
-                    MenuAction::Trust => Some("IDENTITY"),
-                    MenuAction::Setup if app.hidden[MenuAction::Trust.index()] => Some("IDENTITY"),
-                    _ => None,
-                };
-                if let Some(group) = group {
-                    if !items.is_empty() {
-                        items.push(ListItem::new(""));
-                    }
-                    items.push(ListItem::new(group).style(palette.heading()));
-                }
-                if action.index() == app.selected {
-                    selected = items.len();
-                }
-                items.push(ListItem::new(app.label(action.index())));
-            }
-            let mut state = ListState::default().with_selected(Some(selected));
-            frame.render_stateful_widget(
-                List::new(items)
-                    .highlight_symbol("› ")
-                    .highlight_style(palette.selected())
-                    .block(palette.block(String::new())),
-                columns[0],
-                &mut state,
-            );
-            columns[1]
+    let progress = app
+        .screen
+        .sections
+        .iter()
+        .find_map(|section| match section {
+            Section::SigningStep { current, total } => Some((*current, *total)),
+            _ => None,
+        });
+    let detail = if let Some((current, total)) =
+        progress.filter(|_| area.width >= 96 && area.height >= 20)
+    {
+        let [rail, body] =
+            Layout::horizontal([Constraint::Length(23), Constraint::Min(1)]).areas(regions[1]);
+        let mut steps = vec![
+            Line::styled("  SIGN REQUEST", palette.heading()),
+            Line::raw(""),
+            Line::raw("  › Review"),
+            Line::raw(""),
+        ];
+        let labels: &[&str] = if total == 2 {
+            &["Companion key", "Primary key"]
         } else {
-            regions[1]
+            &["Primary key"]
         };
+        for (i, name) in labels.iter().enumerate() {
+            let (symbol, style) = if i + 1 == current {
+                ("◆", palette.selected())
+            } else if i < current {
+                ("✓", palette.band(Tone::Positive))
+            } else {
+                ("○", palette.label())
+            };
+            steps.push(Line::styled(format!("  {symbol} {name:<18}"), style));
+            steps.push(Line::raw(""));
+        }
+        steps.push(Line::styled("  ○ Result", palette.label()));
+        frame.render_widget(Paragraph::new(steps).style(palette.base()), rail);
+        body
+    } else if area.width >= 90 && matches!(app.screen.controls, Controls::Menu | Controls::Wait) {
+        let columns =
+            Layout::horizontal([Constraint::Length(28), Constraint::Min(1)]).split(regions[1]);
+        let mut items = Vec::new();
+        let mut selected = 0;
+        for action in app.menu() {
+            let group = match action {
+                MenuAction::Enroll | MenuAction::CreateRequest if items.is_empty() => {
+                    Some("SIGNING")
+                }
+                MenuAction::Status => Some("ACTIVITY"),
+                MenuAction::Trust => Some("IDENTITY"),
+                MenuAction::Setup if app.hidden[MenuAction::Trust.index()] => Some("IDENTITY"),
+                _ => None,
+            };
+            if let Some(group) = group {
+                if !items.is_empty() {
+                    items.push(ListItem::new(""));
+                }
+                items.push(ListItem::new(group).style(palette.heading()));
+            }
+            if action.index() == app.selected {
+                selected = items.len();
+            }
+            items.push(ListItem::new(app.label(action.index())));
+        }
+        let mut state = ListState::default().with_selected(Some(selected));
+        frame.render_stateful_widget(
+            List::new(items)
+                .highlight_symbol("› ")
+                .highlight_style(palette.selected())
+                .block(palette.block(String::new())),
+            columns[0],
+            &mut state,
+        );
+        columns[1]
+    } else {
+        regions[1]
+    };
     if app.screen.sections.is_empty() && matches!(app.screen.controls, Controls::Choices { .. }) {
         draw_controls(
             frame,
@@ -817,7 +884,7 @@ mod properties {
     #[test]
     #[trace("FR-007-AC-1", "FR-007-AC-9", "FR-007-AC-10")]
     fn every_nonempty_visibility_mask_forms_one_reversible_menu_cycle() {
-        let order = [1, 2, 3, 4, 5, 6, 7, 0, 8];
+        let order = [1, 2, 3, 4, 5, 6, 7, 0, 9, 8];
         for mask in 1u16..(1 << order.len()) {
             let hidden = std::array::from_fn(|i| mask & (1 << i) == 0);
             let visible: Vec<_> = order.into_iter().filter(|&i| !hidden[i]).collect();
