@@ -4,6 +4,7 @@ title: SignetSessionContract
 type: interface
 object: interface
 relationships:
+  - {target: 'ix://agent-ix/signet/ADR-008', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_request', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_response', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_publicenrollment', type: references}
@@ -114,7 +115,7 @@ An `OfferedOperations` answer lists each operation of the tables below with eith
 
 `SessionRecord` version 2 persists operation kind, stage, exact UUIDs, tool/provider provenance, the ordered step list and `ArtifactManifest`; no other version is read. Enrollment manifests declare `keys/<role>/key` and `keys/<role>/key.pub` for each generated key of the plan. Signing manifests declare, for each attempt, `attempts/<operation_id>/request.json` and `attempts/<operation_id>/request.json.sig`, and the step list records which attempt's signature verified each step. The attempt's request file is written from the recorded Request before `begin` when absent; different content refuses. Only the current operation id's paths and the recorded verified attempts of earlier steps are ever read. Manifest entries are fixed relative names, never caller-selected paths. Native imports persist canonical external handle/public paths plus an exact native reference when the session is created, after observing them, and observe them again at the import step; Signet never reads the handle's bytes. Enrollment observation adds an identity once; publication persists immutable canonical policy directory, identity and expected allowed-signers digest before writing bytes. A partial policy remains publishing; resume only inspects. An explicit publish continuation creates only missing exact files in that same destination. Publishing adds the bound policy digest once. Signing starts with identity, request and the step list already selected; a Request whose signers differ from the enrollment creates no session. Later changes to any selected reference refuse. An observed public-key digest prevents replacement even by another key with misleading metadata. Unsupported versions, unknown fields, impossible kind/state/shape combinations and changed observed artifact bytes refuse.
 
-The separate registration reader for version 3 accepts only the
+The separate [registration reader for version 3](../architecture/ADR-008-integrated-registration.md) accepts only the
 `integrated_registration` profile under
 `<home>/integrated-registration/integrated-<session UUID>`. It validates
 the immutable plan, worker qualification provenance, policy destination,

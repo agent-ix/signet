@@ -3,6 +3,7 @@ id: ADR-008
 title: Integrated terminal key registration
 type: ADR
 relationships:
+  - {target: 'ix://agent-ix/signet/FR-004', type: relates_to}
   - {target: 'ix://agent-ix/signet/FR-005', type: relates_to}
   - {target: 'ix://agent-ix/signet/FR-007', type: relates_to}
   - {target: 'ix://agent-ix/signet/FR-015', type: relates_to}
@@ -349,7 +350,9 @@ profile. [Apple terminal queue semantics](https://developer.apple.com/library/ar
   can record publication only if both are exact. Explicit continuation
   must revalidate the original destination and digest, then create only
   missing intended files without replacement. Refuse any conflicting file
-  and leave its bytes intact.
+  and leave its bytes intact. The policy lock entry is durable before the
+  intent is committed. Publication and its continuation use the validated
+  seals and selected tool independently of generation-worker admission.
 - **Cancel, timeout and failure.** Before durable intent, leave the draft
   without a failed attempt. After intent, interrupt and wait for reaping.
   Keep the checklist with a short typed warning and offer reconcile or
