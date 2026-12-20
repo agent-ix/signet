@@ -702,7 +702,7 @@ fn qualified_registration_package_tui() {
     assert!(!view.emitted("Enter passphrase for"));
     assert!(!view.emitted("\x1b[?1049l"));
     view.send(ENTER);
-    view.step("Configured as", "m");
+    view.step("Manage keys", "m");
     view.step("Register a new key set", "j\r");
     view.step("Signing method", "\r\rsecond\r\r");
     view.step("Review registration", ENTER);
@@ -710,7 +710,11 @@ fn qualified_registration_package_tui() {
     view.step("Confirm file passphrase", &secret);
     view.step("Publish signer", ENTER);
     view.step("Registered", ENTER);
-    assert!(view.see("Configured as").contains("first"));
+    view.step("Manage keys", "m");
+    let sets = view.see("Active · Default · first");
+    assert!(sets.contains("second"));
+    view.send(ESCAPE);
+    view.see("Configured as");
     view.send(ESCAPE);
     assert!(view.ended());
 
@@ -722,11 +726,13 @@ fn qualified_registration_package_tui() {
     view.step("File passphrase", &secret);
     view.step("Confirm file passphrase", &secret);
     view.see_prompt("Touch your YubiKey if it flashes.");
-    let failure = view.see("Registration needs attention");
+    let failure = view.see_when("stopped or retained hardware registration", |screen| {
+        screen.contains("Registration needs attention") || screen.contains("Stopping registration…")
+    });
     assert!(!failure.contains('✓'));
     assert!(!hardware.join("policy/enrollment.json").exists());
     assert!(!view.emitted(PASSPHRASE));
-    view.step("Registration needs attention", ESCAPE);
+    view.send(ESCAPE);
     view.step("Not configured", ESCAPE);
     assert!(view.ended());
 }
@@ -774,7 +780,17 @@ fn simulated_registration_package_tui() {
         });
         view.send(&secret);
         view.step("Confirm file passphrase", &secret);
-        view.step(TOUCH, "queued-at-touch\r\x1b[200~pasted-at-touch\x1b[201~");
+        let wait = view.see(TOUCH);
+        assert!(wait.contains("✓  Companion") && wait.contains("›  Primary"));
+        if name == "attest" {
+            let frame = wait
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            println!("Integrated device wait\n{}", frame.join("\n"));
+        }
+        view.send("queued-at-touch\r\x1b[200~pasted-at-touch\x1b[201~");
         std::fs::write(SIMULATED_GESTURE, [gesture]).unwrap();
 
         if !pin.is_empty() {
@@ -802,7 +818,7 @@ fn simulated_registration_package_tui() {
             assert_eq!(keys.len(), 2);
             assert!(report.contains(&keys[0].fingerprint));
             view.send(ENTER);
-            view.step("Configured as", ESCAPE);
+            view.step("Share signer", ESCAPE);
         } else {
             view.send(ESCAPE);
             view.step("Not configured", ESCAPE);
