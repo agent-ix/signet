@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Private, locked, atomic session storage and the lifecycle it records.
+#[cfg(all(feature = "cli", any(target_os = "linux", target_os = "macos")))]
+pub(crate) mod integrated;
 pub mod lifecycle;
 mod record;
 mod store;

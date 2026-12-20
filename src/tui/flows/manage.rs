@@ -63,7 +63,7 @@ pub(in crate::tui) fn manage(
         };
         // Esc before confirmation must not activate an empty set. If a child
         // failed, keep the new session accessible from Manage keys.
-        enroll::run(&mut registration)?
+        return enroll::run(&mut registration);
     } else {
         let (mut details, _) = screens::overview(&candidate.policy);
         if matches!(

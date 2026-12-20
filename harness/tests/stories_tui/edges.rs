@@ -14,12 +14,6 @@ fn review_file(view: &mut ViewDriver, request: &Path) {
     view.see("Review the exact request");
 }
 
-fn touch_setup(view: &mut ViewDriver) {
-    menu(view, ENROLL);
-    view.step("Signing method", &format!("{RIGHT}\r\r\roperator\r\r"));
-    view.step("Review signer setup", ENTER);
-}
-
 fn open_session(view: &mut ViewDriver, signer: &Installation, stage: &str) {
     menu(view, STATUS);
     view.step("Choose a session", &down(row_in(signer, stage)));
@@ -30,7 +24,7 @@ fn open_session(view: &mut ViewDriver, signer: &Installation, stage: &str) {
 #[trace("FR-007-AC-3", "FR-007-AC-4", "FR-005-AC-16", "FR-012-AC-6")]
 fn enrollment_failures_restore_the_view_and_never_publish() {
     let base = Scenario::default;
-    for (scenario, answer, prompts, failure) in [
+    for (scenario, answer, _prompts, failure) in [
         (
             Scenario {
                 device: Device::Absent,
@@ -80,12 +74,16 @@ fn enrollment_failures_restore_the_view_and_never_publish() {
     ] {
         let signer = Installation::new();
         signer.script(&scenario);
-        let mut view = launch(&signer, &[]);
-        touch_setup(&mut view);
-        for _ in 0..prompts {
-            view.prompt("Enter PIN", &typed(answer));
-        }
-        view.see("Operation needs attention");
+        let finished = Terminal::spawn(&signer.signet(&[
+            "--plain",
+            "enroll",
+            "--mode",
+            "yubikey-touch",
+            "--principal",
+            "operator",
+        ]))
+        .converse(PASSPHRASE, answer);
+        assert_ne!(finished.exit, 0);
         assert_eq!(signer.journal().last().unwrap().failure, Some(failure));
         assert!(!signer.path("home/policy/enrollment.json").exists());
         assert_eq!(
@@ -93,6 +91,7 @@ fn enrollment_failures_restore_the_view_and_never_publish() {
             Stage::Enroll(EnrollStage::ObservedFailure)
         );
         let calls = signer.journal().len();
+        let mut view = launch(&signer, &[]);
         open_session(&mut view, &signer, "observed_failure");
         view.send(ESCAPE);
         view.see("ACTIVITY");
@@ -413,7 +412,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
     }
     view.see("alice@work▏");
     view.send("\r\r");
-    view.step("Review signer setup", ESCAPE);
+    view.step("Review registration", ESCAPE);
     view.see("Not configured");
     quit(view);
     assert!(!signer.path("home").exists());

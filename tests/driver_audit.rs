@@ -74,6 +74,116 @@ const fn repeated(
 }
 const ALLOWED: &[Allowed] = &[
     allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"interrupted at input boundary\")",
+        "the operator interrupted terminal framing",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"unfinished registration paste\")",
+        "the terminal still has an unfinished paste frame",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"registration input queue is full\")",
+        "the bounded terminal input drain was exhausted",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot lock registration decoder input\")",
+        "decoder memory could not be locked",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot lock registration terminal input\")",
+        "raw terminal input memory could not be locked",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot discard queued registration input\")",
+        "terminal queue flush failed",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"registration input is unavailable\")",
+        "terminal readiness check failed",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"registration input ended\")",
+        "terminal read ended",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "terminal_refusal(\"cannot lock registration credential entry\")",
+        "credential entry memory could not be locked",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "terminal_refusal(\"registration ended without a result\")",
+        "the terminal task lost its result channel",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Terminal, _)",
+        "terminal warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Cancelled, _)",
+        "cancellation warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Interrupted, _)",
+        "interruption warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Timeout, _)",
+        "deadline warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Identity, ErrorLayer::Device)",
+        "qualified PIN warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Unqualified | ErrorCode::Unavailable, _)",
+        "route availability warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::AttemptFailed, ErrorLayer::Device | ErrorLayer::Provider)",
+        "provider warning",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "(ErrorCode::Artifact, ErrorLayer::Policy | ErrorLayer::Output)",
+        "publication warning",
+    ),
+    allowed(
+        "src/tui/registration/render.rs",
+        "{KeyChoice, KeyRole, SignerMode, Tier}",
+        "types of public checklist fields",
+    ),
+    allowed(
+        "src/tui/registration/render.rs",
+        "const fn role(role: KeyRole)",
+        "formats the public role",
+    ),
+    allowed(
+        "src/tui/registration/render.rs",
+        "KeyRole::Companion => \"Companion\"",
+        "formats the public role",
+    ),
+    allowed(
+        "src/tui/registration/render.rs",
+        "KeyRole::Primary => \"Primary\"",
+        "formats the public role",
+    ),
+    allowed(
         "src/main.rs",
         "fn invalid(message: &'static str) -> Error {",
         "defines the refusal of the command line's own input",
@@ -327,7 +437,7 @@ fn drivers(root: &Path) -> Vec<PathBuf> {
 fn scan(file: &str, source: &str, used: &mut [usize], violations: &mut Vec<String>) {
     for (number, line) in source.lines().enumerate() {
         // Unit tests build the states the driver must only be told about.
-        if line == "#[cfg(test)]" {
+        if matches!(line, "#[cfg(test)]" | "#![cfg(test)]") {
             break;
         }
         if line.trim_start().starts_with("//") {

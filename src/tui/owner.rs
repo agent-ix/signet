@@ -144,6 +144,25 @@ impl TerminalOwner {
         self.clock.last = Instant::now();
         Ok(())
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn discard_public_input(&mut self) -> Result<()> {
+        while event::poll(Duration::ZERO).map_err(terminal_error)? {
+            let _ = event::read().map_err(terminal_error)?;
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn registration_size(&self) -> Result<ratatui::layout::Size> {
+        self.terminal.size().map_err(terminal_error)
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn registration_frame(
+        &mut self,
+        draw: impl FnOnce(&mut ratatui::Frame<'_>),
+    ) -> Result<()> {
+        self.terminal.draw(draw).map_err(terminal_error)?;
+        Ok(())
+    }
     pub(super) fn render(&mut self, app: &Dashboard) -> Result<()> {
         self.terminal
             .draw(|frame| draw(frame, app))

@@ -33,7 +33,7 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-012 | + real Linux build with built-in provider and fake authenticator | available | - | nothing | - | ProviderBuiltIn | FR-005-AC-9 | D |
 | PM-013 | - Apple ssh-keygen on macOS | no_fido_provider | unavailable/provider | nothing | select another build | ProviderExternalOnly | FR-005-AC-9 | A (MQ-1; functional counterpart PM-006) |
 
-### Enrollment and publication
+### Version 2 enrollment and publication
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
@@ -77,6 +77,38 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-198 | + publication of a dual enrollment | published, policy configured | - | two allowed-signers lines, Enrollment v2 | trust export | PublishGuard, PublishedGuard | FR-015-AC-6 | D |
 | PM-199 | - publish from partially_enrolled, or trust export before that enrollment is published | unchanged | interrupted/session for publish; policy/policy for trust export | unchanged | enroll the next key | offered, offered_home | FR-004-AC-25, FR-012-AC-1 | D |
 | PM-238 | + setup and enrollment state each key's tier; the native route states classical_256 and its companion | no saved state | - | nothing | - | - | FR-005-AC-17 | U |
+
+### Integrated registration and publication
+
+The version 3 sequence and qualification boundaries are in
+[ADR-008](../architecture/ADR-008-integrated-registration.md).
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-275 | + Confirm reviewed plan and destination from setup or Manage keys | unstarted | - | version 3 record | begin first role | qualified installation, plan and destination | FR-004-AC-27, FR-007-AC-26 | D |
+| PM-276 | - Back, or unqualified image, host, route or memory policy | no session | unqualified/tool on refusal | unchanged | review another plan | qualification before allocation | FR-005-AC-13, FR-007-AC-26, NFR-001-AC-4, NFR-001-AC-6 | U |
+| PM-277 | - Legacy listing, open, resume or archive targets integrated ID | unchanged | invalid/session for unsupported record | unchanged | integrated TUI | separate root and exact schema | FR-004-AC-27 | U |
+| PM-278 | + Persist attempt and bind generation before release | armed | - | scope lease and generation binding | collect entries | durable gated binding | FR-004-AC-28 | F |
+| PM-279 | - Cancel, process loss or failed save before release | stopping or recovery | cancelled/terminal or storage/session | attempt when saved, no candidate | verify cessation | closed gate and original scope proof | FR-004-AC-28, FR-007-AC-28 | F |
+| PM-280 | - Empty or unequal file entries | first passphrase editor | - | unchanged | enter fresh pair | matching nonempty entry | FR-007-AC-27, NFR-001-AC-4 | D |
+| PM-281 | + Provider call, scoped wait, typed PIN request and F2 activation | empty PIN editor | - | unchanged | submit fresh PIN | typed result and input epoch | FR-007-AC-27, FR-007-AC-28 | D |
+| PM-282 | - Pretyped keys, paste, split input, or input boundary failure | active field or stopping | terminal/terminal on boundary failure | unchanged | edit or inspect | discard old input and revoke on failed boundary | FR-007-AC-27 | U |
+| PM-283 | - Typed PIN rejection or device refusal | recovery after cessation | identity/device or attempt_failed/device | no seal for current role | inspect or archive | typed refusal and scope proof | FR-004-AC-28, FR-007-AC-28 | D |
+| PM-284 | - Malformed, oversized, stale or unordered frame, or EOF | stopping or recovery | attempt_failed/tool | no seal for current role | verify cessation | version, binding, order and bounds | NFR-001-AC-4, FR-004-AC-28 | U |
+| PM-285 | - Deadline, Esc or Ctrl-C during input, provider or verifier | stopping until cessation, then recovery | timeout/tool or cancelled/terminal | attempt outcome, earlier seals | inspect, reconcile or archive after cessation | common deadline and original scope proof | NFR-001-AC-3, FR-004-AC-28, FR-007-AC-13 | U |
+| PM-286 | + Reap generator, bind and release verifier, verify and reap verifier | checking key | - | scope facts, no role files yet | seal role | independent candidate verification and reaping | FR-004-AC-28, NFR-001-AC-5 | U |
+| PM-287 | - Unprotected candidate, wrong identity, failed verification or unresolved reap | stopping or recovery | attempt_failed/tool or interrupted/session | no role seal | inspect or archive after cessation | encryption, exact candidate and reap proof | FR-004-AC-28, NFR-001-AC-5 | U |
+| PM-288 | + Commit sealed role, or recover it after interruption | next role unstarted or ready to publish | - | exact role seal and recorded identity | continue or publish | one commit and seal validation | FR-004-AC-29, FR-007-AC-26 | F |
+| PM-289 | - Missing, incomplete, changed, linked or unsealed role after interruption | recovery | artifact/session | earlier seals retained | archive and start again | seal, operation and exact digests | FR-004-AC-29 | F |
+| PM-290 | - Regenerate an attempted role, or archive without positive scope cessation | unchanged | interrupted/session | unchanged | inspect original scope | durable attempt and lease proof | FR-004-AC-28 | U |
+| PM-291 | + Import exact native primary after validating companion seal | ready to publish | - | atomic reference save, companion seal | publish | exact native identity and companion evidence | FR-004-AC-29, FR-005-AC-14, FR-005-AC-15 | A (MQ-9) |
+| PM-292 | + Save policy intent with every role sealed even when worker admission is unavailable | publishing | - | destination lock and intent | publish exact pair | identities, original tool and destination | FR-004-AC-14, FR-004-AC-19, FR-004-AC-30 | U |
+| PM-293 | - Interrupt during lock creation, after intent, or between policy writes | ready to publish or publishing | storage/policy or storage/session | exact completed files only | observe or explicitly continue | durable lock before intent and no replacement | FR-004-AC-30 | F |
+| PM-294 | + Observe both exact files or authorize completing missing files | published | - | version 2 policy pair | show Registered | exact identity, destination and policy pair | FR-004-AC-30, FR-007-AC-26 | D |
+| PM-295 | - Changed destination, identity, digest or policy file | publishing or recovery | artifact/session | existing files intact | inspect or archive | immutable intent and independent file observations | FR-004-AC-30 | U |
+| PM-296 | + Archive after verified cessation or durable publication | archived | - | metadata saved in place, referenced keys accessible | new registration | cessation and stable key paths | FR-004-AC-27, FR-004-AC-28 | U |
+| PM-297 | - Cancel after plan confirmation but before arming a role | unstarted | cancelled/session | plan and earlier seals, no attempt for the role | resume after confirmation | durable attempt boundary | FR-004-AC-28, FR-007-AC-28 | U |
+| PM-298 | - Inspect a policy with only missing or exact artifacts after an interruption | publishing | - | unchanged | explicitly continue original intent | separate file observations | FR-004-AC-30 | F |
 
 ### Request creation
 
@@ -245,7 +277,7 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-189 | - expectation missing for a key, an extra expectation, or a never-sole primary without a companion | absent | identity/identity or invalid/request | nothing | obtain the right file or fingerprints | TrustGuard | FR-014-AC-2, FR-015-AC-2 | U |
 | PM-223 | - Request or Response of a version other than 2 | refused | invalid/request | unchanged | new request | strict decoder | FR-003-AC-9, FR-015-AC-1 | U |
 | PM-240 | - enrollment, public enrollment or shared metadata in a policy directory of a version other than 2 | refused | policy/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-005-AC-3 | U |
-| PM-241 | - session record of a version other than 2 | refused | invalid/session | unchanged | reset by hand | strict decoder | FR-003-AC-9 | U |
+| PM-241 | - legacy session reader receives a record of a version other than 2 | refused | invalid/session | unchanged | inspect the saved profile | strict legacy decoder | FR-003-AC-9, FR-004-AC-27 | U |
 
 ### Terminal view and command line
 
@@ -323,3 +355,4 @@ Run by a person on real hardware only to attest a qualification, and recorded as
 | MQ-7 | Let a touch go unanswered, then remove the authenticator during another attempt | each attempt ends, is reported with its failure class and can be retried |
 | MQ-8 | Dual signing on macOS with a build that has a built-in provider: companion passphrase, then YubiKey touch | two prompts in order; the receiver grades approved with tier post_quantum_dual |
 | MQ-9 | Dual Secure Enclave enrollment and signing: companion generated, native identity imported, then Touch ID | the native route is shown as classical_256 with a companion; approved with tier post_quantum_dual |
+| MQ-10 | Integrated registration with the qualified signed macOS package and a dedicated security key, including PIN, touch, cancellation, process loss and resume | typed prompts stay in place, only verified sealed roles advance, process cessation precedes recovery and exact publication precedes signing |

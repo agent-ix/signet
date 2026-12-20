@@ -7,7 +7,7 @@
 //! observations, `grading` and `authenticator` metadata. Enable `runtime` for
 //! statements, processes and durable operations; `cli` adds the terminal product
 //! and is enabled by default.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 #[cfg(feature = "runtime")]
@@ -30,6 +30,8 @@ pub mod keys;
 #[cfg(feature = "runtime")]
 pub mod native;
 pub mod openssh;
+#[cfg(all(feature = "cli", any(target_os = "linux", target_os = "macos")))]
+pub mod registration;
 #[cfg(feature = "runtime")]
 pub mod replay;
 #[cfg(feature = "runtime")]

@@ -3,10 +3,11 @@ id: ADR-008
 title: Integrated terminal key registration
 type: ADR
 relationships:
+  - {target: 'ix://agent-ix/signet/FR-004', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-005', type: relates_to}
-  - {target: 'ix://agent-ix/signet/FR-007', type: relates_to}
+  - {target: 'ix://agent-ix/signet/FR-007', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-015', type: relates_to}
-  - {target: 'ix://agent-ix/signet/NFR-001', type: relates_to}
+  - {target: 'ix://agent-ix/signet/NFR-001', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/NFR-002', type: relates_to}
   - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: relates_to}
 ---
@@ -14,13 +15,13 @@ relationships:
 
 ## Status
 
-Proposed for EA-273. EA-272 delivers a design, an executable state model and
-supplier characterization. The current terminal handoff remains in force.
-In particular, NFR-001-AC-2 forbids application-owned secret entry and secret
-pipes for OpenSSH generation and signing. This proposal requires an explicit,
-reviewed exception for **qualified integrated TUI generation only** before any
-product change. Existing CLI enrollment, native identity import, signing, key
-formats, trust policy and signature requirements keep their current contracts.
+Approved for implementation in EA-273. EA-272 delivers a design, an executable
+state model and supplier characterization. NFR-001-AC-4 and NFR-001-AC-5
+authorize a scoped exception for **qualified integrated TUI generation only**.
+FR-004-AC-27 allocates the incompatible private schema version and profile.
+Host qualification remains a distinct deployment decision. CLI enrollment,
+native identity import, signing, key formats, trust policy and signature
+requirements keep their current contracts.
 
 ## Context
 
@@ -67,9 +68,13 @@ macOS with the selected OpenSSH installation's FIDO-capable packaging and
 a Linux Docker test build. No package or supported Mac configuration is
 established by this ADR.
 
-Invoke `sshkey_generate` for software and `sshsk_enroll` through the
-matching OpenSSH security-key client and verified helper for FIDO. Serialize
-through `sshkey_private_to_fileblob` into an in-memory buffer and verify
+Invoke `sshkey_generate` for software. For FIDO, the scoped adapter links
+the matching OpenSSH `ssh-sk` and internal `sk-usbhid` objects into the
+isolated worker. Its Rust FFI boundary forwards the credential request
+to libfido2 and preserves the typed result for that invocation.
+Only `FIDO_ERR_PIN_REQUIRED` authorizes a new call with a PIN.
+The integrated adapter executes inside the worker's scope.
+Serialize through `sshkey_private_to_fileblob` into an in-memory buffer and verify
 interoperability through `sshkey_parse_private_fileblob` in an isolated
 verification path. These source-level seams are available for investigation.
 The new Rust entry point omits stock prompt and file-write paths. The
@@ -116,7 +121,8 @@ immutable installation ownership, kernel image identity/signature enforcement
 or an equivalent reviewed mechanism. If the host or an installation layout
 cannot guarantee that binding, refuse integration before starting a child.
 Keep the exact per-route type and provider capability guard. Admit the
-installation's internal FIDO provider and verified helper only. Do not
+installation's internal FIDO provider only. Any route that uses a
+separate helper must also qualify and bind that helper. Do not
 inherit SSH_AUTH_SOCK, SSH_SK_PROVIDER, SSH_SK_HELPER, SSH_ASKPASS, loader
 overrides, arbitrary config, or arbitrary worker options. Native identity
 import continues through the existing exact-reference path. External FIDO
@@ -153,7 +159,11 @@ this integration. Show a typed unavailable reason in the public plan review.
   buffers, including queued events and serialization. Do not retain values
   in widget state clones, traces, argv, environment, core dumps, swap,
   temporary files, durable session state or public output. Qualify process
-  dump restrictions and memory handling on each target. Keep the PIN
+  dump restrictions and memory handling on each target. NFR-001-AC-6 permits
+  encrypted macOS paging solely for transient OpenSSH and linked FIDO provider
+  allocations inside isolated workers. Signet-owned credential buffers stay
+  locked in memory. Qualification requires positive kernel evidence of encrypted
+  paging or its enforced absence and successful locking. Keep the PIN
   independent of the file passphrase. Discard it after the provider call.
   Require an explicit input event on the newly focused secret field, with
   paste and pretyped keys dropped across prompt boundaries.
@@ -340,7 +350,9 @@ profile. [Apple terminal queue semantics](https://developer.apple.com/library/ar
   can record publication only if both are exact. Explicit continuation
   must revalidate the original destination and digest, then create only
   missing intended files without replacement. Refuse any conflicting file
-  and leave its bytes intact.
+  and leave its bytes intact. The policy lock entry is durable before the
+  intent is committed. Publication and its continuation use the validated
+  seals and selected tool independently of generation-worker admission.
 - **Cancel, timeout and failure.** Before durable intent, leave the draft
   without a failed attempt. After intent, interrupt and wait for reaping.
   Keep the checklist with a short typed warning and offer reconcile or

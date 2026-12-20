@@ -629,6 +629,10 @@ fn enroll(
 }
 #[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-4", "FR-006-AC-10")]
 fn main() -> std::process::ExitCode {
+    #[cfg(signet_registration_linked)]
+    if let Some(exit) = ix_signet::registration::worker_entry() {
+        return exit;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {

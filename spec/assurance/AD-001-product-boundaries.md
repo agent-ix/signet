@@ -23,6 +23,7 @@ relationships:
   - {target: 'ix://agent-ix/signet/FR-007', type: realizes}
   - {target: 'ix://agent-ix/signet/FR-008', type: realizes}
   - {target: 'ix://agent-ix/signet/NFR-001', type: realizes}
+  - {target: 'ix://agent-ix/signet/ADR-008', type: references}
   - {target: 'ix://agent-ix/signet/signet_attempt_process', type: references}
   - {target: 'ix://agent-ix/signet/signet_signing_machine', type: references}
   - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: references}
@@ -36,7 +37,7 @@ relationships:
 
 ## System Boundary
 
-The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI/TUI are consumers of one definition. OpenSSH owns all SSH keys, certificates and signatures; human/device prompts remain outside parent process secret handling. Receiver-owned local policy, clock, audience and replay store are not request authority. No helper establishes trusted display.
+The Rust library owns statements, rendering, exact identity references, guarded durable operations, OpenSSH observations and public evidence. CLI and TUI use those definitions. OpenSSH performs SSH key and signature operations. Version 2 signing and enrollment hand off secret entry to the local terminal or platform provider. In qualified integrated TUI generation, the TUI owns masked entry and sends bounded credentials over private inherited endpoints to isolated OpenSSH workers under [ADR-008](../architecture/ADR-008-integrated-registration.md) and NFR-001-AC-4 through NFR-001-AC-6. Receiver-owned local policy, clock, audience and replay store provide acceptance authority independently of the request. Trusted display is outside this boundary.
 
 The hardware claim of an enrolled key stays declared. Proving it is out of scope: it would require a basic attestation with a certificate chain (self-attestation proves nothing) validated to a vendor root the receiver pins, with the intermediates supplied by the receiver; an allow-list of authenticator model identifiers; a fresh challenge chosen by the receiver and checked by it, since the stored attestation does not carry it; a match between the attested credential key and the enrolled public key; and a verifier for all of that. It would establish an authenticator model or batch at enrollment, not a person, one particular device or any later signature.
 
@@ -46,10 +47,14 @@ The hardware claim of an enrolled key stays declared. Proving it is out of scope
 flowchart LR
   UI[CLI and TUI] --> Workflow
   Workflow --> Statement[Statement and renderer]
-  Workflow --> Session[Locked session and transition table]
+  Workflow --> Session[Locked version 2 session and transition table]
+  Workflow --> Registration[Version 3 registration and role seals]
   Workflow --> Identity[Local identity policy]
   Workflow --> SSH[OpenSSH boundary]
   SSH --> Terminal[Exclusive local terminal and device]
+  UI --> Input[Qualified masked terminal entry]
+  Input --> Workers[Isolated generation and verification workers]
+  Registration --> Workers
   Receiver[File response receiver] --> Verify[Independent trust, audience and time]
   Verify --> Replay[Atomic nonce consumption]
 ```
@@ -61,6 +66,12 @@ The process, two operation-kind state-machine views and internal contract are di
 Separate `ready_to_publish`/`published` enrollment states from signature `verified`, since a public key is not possession evidence. Preserve observed child exit independently when artifacts later reconcile successfully. Keep operator action as a bounded report with no inferred updates. Use one typed transition table rather than repeated stage assignments; exhaustive negative tests cover every kind/state/event combination against hand-derived allowed rows.
 
 Keep selected request, identity and tool/provider references immutable. Native import binds exact canonical references before begin. Resumption checks tool path/version/provider and observed public/signature digests. Generation and signing waits are bounded, with kill and reap at expiry. File transport has no request-controlled trust or tool paths. Local exact-request claims prevent duplicate signing operations under one home; replay acceptance remains receiver-owned and atomic.
+
+Integrated registration keeps version 3 records outside version 2 discovery.
+Before process release it saves the attempt and checked scope. A stopped scope
+and an exact role seal authorize recovery, independently of process output.
+Publication uses the same public policy format and binds both intended files
+to the recorded identities and original destination.
 
 ## Risks
 

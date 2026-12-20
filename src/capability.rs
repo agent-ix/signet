@@ -1051,6 +1051,11 @@ mod simulated_native {
         }
         crate::tui::host::SIMULATED.set(platform).unwrap();
         let home = root.join("home");
-        crate::tui::run(&home, &tool, &home.join("policy"), &Default::default()).unwrap();
+        let policy = home.join("policy");
+        if platform == crate::tui::host::Platform::Mac {
+            crate::tui::native_fixture(&home, &tool, &policy).unwrap();
+        } else {
+            crate::tui::run(&home, &tool, &policy, &Default::default()).unwrap();
+        }
     }
 }

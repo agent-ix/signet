@@ -4,6 +4,7 @@
 # Test image for Signet's authenticator paths. Build and run it with
 # `make fido-harness` from the repository root; it is never published.
 
+ARG SIGNET_REGISTRATION_PROVIDER=registration-provider-real
 FROM rust:1.98.1-bookworm AS base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libfido2-dev libcbor-dev libssl-dev zlib1g-dev \
@@ -24,6 +25,44 @@ RUN ./configure --prefix=/opt/signet-harness/openssh --with-security-key-builtin
  && install -D -m 0755 ssh /opt/signet-harness/openssh/bin/ssh \
  && install -D -m 0755 ssh-keygen /opt/signet-harness/openssh/bin/ssh-keygen \
  && install -D -m 0755 ssh-sk-helper /opt/signet-harness/openssh/libexec/ssh-sk-helper
+
+FROM openssh AS registration-provider-build
+RUN make clean \
+ && ./configure --prefix=/opt/signet-registration/openssh --with-security-key-builtin \
+ && make -j4 ssh ssh-keygen ssh-sk-helper \
+ && install -D -m 0755 ssh /opt/signet-registration/openssh/bin/ssh \
+ && install -D -m 0755 ssh-keygen /opt/signet-registration/openssh/bin/ssh-keygen \
+ && install -D -m 0755 ssh-sk-helper /opt/signet-registration/openssh/libexec/ssh-sk-helper
+
+FROM registration-provider-build AS registration-provider-real
+RUN make -j4 -B sk-usbhid.o 'CC=cc -Dfido_dev_make_cred=signet_fido_dev_make_cred'
+ENV SIGNET_REGISTRATION_PACKAGE_POLICY=linux-readonly-v1
+
+FROM registration-provider-build AS registration-provider-fixture
+COPY harness/tests/fixtures/registration_provider.rs /usr/src/registration_provider.rs
+RUN rustc --edition=2021 --crate-type=lib --emit=obj -C panic=abort -C opt-level=2 \
+    /usr/src/registration_provider.rs -o /usr/src/openssh/sk-usbhid.o
+ENV SIGNET_REGISTRATION_PACKAGE_POLICY=linux-fixture-readonly-v1
+
+FROM ${SIGNET_REGISTRATION_PROVIDER} AS registration-package
+ENV CARGO_HOME=/registration-cargo CARGO_TARGET_DIR=/registration-target \
+    SIGNET_REGISTRATION_OPENSSH_BUILD=/usr/src/openssh \
+    SIGNET_REGISTRATION_PACKAGE_ROOT=/opt/signet-registration
+COPY Cargo.toml Cargo.lock build.rs /src/
+COPY src /src/src
+COPY helpers/windows /src/helpers/windows
+COPY helpers/linux /src/helpers/linux
+COPY assets /src/assets
+COPY spec/assurance/golden-vectors-v2.json /src/spec/assurance/
+COPY spec/objects /src/spec/objects
+COPY tests /src/tests
+WORKDIR /src
+RUN cargo build -j 4 --locked --features registration-worker --bin signet \
+ && install -D -m 0755 /registration-target/debug/signet /opt/signet-registration/signet
+RUN cargo test -j 4 --locked --features registration-worker --test pty_contract --no-run
+RUN useradd --create-home harness
+USER harness
+ENTRYPOINT ["/opt/signet-registration/signet"]
 
 FROM base
 COPY --from=openssh /opt/signet-harness /opt/signet-harness

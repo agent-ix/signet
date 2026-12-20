@@ -325,13 +325,19 @@ impl LocalPolicy {
         if std::fs::symlink_metadata(self.directory.join(VERIFIER_RECORD)).is_ok() {
             return Err(policy_refusal());
         }
+        let [(_, allowed), (record_name, metadata)] = Self::enrollment_files(enrollment)?;
+        self.pair(&allowed, (record_name, &metadata), write_missing)
+    }
+    /// The exact named policy artifacts shared by both enrollment profiles.
+    pub(crate) fn enrollment_files(
+        enrollment: &Enrollment,
+    ) -> Result<[(&'static str, Vec<u8>); 2]> {
         let metadata =
             serde_json::to_vec_pretty(enrollment).map_err(Error::json_at(ErrorLayer::Policy))?;
-        self.pair(
-            &enrollment.allowed_signers(),
-            (SIGNER_RECORD, &metadata),
-            write_missing,
-        )
+        Ok([
+            (ALLOWED_SIGNERS, enrollment.allowed_signers()),
+            (SIGNER_RECORD, metadata),
+        ])
     }
     /// The same for a trust import's verifier pair. Without `write_missing` a
     /// directory that does not exist holds nothing that could differ.
