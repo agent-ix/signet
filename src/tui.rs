@@ -14,6 +14,9 @@ use crate::identity::LocalPolicy;
 use crate::Result;
 
 mod flows;
+mod git_approval;
+pub use crate::workflow::git_approval::SignedGitApproval;
+pub use git_approval::sign_git_approval;
 pub(crate) mod host;
 mod machine;
 mod owner;

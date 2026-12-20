@@ -24,6 +24,8 @@ use crate::statement::{digest, render, Profile, Response, SignatureEntry, MAX_SI
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod enroll;
+#[cfg(feature = "cli")]
+pub(crate) mod git_approval;
 pub(crate) mod guards;
 #[cfg(feature = "cli")]
 pub(crate) mod key_sets;
