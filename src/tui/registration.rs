@@ -171,11 +171,8 @@ pub(super) fn start(
     let checked = match core::check_plan(tool, plan, policy) {
         Ok(path) => path,
         Err(refusal) => {
-            let mut public = plan
-                .statement()
-                .into_iter()
-                .map(Section::Text)
-                .collect::<Vec<_>>();
+            let mut public = vec![screens::field("Signer name", plan.principal())];
+            public.extend(plan.statement().into_iter().map(Section::Text));
             public.push(screens::field(
                 "Policy",
                 policy.directory().display().to_string(),

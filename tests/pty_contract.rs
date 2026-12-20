@@ -692,7 +692,7 @@ fn qualified_registration_package_tui() {
     assert!(!home.join("policy/enrollment.json").exists());
     view.send(ESCAPE);
     view.see("Not configured");
-    view.send("j\r");
+    view.send("jj\r");
     view.step("Registration · first", ENTER);
     view.step("Publish signer", ENTER);
     let published = view.see("Registered");

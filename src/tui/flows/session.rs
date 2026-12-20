@@ -74,15 +74,18 @@ pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let id = {
         use crate::workflow::registration;
-        let registrations = registration::list(view.selected.home)?;
-        if entries.is_empty() && registrations.is_empty() {
+        let mut notes = session_notes(&entries);
+        let registrations = registration::list(view.selected.home).unwrap_or_else(|error| {
+            notes.push(screens::error_section("Registration storage", &error));
+            Vec::new()
+        });
+        if entries.is_empty() && registrations.is_empty() && notes.is_empty() {
             return Ok(no_saved_sessions());
         }
         let mut options: Vec<_> = entries
             .iter()
             .map(|entry| (session_label(entry), (false, entry.session_id)))
             .collect();
-        let mut notes = session_notes(&entries);
         for (id, registration) in registrations {
             let short = id.to_string();
             let short = short.get(..8).unwrap_or(&short);

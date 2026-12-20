@@ -702,20 +702,22 @@ fn add_cancel_and_switch_preserve_both_signers() {
     let home = home_of(&directory);
     let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
     let set = home.join("key-sets").join(uuid::Uuid::new_v4().to_string());
+    let template = common::Fixture::new();
     let seed = |principal, policy: &Path, root: &Path| {
         ix_signet::session::private_dir(root, ix_signet::ErrorLayer::Session).unwrap();
         let key = common::software_key_at(&tool, principal, &root.join("fixture-key"));
         let enrollment = ix_signet::enrollment::Enrollment::new(principal, vec![key]).unwrap();
-        common::write_policy(policy, &enrollment);
-        let plan = ix_signet::enrollment::EnrollmentRoute::new(SignerMode::Software)
-            .plan(principal)
-            .unwrap();
-        ix_signet::workflow::begin_enrollment(
+        let policy = common::write_policy(policy, &enrollment);
+        let mut fields = template.live().fields().clone();
+        fields.principal = principal.to_owned();
+        fields.signers = enrollment.signers();
+        let statement = ix_signet::statement::Statement::try_from(fields).unwrap();
+        ix_signet::workflow::import_request(
             &root.join("sessions"),
             &tool,
-            &plan,
-            &ix_signet::identity::LocalPolicy::new(&root.join("unused-policy")),
-            None,
+            &policy,
+            ix_signet::statement::Request::new(statement, ix_signet::statement::Profile::FullV2)
+                .unwrap(),
         )
         .unwrap();
     };
