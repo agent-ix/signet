@@ -140,7 +140,7 @@ impl Draft for Trust {
         rows
     }
     #[implements("FR-007-AC-5")]
-    fn summary(&self) -> Vec<Section> {
+    fn summary(&self, _width: u16) -> Vec<Section> {
         vec![Section::Text(
             "Confirm fingerprints, mode and class with the signer over a separate channel.".into(),
         )]

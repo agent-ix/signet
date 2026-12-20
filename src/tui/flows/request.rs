@@ -142,7 +142,7 @@ impl Draft for RequestDraft {
         rows
     }
     #[implements("FR-007-AC-5")]
-    fn summary(&self) -> Vec<Section> {
+    fn summary(&self, _width: u16) -> Vec<Section> {
         if self.source == 0 {
             vec![field(
                 "Signer name",

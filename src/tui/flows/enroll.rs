@@ -16,7 +16,7 @@ use crate::authenticator::AuthenticatorClass;
 use crate::capability::KeyCapability;
 use crate::enrollment::EnrollmentRoute;
 use crate::identity::NativeImport;
-use crate::keys::{CompanionRule, KeyType, SignerMode};
+use crate::keys::{CompanionRule, KeyType, SignerMode, Tier};
 use crate::openssh::OpenSsh;
 use crate::session::{HomeOperation, OperatorAction, Session};
 use crate::workflow::SetupReport;
@@ -210,7 +210,7 @@ impl Draft for Setup {
                     "Post-quantum",
                     &mut self.companion,
                     ["Off · YubiKey only", "On · software companion"],
-                    "The software companion signs first, then the YubiKey.",
+                    "Add a software key for post-quantum protection.",
                 ));
                 rows.push(choice(
                     "Primary key type",
@@ -229,8 +229,7 @@ impl Draft for Setup {
             text(
                 "Signer name",
                 &mut self.name,
-                "Your public name appears in requests and trust records. \
-            Use the name your verifier expects, e.g. peter@example.org.",
+                "Your public name on signed requests.",
             )
             .atom()
             .group("PUBLIC IDENTITY"),
@@ -265,10 +264,19 @@ impl Draft for Setup {
         rows
     }
     #[implements("FR-005-AC-6", "FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
-    fn summary(&self) -> Vec<Section> {
+    fn summary(&self, width: u16) -> Vec<Section> {
         let selected = self.selected();
-        let mut rows = vec![Section::Heading("YOUR SETUP".into())];
-        for (label, route) in self.routes() {
+        let wide = width >= 76;
+        let mut rows = vec![Section::Heading(if wide {
+            format!(
+                "  {:<15}{:<16}{:<19}{}",
+                "KEY", "SOURCE", "KEY TYPE", "PROTECTION"
+            )
+        } else {
+            "Keys to register".into()
+        })];
+        // Show the primary first here, preserving the actual signing order in the plan.
+        for (label, route) in self.routes().into_iter().rev() {
             let Some(route) = route else {
                 rows.push(screens::status(
                     label,
@@ -277,13 +285,33 @@ impl Draft for Setup {
                 ));
                 continue;
             };
+            let source = match route.key_type {
+                KeyType::Ed25519 | KeyType::Mldsa44Ed25519 | KeyType::Mldsa87P384 => "Software",
+                _ => match selected.mode {
+                    SignerMode::WindowsHello => "Windows Hello",
+                    SignerMode::LinuxFingerprint => "Linux TPM",
+                    SignerMode::MacosNative => "macOS identity",
+                    _ if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
+                        "Security key"
+                    }
+                    _ => "YubiKey",
+                },
+            };
+            let protection = match route.tier {
+                Tier::PostQuantumDual => "Post-quantum hybrid",
+                Tier::Classical256 => "Classical 256",
+                Tier::Classical384 => "Classical 384",
+                Tier::Rejected => "Unsupported",
+            };
+            let algorithm = route.key_type.keygen_name();
+            let label = format!("{label} key");
             rows.push(field(
-                label,
-                format!(
-                    "{} · {}",
-                    route.key_type.keygen_name(),
-                    route.tier.as_str().replace('_', " ")
-                ),
+                &format!("{label:<13}"),
+                if wide {
+                    format!("{source:<16}{algorithm:<19}{protection}")
+                } else {
+                    format!("{source}\n{algorithm}\n{protection}")
+                },
             ));
             if let Some(reason) = &route.reason {
                 rows.push(screens::refusal_section("OpenSSH", reason));
@@ -298,20 +326,17 @@ impl Draft for Setup {
         } else {
             rows.push(screens::status(
                 "OpenSSH",
-                "Supports this selection",
+                if selected.companion {
+                    "Supports both key types"
+                } else {
+                    "Supports this key type"
+                },
                 Tone::Positive,
             ));
         }
-        rows.push(Section::Note(
-            match selected.companion_rule() {
-                CompanionRule::Required => screens::COMPANION_NOTE,
-                _ if selected.companion => {
-                    "Both keys must sign each request. The software companion signs first."
-                }
-                _ => "One key signs each request.",
-            }
-            .into(),
-        ));
+        if selected.companion_rule() == CompanionRule::Required {
+            rows.push(Section::Note(screens::COMPANION_NOTE.into()));
+        }
         rows
     }
     #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-3", "FR-018-AC-19")]
@@ -468,6 +493,56 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-007-AC-6")]
+    fn focused_help_belongs_to_the_field_and_keys_have_their_own_panel() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode;
+        use ratatui::{backend::TestBackend, style::Color, Terminal};
+
+        for (width, height) in [(125, 27), (48, 12)] {
+            let mut form = draft(Platform::Mac);
+            form.method = 1;
+            form.companion = 1;
+            let mut app = Dashboard {
+                color: true,
+                ..Default::default()
+            };
+            let mut editor = Editor::default();
+            for _ in 0..3 {
+                editor.key(&mut form, &mut app, KeyCode::Down);
+            }
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = buffer
+                .content()
+                .chunks(usize::from(width))
+                .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .collect();
+            let row = |needle: &str| {
+                rows.iter()
+                    .position(|r| r.contains(needle))
+                    .unwrap_or_else(|| panic!("Missing {needle} in {rows:#?}"))
+                    as u16
+            };
+            let hint = row("Your public name");
+            assert!(row("Signer name") < hint && hint < row("Review setup"));
+            assert!(!rows.join("").contains("Both keys must sign"));
+            if width > 100 {
+                for y in hint - 1..=hint + 1 {
+                    assert_eq!(buffer[(25, y)].bg, Color::Rgb(24, 37, 51));
+                }
+                let header = row("SOURCE");
+                assert!(
+                    header < row("YubiKey         ")
+                        && row("YubiKey         ") < row("Companion key")
+                );
+                assert_eq!(buffer[(1, header - 1)].bg, Color::Rgb(23, 32, 40));
+            }
+        }
+    }
 
     fn draft(platform: Platform) -> Setup {
         let mut report = screens::tests::sample_report();
