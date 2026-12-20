@@ -94,6 +94,7 @@ fn arm(session: &mut Registration, sealed: bool) -> KeyChoice {
                     scope,
                     phase,
                     process_group: i32::MAX.cast_unsigned(),
+                    birth: None,
                 })
                 .collect()
         } else {
