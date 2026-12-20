@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The real command line in a pseudo-terminal with software keys: the only
-//! route that begins an enrollment or signs through a prompt.
+//! Prompt ownership and durable workflow behavior in a pseudo-terminal.
 #![cfg(unix)]
 mod common;
 
@@ -669,7 +668,7 @@ fn signing_prompt_survives_interrupt_and_explicit_retry_in_the_tui() {
 #[ignore = "requires the read-only registration-package Docker target"]
 #[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
 fn qualified_registration_package_tui() {
-    use self::registration_view::{ViewDriver, ENTER, ESCAPE};
+    use view::{ViewDriver, ENTER, ESCAPE};
     const SIGNET: &str = "/opt/signet-registration/signet";
     const KEYGEN: &str = "/opt/signet-registration/openssh/bin/ssh-keygen";
     const RIGHT: &str = "\x1b[C";
@@ -738,15 +737,11 @@ fn qualified_registration_package_tui() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "common/view.rs"]
-mod registration_view;
-
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires the isolated simulated registration package"]
 #[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
 fn simulated_registration_package_tui() {
-    use self::registration_view::{ViewDriver, ENTER, ESCAPE};
+    use view::{ViewDriver, ENTER, ESCAPE};
     const SIGNET: &str = "/opt/signet-registration/signet";
     const KEYGEN: &str = "/opt/signet-registration/openssh/bin/ssh-keygen";
     const SIMULATED_GESTURE: &str = "/tmp/signet-registration-device";
