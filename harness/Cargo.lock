@@ -464,7 +464,6 @@ dependencies = [
  "base64",
  "ciborium",
  "ix-trace-rs",
- "libc",
  "p256",
  "rustix",
  "serde",
@@ -478,7 +477,6 @@ dependencies = [
  "uuid",
  "windows",
  "windows-future",
- "zeroize",
 ]
 
 [[package]]
