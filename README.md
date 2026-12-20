@@ -30,6 +30,8 @@ The last command opens the guided interface on a local terminal.
 
 Choose **Set up signing** on a fresh home or press **M** and choose **Register a new key set**. Review the ordered keys and policy destination before continuing. Integrated registration needs a qualified Signet package and matching OpenSSH installation. The review shows an availability reason when that combination is unavailable.
 
+YubiKey setup refreshes USB status while you wait. On macOS and Linux the badge also appears during integrated registration and can show **YubiKey connected** when the OS identifies the product. During Windows setup, a Yubico vendor ID shows **YubiKey status unclear** because the inventory check can identify the vendor only. These observations are advisory.
+
 Each generated key requires a nonempty file passphrase. During a security-key call, touch your YubiKey if it flashes. If Signet requests the device PIN, press **F2** to open the empty PIN field. A key is recorded after verification and a durable save. Review the exact identities again and choose **Publish signer** to finish. A new key set becomes active only after you select it in **Manage keys**. Switching sets applies to this window. Restarting returns to your original policy, including an explicit `--policy`. All sets in the same home share receiver replay checks.
 
 Choose **Saved sessions** to resume a registration, inspect retained evidence or archive a stopped attempt. Signing and legacy enrollment sessions display their OpenSSH prompts in the terminal. Use **Ctrl+C** to interrupt those prompts.
