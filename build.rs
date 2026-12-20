@@ -44,6 +44,7 @@ fn registration_link() {
     else {
         return;
     };
+    let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
     let destination = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let objects = ["ssh-sk.o", "ssh-pkcs11.o", "sk-usbhid.o"].map(|name| source.join(name));
     for artifact in objects.iter().cloned().chain([
@@ -53,6 +54,13 @@ fn registration_link() {
         println!("cargo:rerun-if-changed={}", artifact.display());
     }
     let archive = destination.join("libsignet_registration_ssh.a");
+    if linux {
+        // libssh and the provider objects reference each other. Bundling a
+        // single indexed archive lets both rustc's rlib link and the direct
+        // test link resolve those references without archive-order dependence.
+        std::fs::copy(source.join("libssh.a"), &archive)
+            .expect("copy the pinned OpenSSH archive into Cargo's build directory");
+    }
     let status = Command::new("ar")
         .arg("crs")
         .arg(&archive)
@@ -66,16 +74,11 @@ fn registration_link() {
     for path in [&destination, &source, &source.join("openbsd-compat")] {
         println!("cargo:rustc-link-search=native={}", path.display());
     }
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        // Keep the provider support objects available for later references
-        // from libssh, including when only verifier tests link the worker.
-        println!("cargo:rustc-link-lib=static:+whole-archive=signet_registration_ssh");
-    } else {
-        println!("cargo:rustc-link-lib=static=signet_registration_ssh");
+    println!("cargo:rustc-link-lib=static=signet_registration_ssh");
+    if !linux {
+        println!("cargo:rustc-link-lib=static=ssh");
     }
-    for lib in ["ssh", "openbsd-compat"] {
-        println!("cargo:rustc-link-lib=static={lib}");
-    }
+    println!("cargo:rustc-link-lib=static=openbsd-compat");
     let macos_package = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var("SIGNET_REGISTRATION_PACKAGE_POLICY").as_deref()
             == Ok("macos-readonly-v1");
