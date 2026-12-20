@@ -163,7 +163,11 @@ impl Draft for Setup {
     }
     #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
-        "Review setup"
+        "Next →"
+    }
+    #[implements("FR-007-AC-5")]
+    fn submit_hint(&self) -> &'static str {
+        "Review your choices before registering."
     }
     #[implements(
         "FR-007-AC-5",
@@ -179,7 +183,7 @@ impl Draft for Setup {
             SignerMode::LinuxFingerprint => "Scan your enrolled finger for each TPM signature. The verifier sees an ECDSA signature, not a biometric result.",
             SignerMode::WindowsHello => "Use your PIN, face or fingerprint in Windows Hello. Signet never asks for your PIN.",
             SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
-            SignerMode::YubikeyTouch => "Touch your security key to confirm physical presence.",
+            SignerMode::YubikeyTouch => "Each signature needs a YubiKey touch.",
             SignerMode::YubikeyUv if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
                 "OpenSSH requires verification. Enter a Windows PIN only in Windows Hello, never in OpenSSH."
             }
@@ -210,13 +214,13 @@ impl Draft for Setup {
                     "Post-quantum",
                     &mut self.companion,
                     ["Off · YubiKey only", "On · software companion"],
-                    "Add a software key for post-quantum protection.",
+                    "Add a post-quantum software key.",
                 ));
                 rows.push(choice(
                     "Primary key type",
                     &mut self.primary,
                     selected.key_types().into_iter().map(KeyType::keygen_name),
-                    "Choose a type supported by the device and verifier.",
+                    "Choose a type both sides support.",
                 ));
             }
             CompanionRule::Required => rows.push(Field::fixed(
@@ -496,12 +500,12 @@ mod tests {
 
     #[test]
     #[trace("FR-007-AC-5", "FR-007-AC-6")]
-    fn focused_help_belongs_to_the_field_and_keys_have_their_own_panel() {
+    fn setup_rows_stay_fixed_while_the_bottom_panel_tracks_focus() {
         use crate::tui::view::{form::Editor, Dashboard};
         use crossterm::event::KeyCode;
         use ratatui::{backend::TestBackend, style::Color, Terminal};
 
-        for (width, height) in [(125, 27), (48, 12)] {
+        for (width, height) in [(125, 32), (80, 24), (48, 12)] {
             let mut form = draft(Platform::Mac);
             form.method = 1;
             form.companion = 1;
@@ -510,38 +514,58 @@ mod tests {
                 ..Default::default()
             };
             let mut editor = Editor::default();
-            for _ in 0..3 {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut initial = None;
+            for hint in [
+                "Each signature",
+                "Add a post-quantum",
+                "Choose a type",
+                "Your public name",
+                "Review your choices",
+            ] {
+                terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let rows: Vec<String> = buffer
+                    .content()
+                    .chunks(usize::from(width))
+                    .map(|r| r.iter().map(|c| c.symbol()).collect())
+                    .collect();
+                let row = |needle: &str| {
+                    rows.iter()
+                        .position(|r| r.contains(needle))
+                        .unwrap_or_else(|| panic!("Missing {needle} in {rows:#?}"))
+                        as u16
+                };
+                let positions = [
+                    "Signing method",
+                    "Post-quantum",
+                    "Primary key type",
+                    "Signer name",
+                    "Next →",
+                    if width >= 80 {
+                        "SOURCE"
+                    } else {
+                        "Keys to register"
+                    },
+                ]
+                .map(row);
+                assert_eq!(positions, *initial.get_or_insert(positions));
+                assert!(row(hint) > positions[5]);
+                assert!(!rows.join("").contains("Both keys must sign"));
+                if width >= 80 {
+                    assert!(row("Compatibility") > row("Companion key"));
+                    assert!(
+                        row("Compatibility") < row("╭")
+                            && row("╭") < row(hint)
+                            && row(hint) < row("╰")
+                    );
+                    assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(24, 37, 51));
+                    assert_eq!(buffer[(1, positions[5] - 1)].bg, Color::Rgb(23, 32, 40));
+                }
                 editor.key(&mut form, &mut app, KeyCode::Down);
             }
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
-            let buffer = terminal.backend().buffer();
-            let rows: Vec<String> = buffer
-                .content()
-                .chunks(usize::from(width))
-                .map(|r| r.iter().map(|c| c.symbol()).collect())
-                .collect();
-            let row = |needle: &str| {
-                rows.iter()
-                    .position(|r| r.contains(needle))
-                    .unwrap_or_else(|| panic!("Missing {needle} in {rows:#?}"))
-                    as u16
-            };
-            let hint = row("Your public name");
-            assert!(row("Signer name") < hint && hint < row("Review setup"));
-            assert!(!rows.join("").contains("Both keys must sign"));
-            if width > 100 {
-                for y in hint - 1..=hint + 1 {
-                    assert_eq!(buffer[(25, y)].bg, Color::Rgb(24, 37, 51));
-                }
-                let header = row("SOURCE");
-                assert!(
-                    header < row("YubiKey         ")
-                        && row("YubiKey         ") < row("Companion key")
-                );
-                assert_eq!(buffer[(1, header - 1)].bg, Color::Rgb(23, 32, 40));
-                assert!(row("Compatibility") > row("Companion key"));
-            }
+            editor.key(&mut form, &mut app, KeyCode::Up);
+            editor.key(&mut form, &mut app, KeyCode::Up);
             app.color = false;
             form.name.clear();
             editor.key(&mut form, &mut app, KeyCode::Enter);

@@ -91,7 +91,6 @@ const ACTIONS: [Action; 10] = [
         verb: "Manage keys",
     },
 ];
-const ORBIT: [(&str, u8); 4] = [("⋅", 60), ("∘", 67), ("⊙", 75), ("∘", 117)];
 
 /// Workflow context; presentation never derives it from arbitrary message text.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -626,33 +625,53 @@ fn draw_controls(
             );
         }
         Controls::Choices { options, selected } => {
-            let width = usize::from(area.width.saturating_sub(4)).max(1);
-            let items: Vec<_> = options
-                .iter()
-                .map(|s| {
-                    let chars: Vec<_> = safe_text(s).chars().collect();
-                    let lines: Vec<_> = chars
-                        .chunks(width)
-                        .map(|chunk| Line::raw(chunk.iter().collect::<String>()))
-                        .collect();
-                    ListItem::new(lines)
-                })
-                .collect();
-            let mut state = ListState::default();
-            state.select(
-                (!options.is_empty()).then_some((*selected).min(options.len().saturating_sub(1))),
-            );
-            frame.render_stateful_widget(
-                List::new(items)
-                    .highlight_symbol("› ")
-                    .highlight_style(palette.selected())
-                    .block(palette.block(format!(" {} ", safe_text(title)))),
-                area,
-                &mut state,
-            );
+            draw_choices(frame, area, options, *selected, palette, Some(title));
         }
         Controls::Menu | Controls::Wait => {}
     }
+}
+#[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-17")]
+fn draw_choices(
+    frame: &mut Frame<'_>,
+    mut area: Rect,
+    options: &[String],
+    selected: usize,
+    palette: &Palette,
+    title: Option<&str>,
+) {
+    let width = usize::from(area.width.saturating_sub(4)).max(1);
+    let items: Vec<_> = options
+        .iter()
+        .map(|s| {
+            let chars: Vec<_> = safe_text(s).chars().collect();
+            let lines: Vec<_> = chars
+                .chunks(width)
+                .map(|chunk| Line::raw(chunk.iter().collect::<String>()))
+                .collect();
+            ListItem::new(lines)
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select((!options.is_empty()).then_some(selected.min(options.len().saturating_sub(1))));
+    let block = if let Some(title) = title {
+        palette.block(format!(" {} ", safe_text(title)))
+    } else {
+        let height =
+            u16::try_from(items.iter().map(ListItem::height).sum::<usize>()).unwrap_or(u16::MAX);
+        let pad = u16::from(area.height.saturating_sub(height) >= 2);
+        area.height = area.height.min(height.saturating_add(2 * pad));
+        Block::default()
+            .style(palette.panel())
+            .padding(ratatui::widgets::Padding::vertical(pad))
+    };
+    frame.render_stateful_widget(
+        List::new(items)
+            .highlight_symbol("› ")
+            .highlight_style(palette.selected())
+            .block(block),
+        area,
+        &mut state,
+    );
 }
 /// Render all workflow screens through one backend-independent palette and layout.
 #[implements(
@@ -689,12 +708,43 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         Constraint::Length(footer_height),
     ])
     .split(area);
-    let (orbit, tone) = ORBIT[app.tick % ORBIT.len()];
+    // A list without supporting detail needs just one heading and a compact list.
+    if let (ScreenKind::Choice, Controls::Choices { options, selected }, []) = (
+        app.screen.kind,
+        &app.screen.controls,
+        app.screen.sections.as_slice(),
+    ) {
+        let title = safe_text(&app.screen.title);
+        let heading = if usize::from(area.width) >= title.chars().count() + 17 {
+            format!(" S I G N E T  /  {title}")
+        } else {
+            format!(" {title}")
+        };
+        frame.render_widget(
+            Paragraph::new(heading)
+                .style(palette.heading())
+                .wrap(Wrap { trim: false }),
+            regions[0],
+        );
+        let list = regions[1].inner(ratatui::layout::Margin::new(1, 0));
+        draw_choices(frame, list, options, *selected, &palette, None);
+        draw_keys(
+            frame,
+            regions[2],
+            vec![("↑↓/jk", "Move"), ("Enter", "Choose"), ("Esc", "Back")],
+            &palette,
+        );
+        return;
+    }
     let header = Line::from(vec![
-        Span::styled(format!(" {orbit} "), palette.ink(Color::Indexed(tone))),
-        Span::styled("S I G N E T", palette.heading()),
+        Span::styled(" S I G N E T", palette.heading()),
         Span::styled("  /  ", palette.label()),
         Span::raw(app.screen.kind.label()),
+        Span::raw(if matches!(app.screen.controls, Controls::Wait) {
+            [".", "..", "..."][(app.tick / 4) % 3]
+        } else {
+            ""
+        }),
     ]);
     frame.render_widget(
         Paragraph::new(vec![

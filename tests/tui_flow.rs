@@ -114,10 +114,11 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             }
         }
         if matches!(step, 0 | 3 | 7) {
-            // Main proves color-only shimmer from complete RGB frames. Forms
-            // and choices hide undersized art but keep the shared idle cadence.
+            // Wait for a second complete frame. Idle forms keep a still header
+            // while the main view can shimmer inside the ring.
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut initial: Option<ScreenCapture> = None;
+            let first_frame_len = output.len();
             loop {
                 let screen = complete_screen(&output);
                 if screen.text.contains(marker) && (step != 0 || screen.art.len() > 150) {
@@ -142,7 +143,11 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
                             if first.art != screen.art {
                                 break;
                             }
-                        } else if first.text.lines().next() != screen.text.lines().next() {
+                        } else if output[first_frame_len..]
+                            .windows(6)
+                            .any(|w| w == b"\x1b[?25l")
+                        {
+                            assert_eq!(first.text, screen.text, "idle form changed");
                             break;
                         }
                     } else {
@@ -731,7 +736,14 @@ fn add_cancel_and_switch_preserve_both_signers() {
     enroll(&mut view, "first");
     let original = snapshot(&home);
     view.send("m");
-    view.step("Register a new key set", "j\r");
+    let listing = view.see("Register a new key set");
+    assert_eq!(listing.matches("Manage keys").count(), 1, "{listing}");
+    assert!(!listing.contains("SELECT") && !listing.contains("Switching lasts"));
+    assert!(listing
+        .lines()
+        .take(6)
+        .any(|line| line.contains("Register a new key set")));
+    view.send("j\r");
     view.step("Signing method", ESCAPE);
     view.see("Configured as");
     assert_eq!(original, snapshot(&home));
@@ -742,6 +754,10 @@ fn add_cancel_and_switch_preserve_both_signers() {
     view.step("Default · first", ENTER);
     let details = view.see("Use this key set");
     assert!(details.contains("SHA256:"), "{details}");
+    assert!(
+        details.contains("Switching lasts until you quit"),
+        "{details}"
+    );
     view.step("Use this key set", ENTER);
     assert!(view.see("Configured as").contains("first"));
     view.send("m");

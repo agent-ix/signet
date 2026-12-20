@@ -71,6 +71,37 @@ fn render(app: &Dashboard, width: u16, height: u16) -> Buffer {
     terminal.draw(|frame| tui::draw(frame, app)).unwrap();
     terminal.backend().buffer().clone()
 }
+#[test]
+#[trace("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-17")]
+fn key_picker_has_one_heading_and_keeps_actions_near_it() {
+    for (width, height) in [(48, 12), (100, 32), (144, 48)] {
+        let mut app = Dashboard {
+            screen: Screen::choice(
+                ScreenKind::Choice,
+                "Manage keys",
+                vec![],
+                &["Active · Default · alice", "Register a new key set"],
+            ),
+            color: true,
+            ..Default::default()
+        };
+        let initial = render(&app, width, height);
+        app.tick = 2;
+        assert_eq!(initial, render(&app, width, height));
+        let first = text(&initial);
+        assert_eq!(first.matches("Manage keys").count(), 1);
+        assert!(!first.contains("SELECT") && !first.contains("PgUp/Dn") && !first.contains('┌'));
+        assert!(first.contains("› Active · Default · alice"));
+        assert!(first
+            .chars()
+            .take(usize::from(width) * 6)
+            .collect::<String>()
+            .contains("Register a new key set"));
+        app.interact(KeyCode::Down);
+        assert!(text(&render(&app, width, height)).contains("› Register a new key set"));
+    }
+}
+
 fn text(buffer: &Buffer) -> String {
     buffer.content().iter().map(|cell| cell.symbol()).collect()
 }
@@ -329,12 +360,9 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         ..Dashboard::default()
     };
     let first = render(&app, 100, 32);
-    app.tick = 1;
-    assert_ne!(
-        first,
-        render(&app, 100, 32),
-        "progress orbit did not advance"
-    );
+    app.tick = 4;
+    assert!(text(&first).contains("WORKING."));
+    assert!(text(&render(&app, 100, 32)).contains("WORKING.."));
     assert_eq!(
         tui::safe_text("untrusted\x1b[31m\rforged"),
         "untrusted\\u{1b}[31m\\rforged"

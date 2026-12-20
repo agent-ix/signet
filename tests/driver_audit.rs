@@ -279,7 +279,7 @@ const ALLOWED: &[Allowed] = &[
     repeated(
         "src/tui/view.rs",
         "app.screen.kind",
-        3,
+        4,
         "layout and palette of the view shown",
     ),
 ];
