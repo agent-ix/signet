@@ -440,6 +440,7 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
 /// Public presentation facts only. OpenSSH owns all credential input.
 pub(super) struct KeyStep {
     pub mode: SignerMode,
+    pub declared_class: crate::authenticator::AuthenticatorClass,
     pub number: usize,
     pub count: usize,
     pub enrolling: bool,
@@ -454,6 +455,8 @@ impl KeyStep {
                 "Choose a passphrase to protect this key. Enter it twice."
             }
             Software => "Unlock this key with the passphrase you chose during setup.",
+            YubikeyUv if self.declared_class == crate::authenticator::AuthenticatorClass::WindowsHelloTpm =>
+                "Use your Windows PIN only in Windows Hello. Never type it into OpenSSH.",
             YubikeyTouch | YubikeyUv | YubikeyNoTouch if self.enrolling => {
                 "Use the device PIN if asked. Touch when prompted. A passphrase locks the local file."
             }
@@ -518,6 +521,17 @@ pub(super) fn prompt(
         let compact = width < 72 || height < 18;
         if !compact {
             writeln!(output)?;
+            if step.count > 1 {
+                let (first, last) = if step.number == 1 {
+                    ("◆ Companion", "○ Primary")
+                } else {
+                    ("✓ Companion", "◆ Primary")
+                };
+                writeln!(
+                    output,
+                    "{bar}  {first}     ───     {last}     ───     ○ Result{reset}"
+                )?;
+            }
         }
         writeln!(output, "{bar} {heading}{reset}")?;
         writeln!(
@@ -534,17 +548,21 @@ pub(super) fn prompt(
                 // Reserve space below the cursor without scroll regions, so a
                 // retry or resize cannot trap the child inside a clipped box.
                 let input = band("\x1b[48;2;29;44;52m\x1b[38;2;232;239;246m");
-                if compact {
-                    write!(output, "{input}  ")?;
-                } else {
-                    // Static footer below the input. Leave the entire terminal
-                    // available for OpenSSH diagnostics and additional prompts.
+                let edge = "\x1b[38;2;121;229;192m";
+                let focus = format!("{input}{edge}▎  \x1b[38;2;232;239;246m");
+                if !compact {
+                    // Keep the real cursor and the child's live prompts inside
+                    // the shaded field. No scroll margins or intercepted input.
+                    writeln!(output, "{focus}{reset}")?;
                     writeln!(output, "{input}")?;
                     writeln!(output, "{input}")?;
                     writeln!(output, "{input}")?;
-                    writeln!(output, "{input}")?;
-                    write!(output, "{bar} Ctrl+C  Cancel{reset}\x1b[4A\r{input}  ")?;
+                    write!(
+                        output,
+                        "{bar} Enter  Submit if prompted       Ctrl+C  Cancel{reset}\x1b[4A\r"
+                    )?;
                 }
+                write!(output, "{focus}")?;
             }
         }
         output.flush()
@@ -827,6 +845,7 @@ pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
         SignerMode::LinuxFingerprint=>"Protect the companion with an OpenSSH passphrase first. Then scan your finger. The signature proves use of the enrolled key only.",
         SignerMode::WindowsHello=>"Protect the companion with an OpenSSH passphrase first. Then approve in Windows Hello with your PIN, face or fingerprint.",
         SignerMode::Software=>"Choose a passphrase to protect the new key file.",
+        SignerMode::YubikeyUv if plan.keys().primary().declared_class() == crate::authenticator::AuthenticatorClass::WindowsHelloTpm => "Enter your Windows PIN only in Windows Hello. Never type it into OpenSSH.",
         _=>HANDOFF_NOTE,
     };
     sections.push(Section::Note(note.into()));
@@ -882,6 +901,22 @@ pub(super) mod tests {
     use super::*;
     use crate::keys::KeyRole;
     use crate::openssh::Flags;
+
+    #[test]
+    #[trace("FR-007-AC-18")]
+    fn windows_declaration_never_directs_a_windows_pin_to_openssh() {
+        for enrolling in [true, false] {
+            let step = KeyStep {
+                mode: SignerMode::YubikeyUv,
+                declared_class: crate::authenticator::AuthenticatorClass::WindowsHelloTpm,
+                number: 2,
+                count: 2,
+                enrolling,
+            };
+            assert!(step.instruction().contains("only in Windows Hello"));
+            assert!(step.instruction().contains("Never type it into OpenSSH"));
+        }
+    }
 
     fn host(platform: Platform) -> Observations {
         Observations {

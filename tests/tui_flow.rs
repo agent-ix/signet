@@ -720,6 +720,10 @@ fn add_cancel_and_switch_preserve_both_signers() {
         view.step("Your public name", &format!("{name}\r\r"));
         view.step("Continue to OpenSSH", ENTER);
         view.see_prompt("Protect your key");
+        view.see_prompt("Ctrl+C  Cancel");
+        // The foreground/background and focus bar must be *at* the
+        // OpenSSH input cursor, after the footer and before its live prompt.
+        view.see_prompt("\x1b[4A\r\x1b[48;2;29;44;52m\x1b[38;2;232;239;246m\x1b[K\x1b[38;2;121;229;192m▎  \x1b[38;2;232;239;246m");
         view.prompt("Enter passphrase", &typed(PASSPHRASE));
         view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
         view.see("Signer enrolled");
@@ -746,6 +750,24 @@ fn add_cancel_and_switch_preserve_both_signers() {
     assert!(view.see("Configured as").contains("second"));
     view.send(ESCAPE);
     assert!(view.ended());
+    let set = std::fs::read_dir(home.join("key-sets"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let policy = set.join("policy");
+    let mut explicit = ViewDriver::launch(SIGNET, &home, &["--policy", policy.to_str().unwrap()]);
+    assert!(explicit.see("Configured as").contains("second"));
+    explicit.send("m");
+    let listing = explicit.see("Register a new key set");
+    assert_eq!(listing.matches("second").count(), 1, "{listing}");
+    assert!(listing.contains("Default · first"), "{listing}");
+    explicit.send(ENTER);
+    explicit.step("Use this key set", ENTER);
+    assert!(explicit.see("Configured as").contains("first"));
+    explicit.send(ESCAPE);
+    assert!(explicit.ended());
     let mut reopened = ViewDriver::launch(SIGNET, &home, &[]);
     assert!(reopened.see("Configured as").contains("first"));
     reopened.send(ESCAPE);

@@ -92,7 +92,7 @@ fn refresh_menu(app: &mut Dashboard, policy: &LocalPolicy) {
 )]
 pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) -> Result<()> {
     let mut selected = Selected {
-        set: Default::default(),
+        set: crate::workflow::key_sets::KeySet::for_policy(home, policy),
         home,
         keygen,
         policy: LocalPolicy::new(policy),

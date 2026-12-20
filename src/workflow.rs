@@ -27,6 +27,14 @@ mod enroll;
 pub(crate) mod guards;
 #[cfg(feature = "cli")]
 pub(crate) mod key_sets;
+/// Select the same recoverable sessions for CLI and TUI policy overrides.
+#[cfg(feature = "cli")]
+#[implements("FR-007-AC-17")]
+pub fn session_root(home: &Path, policy: &Path) -> PathBuf {
+    key_sets::KeySet::for_policy(home, policy)
+        .root(home)
+        .join("sessions")
+}
 mod offer;
 mod output;
 mod platform;
@@ -316,12 +324,20 @@ impl SessionSummary {
 /// Provider for the current step's prompt. Admission is checked again at dispatch.
 #[cfg(feature = "cli")]
 #[implements("FR-007-AC-4", "FR-018-AC-2", "FR-018-AC-15")]
-pub(crate) fn prompt_step(session: &Checkpoint) -> Result<(SignerMode, usize, usize)> {
+pub(crate) fn prompt_step(
+    session: &Checkpoint,
+) -> Result<(
+    SignerMode,
+    crate::authenticator::AuthenticatorClass,
+    usize,
+    usize,
+)> {
     match &session.record().work {
         Work::Sign(work) => work.current().and_then(|i| {
             work.enrollment.keys().iter().nth(i).map(|key| {
                 (
                     key.public.mode,
+                    key.public.declared_class,
                     i + 1,
                     work.enrollment.keys().iter().count(),
                 )
@@ -330,7 +346,7 @@ pub(crate) fn prompt_step(session: &Checkpoint) -> Result<(SignerMode, usize, us
         Work::Enroll(work) => work.current().and_then(|i| {
             work.steps
                 .get(i)
-                .map(|step| (step.mode, i + 1, work.steps.len()))
+                .map(|step| (step.mode, step.declared_class, i + 1, work.steps.len()))
         }),
     }
     .ok_or_else(|| {

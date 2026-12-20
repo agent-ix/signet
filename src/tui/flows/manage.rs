@@ -20,6 +20,12 @@ pub(in crate::tui) fn manage(
     initial: &Path,
 ) -> FlowResult<Screen> {
     let mut choices = Vec::new();
+    let default_policy = selected.home.join("policy");
+    let initial = if KeySet::for_policy(selected.home, initial) == KeySet::default() {
+        initial
+    } else {
+        &default_policy
+    };
     for set in KeySet::list(selected.home)? {
         let name = match workflow::policy_overview(&set.policy(selected.home, initial)) {
             PolicyOverview::Signer(name) => name,

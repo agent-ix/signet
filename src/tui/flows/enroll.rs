@@ -402,9 +402,10 @@ pub(super) fn complete(
     let policy = &view.selected.policy;
     while workflow::next_step(session) == NextStep::Enroll {
         let summary = workflow::summary(session);
-        let (mode, number, count) = workflow::prompt_step(session)?;
+        let (mode, declared_class, number, count) = workflow::prompt_step(session)?;
         let step = screens::KeyStep {
             mode,
+            declared_class,
             number,
             count,
             enrolling: true,

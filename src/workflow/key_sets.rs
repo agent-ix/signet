@@ -37,6 +37,27 @@ impl KeySet {
         }
     }
 
+    // Resolve an explicit managed --policy to the same session and claim root
+    // used by the picker, including before the policy itself is published.
+    #[implements("FR-007-AC-17")]
+    pub(crate) fn for_policy(home: &Path, policy: &Path) -> Self {
+        fn managed(home: &Path, policy: &Path) -> Option<Uuid> {
+            let parent = policy.parent()?;
+            let resolved = policy
+                .canonicalize()
+                .ok()
+                .or_else(|| Some(parent.canonicalize().ok()?.join(policy.file_name()?)))
+                .unwrap_or_else(|| policy.to_owned());
+            let sets = home.join("key-sets");
+            let sets = sets.canonicalize().unwrap_or(sets);
+            let relative = resolved.strip_prefix(sets).ok()?;
+            let name = relative.parent()?.to_str()?;
+            let id = Uuid::parse_str(name).ok()?;
+            (name == id.to_string() && relative.ends_with("policy")).then_some(id)
+        }
+        Self(managed(home, policy))
+    }
+
     pub(crate) fn label(self) -> String {
         self.0.map_or_else(
             || "Default".into(),
@@ -89,6 +110,15 @@ mod tests {
         assert!(!extra.root(home).exists());
         private_dir(&extra.root(home).join("sessions"), ErrorLayer::Session).unwrap();
         assert!(!extra.policy(home, &initial).directory().exists());
+        let policy = extra.root(home).join("policy");
+        assert_eq!(KeySet::for_policy(home, &policy), extra);
+        assert_eq!(
+            super::super::session_root(home, &policy),
+            extra.root(home).join("sessions")
+        );
+        assert_eq!(KeySet::for_policy(home, &initial), default);
+        private_dir(&policy, ErrorLayer::Policy).unwrap();
+        assert_eq!(KeySet::for_policy(home, &policy.join("../policy")), extra);
         assert_eq!(KeySet::list(home).unwrap(), [default, extra]);
         assert_ne!(extra.root(home), default.root(home));
         #[cfg(unix)]
