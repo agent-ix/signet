@@ -20,6 +20,8 @@ Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existin
 
 [Platform signing](functional/FR-018-platform-signing.md) includes Windows Hello and Linux fingerprint adapters, OS diagnostics, legacy OpenSSH declarations and the [attempt model](objects/signet-platform-attempt-machine.md). See the [platform decision](architecture/ADR-007-linux-windows-signing.md) for the broker's trust boundary and remaining qualification work.
 
+The proposed [identity adapter contract](functional/FR-019-identity-adapters.md) defines ownership and phone approval evidence for receiver policy.
+
 ### 2.2 Out of Scope
 
 Trusted signing time and grading by signing time, hardware attestation of a key's class, Unqualified OS prompt budgets and trusted-display helpers, automatic creation of an unrequested identity, destructive hardware cleanup, GitHub account changes, App Attest, network routing and physical hardware qualification. EA migration and Windows verification qualification remain tracked in EA-201; helper prompt measurements remain EA-199 work.
