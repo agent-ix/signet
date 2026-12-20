@@ -16,13 +16,13 @@ fn request() -> Request {
         attempt: Uuid::from_u128(1),
         scope: Uuid::from_u128(2),
         choice: *plan.keys().primary(),
-        timeout: Duration::from_secs(2),
+        deadline: Instant::now() + Duration::from_secs(2),
     }
 }
 
 fn channels(cancelled: &AtomicBool) -> (Channel<'_>, Channel<'_>) {
     let request = request();
-    let deadline = Instant::now() + request.timeout;
+    let deadline = request.deadline;
     let (one, two) = UnixStream::pair().unwrap();
     (
         Channel::new(one, request, WorkerPhase::Generation, deadline, cancelled).unwrap(),
@@ -96,7 +96,7 @@ fn invalid_wire_lengths_truncated_frames_and_wrong_frame_types_refuse() {
 fn launch_gate_validates_protocol_and_separates_explicit_cancel_from_eof() {
     let cancelled = AtomicBool::new(false);
     let req = request();
-    let deadline = Instant::now() + req.timeout;
+    let deadline = req.deadline;
     for (offset, invalid) in [(0, 2), (33, 2), (34, 255), (35, 255), (36, 2), (37, 255)] {
         let (outgoing, incoming) = UnixStream::pair().unwrap();
         let mut sender = Channel::new(

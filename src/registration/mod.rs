@@ -4,7 +4,7 @@
 //! Private broker interface for integrated terminal registration.
 use std::fs::File;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -186,8 +186,8 @@ pub(crate) struct Request {
     pub scope: Uuid,
     /// Exact admitted role, route and type.
     pub choice: KeyChoice,
-    /// Remaining time for the whole operation.
-    pub timeout: Duration,
+    /// Shared monotonic deadline for the whole operation.
+    pub deadline: Instant,
 }
 
 /// Which isolated image belongs to a binding.
@@ -322,13 +322,14 @@ impl QualifiedWorker {
     }
 
     /// Execute one gated generation and isolated verification. The binder must
-    /// durably save each binding before it returns successfully.
+    /// durably save each binding before it returns successfully. The prompt
+    /// driver must return by the supplied deadline, including while awaiting input.
     pub fn run(
         &self,
         request: Request,
         scope_lock: &File,
         bind: impl FnMut(ScopeBinding) -> Result<()>,
-        interact: impl FnMut(Event) -> Reply,
+        interact: impl FnMut(Event, Instant) -> Reply,
         cancelled: &AtomicBool,
     ) -> Result<VerifiedCandidate> {
         #[cfg(signet_registration_linked)]
@@ -339,7 +340,7 @@ impl QualifiedWorker {
         {
             let _ = (
                 request.scope,
-                request.timeout,
+                request.deadline,
                 scope_lock,
                 bind,
                 interact,

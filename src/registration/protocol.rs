@@ -133,20 +133,20 @@ impl<'a> Channel<'a> {
             _ => return Err(failed()),
         };
         let class = *CLASSES.get(usize::from(header[37])).ok_or_else(failed)?;
+        let remaining = Duration::from_millis(u64::from_be_bytes(
+            payload.as_slice().try_into().map_err(|_| failed())?,
+        ));
+        if remaining.is_zero() {
+            return Err(timeout());
+        }
+        let deadline = Instant::now().checked_add(remaining).ok_or_else(timeout)?;
         let request = Request {
             attempt: Uuid::from_slice(&header[1..17]).map_err(|_| failed())?,
             scope: Uuid::from_slice(&header[17..33]).map_err(|_| failed())?,
             choice: keys::admit(mode, class, role, Some(key_type)).map_err(|_| failed())?,
-            timeout: Duration::from_millis(u64::from_be_bytes(
-                payload.as_slice().try_into().map_err(|_| failed())?,
-            )),
+            deadline,
         };
-        if request.timeout.is_zero() {
-            return Err(timeout());
-        }
-        channel.deadline = Instant::now()
-            .checked_add(request.timeout)
-            .ok_or_else(timeout)?;
+        channel.deadline = deadline;
         channel.binding.copy_from_slice(&header[..BINDING]);
         channel.sequence = 1;
         Ok((channel, request, phase))
@@ -237,10 +237,10 @@ impl<'a> Channel<'a> {
         while !buffer.is_empty() {
             self.check()?;
             match self.stream.read(buffer) {
-                Ok(0) => return Err(failed()),
+                Ok(0) => return self.channel_failure(),
                 Ok(n) => buffer = &mut buffer[n..],
                 Err(error) if retry(&error) => (),
-                Err(_) => return Err(failed()),
+                Err(_) => return self.channel_failure(),
             }
         }
         Ok(())
@@ -250,23 +250,32 @@ impl<'a> Channel<'a> {
         while !buffer.is_empty() {
             self.check()?;
             match self.stream.write(buffer) {
-                Ok(0) => return Err(failed()),
+                Ok(0) => return self.channel_failure(),
                 Ok(n) => buffer = &buffer[n..],
                 Err(error) if retry(&error) => (),
-                Err(_) => return Err(failed()),
+                Err(_) => return self.channel_failure(),
             }
         }
         Ok(())
     }
 
     pub(super) fn check(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::Acquire) {
-            Err(cancelled())
-        } else if Instant::now() >= self.deadline {
-            Err(timeout())
-        } else {
-            Ok(())
-        }
+        check_attempt(self.deadline, self.cancelled)
+    }
+
+    fn channel_failure(&self) -> Result<()> {
+        self.check()?;
+        Err(failed())
+    }
+}
+
+pub(super) fn check_attempt(deadline: Instant, revoked: &AtomicBool) -> Result<()> {
+    if Instant::now() >= deadline {
+        Err(timeout())
+    } else if revoked.load(Ordering::Acquire) {
+        Err(cancelled())
+    } else {
+        Ok(())
     }
 }
 

@@ -414,7 +414,7 @@ impl Registration {
     pub(crate) fn step(
         &mut self,
         tool: &OpenSsh,
-        interact: impl FnMut(Event) -> Reply,
+        interact: impl FnMut(Event, Instant) -> Reply,
         cancelled: &AtomicBool,
     ) -> Result<()> {
         self.usable()?;
@@ -488,7 +488,7 @@ impl Registration {
         index: usize,
         choice: KeyChoice,
         deadline: Instant,
-        interact: impl FnMut(Event) -> Reply,
+        interact: impl FnMut(Event, Instant) -> Reply,
         cancelled: &AtomicBool,
     ) -> Result<()> {
         let id = Uuid::new_v4();
@@ -510,7 +510,7 @@ impl Registration {
             attempt: id,
             scope,
             choice,
-            timeout: deadline.saturating_duration_since(Instant::now()),
+            deadline,
         };
         let result = worker.run(
             request,

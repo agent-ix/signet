@@ -81,12 +81,10 @@ pub(super) fn run(
     request: Request,
     scope_lock: &File,
     mut bind: impl FnMut(ScopeBinding) -> Result<()>,
-    mut interact: impl FnMut(Event) -> Reply,
+    mut interact: impl FnMut(Event, Instant) -> Reply,
     cancelled: &AtomicBool,
 ) -> Result<VerifiedCandidate> {
-    let deadline = Instant::now()
-        .checked_add(request.timeout)
-        .ok_or_else(protocol::timeout)?;
+    let deadline = request.deadline;
     if request.attempt.is_nil()
         || request.scope.is_nil()
         || !worker
@@ -119,14 +117,14 @@ pub(super) fn run(
         provider(&mut channel, &mut interact)?
     };
     child.reap(cancelled, deadline)?;
-    drop(channel);
     let mut fields = candidate.as_slice();
     let private = string(&mut fields).ok_or_else(failed)?;
     let public = string(&mut fields)
         .filter(|_| fields.is_empty())
         .ok_or_else(failed)?;
     engine::validate_envelope(private, public, request.choice.key_type())?;
-    continue_after(&mut interact, Event::Checking)?;
+    continue_after(&channel, &mut interact, Event::Checking)?;
+    drop(channel);
     let (mut channel, child) = context.start(WorkerPhase::Verification, &mut bind)?;
     verify(&mut channel, secret, private, public)?;
     child.reap(cancelled, deadline)?;
@@ -153,14 +151,7 @@ impl Launch<'_> {
         phase: WorkerPhase,
         bind: &mut impl FnMut(ScopeBinding) -> Result<()>,
     ) -> Result<(Channel<'_>, ChildGroup)> {
-        use std::sync::atomic::Ordering;
-
-        if self.cancelled.load(Ordering::Acquire) {
-            return Err(protocol::cancelled());
-        }
-        if Instant::now() >= self.deadline {
-            return Err(protocol::timeout());
-        }
+        protocol::check_attempt(self.deadline, self.cancelled)?;
         let (local, peer) = UnixStream::pair().map_err(|_| failed())?;
         let child = ChildGroup::spawn(
             &mut Command::new(&self.worker.package.executable),
@@ -191,12 +182,12 @@ impl Launch<'_> {
 
 fn collect_pair(
     channel: &mut Channel<'_>,
-    interact: &mut impl FnMut(Event) -> Reply,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
 ) -> Result<Secret> {
     channel.expect_empty(Kind::Passphrase)?;
     let first = collect_secret(channel, interact, Event::RequestPassphrase)?;
     channel.expect_empty(Kind::Confirm)?;
-    let second = secret_reply(interact(Event::ConfirmPassphrase))?;
+    let second = secret_reply(ask_ui(channel, interact, Event::ConfirmPassphrase)?)?;
     if !first.matches(&second) {
         return Err(failed());
     }
@@ -206,10 +197,10 @@ fn collect_pair(
 
 fn collect_secret(
     channel: &mut Channel<'_>,
-    interact: &mut impl FnMut(Event) -> Reply,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
     event: Event,
 ) -> Result<Secret> {
-    let value = secret_reply(interact(event))?;
+    let value = secret_reply(ask_ui(channel, interact, event)?)?;
     channel.send(Kind::Secret, value.wire())?;
     Ok(value)
 }
@@ -222,8 +213,23 @@ fn secret_reply(reply: Reply) -> Result<Secret> {
     }
 }
 
-fn continue_after(interact: &mut impl FnMut(Event) -> Reply, event: Event) -> Result<()> {
-    match interact(event) {
+fn ask_ui(
+    channel: &Channel<'_>,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
+    event: Event,
+) -> Result<Reply> {
+    channel.check()?;
+    let reply = interact(event, channel.deadline());
+    channel.check()?;
+    Ok(reply)
+}
+
+fn continue_after(
+    channel: &Channel<'_>,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
+    event: Event,
+) -> Result<()> {
+    match ask_ui(channel, interact, event)? {
         Reply::Continue => Ok(()),
         Reply::Cancel => Err(protocol::cancelled()),
         Reply::Secret(_) => Err(failed()),
@@ -232,7 +238,7 @@ fn continue_after(interact: &mut impl FnMut(Event) -> Reply, event: Event) -> Re
 
 fn provider(
     channel: &mut Channel<'_>,
-    interact: &mut impl FnMut(Event) -> Reply,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
 ) -> Result<LockedBytes> {
     begin_provider(channel, interact)?;
     let (mut status, mut body) = channel.receive()?;
@@ -251,17 +257,17 @@ fn provider(
     if status != Kind::ProviderDone as u8 || !body.is_empty() {
         return Err(failed());
     }
-    continue_after(interact, Event::ProviderComplete)?;
+    continue_after(channel, interact, Event::ProviderComplete)?;
     channel.send(Kind::Continue, &[])?;
     channel.expect(Kind::Candidate)
 }
 
 fn begin_provider(
     channel: &mut Channel<'_>,
-    interact: &mut impl FnMut(Event) -> Reply,
+    interact: &mut impl FnMut(Event, Instant) -> Reply,
 ) -> Result<()> {
     channel.expect_empty(Kind::ProviderStarted)?;
-    continue_after(interact, Event::ProviderCallStarted)?;
+    continue_after(channel, interact, Event::ProviderCallStarted)?;
     channel.send(Kind::Continue, &[])
 }
 
@@ -338,9 +344,7 @@ mod tests {
         secret
     }
 
-    fn fixture() -> (QualifiedWorker, Request) {
-        let executable = std::env::var_os("SIGNET_REGISTRATION_TEST_IMAGE")
-            .expect("provide the freshly linked Signet executable");
+    fn software_request(deadline: Instant) -> (EnrollmentPlan, Request) {
         let mut route = EnrollmentRoute::new(SignerMode::Software);
         route.key_type = Some(KeyType::Mldsa44Ed25519);
         let plan = route.plan("worker-contract").unwrap();
@@ -348,14 +352,61 @@ mod tests {
             attempt: Uuid::new_v4(),
             scope: Uuid::new_v4(),
             choice: *plan.keys().primary(),
-            timeout: Duration::from_secs(20),
+            deadline,
         };
+        (plan, request)
+    }
+
+    fn fixture() -> (QualifiedWorker, Request) {
+        let executable = std::env::var_os("SIGNET_REGISTRATION_TEST_IMAGE")
+            .expect("provide the freshly linked Signet executable");
+        let (plan, request) = software_request(Instant::now() + Duration::from_secs(20));
         let package = Package {
             executable: executable.into(),
             selected: PathBuf::new(),
             root: PathBuf::new(),
         };
         (QualifiedWorker { package, plan }, request)
+    }
+
+    #[test]
+    #[trace("FR-007-AC-28", "NFR-001-AC-3")]
+    fn prompt_expiry_rejects_a_late_credential() {
+        use std::io::{ErrorKind, Read};
+
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let (_, request) = software_request(deadline);
+        let cancelled = AtomicBool::new(false);
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let mut channel = Channel::new(
+            stream,
+            request,
+            WorkerPhase::Generation,
+            deadline,
+            &cancelled,
+        )
+        .unwrap();
+        let expired = collect_secret(
+            &mut channel,
+            &mut |event, supplied_deadline| {
+                assert_eq!(event, Event::RequestPassphrase);
+                assert_eq!(supplied_deadline, deadline);
+                std::thread::sleep(
+                    deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+                );
+                Reply::Secret(synthetic())
+            },
+            Event::RequestPassphrase,
+        );
+        assert!(matches!(expired, Err(error) if error.code == ErrorCode::Timeout));
+        peer.set_nonblocking(true).unwrap();
+        assert!(matches!(peer.read(&mut [0]), Err(error) if error.kind() == ErrorKind::WouldBlock));
+        let expired = continue_after(
+            &channel,
+            &mut |_, _| panic!("an expired attempt must not prompt again"),
+            Event::ProviderCallStarted,
+        );
+        assert!(matches!(expired, Err(error) if error.code == ErrorCode::Timeout));
     }
 
     #[test]
@@ -368,7 +419,7 @@ mod tests {
         let file = File::create_new(&path).unwrap();
         assert!(scope::lock(&file));
         let cancelled = AtomicBool::new(false);
-        let deadline = Instant::now() + request.timeout;
+        let deadline = request.deadline;
         let context = Launch {
             worker: &worker,
             request,
@@ -386,9 +437,12 @@ mod tests {
             Ok(())
         };
         let (mut channel, generator) = context.start(WorkerPhase::Generation, &mut bind).unwrap();
-        let secret = collect_pair(&mut channel, &mut |event| match event {
-            Event::RequestPassphrase | Event::ConfirmPassphrase => Reply::Secret(synthetic()),
-            _ => panic!("unexpected worker prompt"),
+        let secret = collect_pair(&mut channel, &mut |event, supplied_deadline| {
+            assert_eq!(supplied_deadline, deadline);
+            match event {
+                Event::RequestPassphrase | Event::ConfirmPassphrase => Reply::Secret(synthetic()),
+                _ => panic!("unexpected worker prompt"),
+            }
         })
         .unwrap();
         let candidate = channel.expect(Kind::Candidate).unwrap();
@@ -425,7 +479,7 @@ mod tests {
         let file = File::create_new(&path).unwrap();
         assert!(scope::lock(&file));
         let cancelled = AtomicBool::new(false);
-        let deadline = Instant::now() + request.timeout;
+        let deadline = request.deadline;
         let (broker, peer) = UnixStream::pair().unwrap();
         let gated =
             ChildGroup::spawn(&mut Command::new(&worker.package.executable), peer, &file).unwrap();

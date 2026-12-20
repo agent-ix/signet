@@ -151,15 +151,8 @@ impl ChildGroup {
     }
 
     pub(super) fn reap(mut self, cancelled: &AtomicBool, deadline: Instant) -> crate::Result<()> {
-        use std::sync::atomic::Ordering;
-
         loop {
-            if cancelled.load(Ordering::Acquire) {
-                return Err(super::protocol::cancelled());
-            }
-            if Instant::now() >= deadline {
-                return Err(super::protocol::timeout());
-            }
+            super::protocol::check_attempt(deadline, cancelled)?;
             let child = self.child.as_mut().expect("active child");
             if let Some(status) = child.try_wait().map_err(|_| super::failed())? {
                 let id = child.id();
