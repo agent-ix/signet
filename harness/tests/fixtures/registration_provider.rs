@@ -105,7 +105,6 @@ pub unsafe extern "C" fn ssh_sk_enroll(
     _options: *mut *mut c_void,
     response: *mut *mut EnrollResponse,
 ) -> c_int {
-    report(0);
     if response.is_null() || algorithm != SK_ED25519 {
         return ERR_UNSUPPORTED;
     }
@@ -150,6 +149,7 @@ pub unsafe extern "C" fn ssh_sk_enroll(
         (*out).key_handle_len = HANDLE.len();
         response.write(out);
     }
+    report(0);
     0
 }
 

@@ -311,7 +311,8 @@ const fn policy_status(status: PolicyFile) -> &'static str {
 fn refusal(error: &Error) -> &'static str {
     match (error.code, error.layer) {
         (ErrorCode::Terminal, _) => "Terminal input unavailable.",
-        (ErrorCode::Cancelled | ErrorCode::Interrupted, _) => "Registration cancelled.",
+        (ErrorCode::Cancelled, _) => "Registration cancelled.",
+        (ErrorCode::Interrupted, _) => "Registration was interrupted.",
         (ErrorCode::Timeout, _) => "Registration timed out.",
         (ErrorCode::Identity, ErrorLayer::Device) => "The security key rejected the PIN.",
         (ErrorCode::Unqualified | ErrorCode::Unavailable, _) => "Registration route unavailable.",
@@ -516,7 +517,7 @@ impl<'v, 'a> Attempt<'v, 'a> {
     }
 
     fn submit(&mut self) -> Result<()> {
-        let entry = std::mem::replace(&mut self.secret, Secret::new());
+        let entry = std::mem::take(&mut self.secret);
         match self.action {
             Action::FilePassphrase if entry.is_empty() => {
                 self.transition(
