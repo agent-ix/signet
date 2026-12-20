@@ -9,7 +9,7 @@ use super::host::{Observations, Platform, Usb};
 use super::view::{MenuAction, Screen, ScreenKind, Section, Tone};
 use crate::acceptance::AcceptanceVerdict;
 use crate::capability::{KeyCapability, ProviderFact};
-use crate::enrollment::{EnrollmentPlan, EnrollmentRoute};
+use crate::enrollment::EnrollmentRoute;
 use crate::grading::{Grade, SignatureObservation};
 use crate::identity::LocalPolicy;
 use crate::keys::{KeyType, SignerMode};
@@ -814,48 +814,6 @@ pub(super) fn signing_confirmation(text: &str) -> Screen {
     )
 }
 
-const HANDOFF_NOTE: &str =
-    "A passphrase locks the local key file. Use your device PIN only at a PIN prompt.";
-
-/// What the operator confirms before any key of the plan is created.
-#[implements("FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
-pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
-    let mut sections = vec![field("Signer name", plan.principal())];
-    for key in plan.keys().iter() {
-        sections.push(Section::Heading(format!("{:?} key", key.role())));
-        sections.push(field("Method", key.mode().as_str().replace('_', " ")));
-        sections.push(field(
-            "Declared class",
-            key.declared_class().as_str().replace('_', " "),
-        ));
-        sections.push(Section::Text(format!(
-            "  key type {}, tier {}",
-            key.key_type().keygen_name(),
-            key.key_type().tier().as_str().replace('_', " ")
-        )));
-    }
-    // Retain platform-specific qualification and companion disclosures.
-    sections.extend(
-        plan.statement()
-            .into_iter()
-            .skip(plan.keys().iter().count())
-            .map(Section::Note),
-    );
-    let note=match plan.keys().primary().mode() {
-        SignerMode::LinuxFingerprint=>"Protect the companion with an OpenSSH passphrase first. Then scan your finger. The signature proves use of the enrolled key only.",
-        SignerMode::WindowsHello=>"Protect the companion with an OpenSSH passphrase first. Then approve in Windows Hello with your PIN, face or fingerprint.",
-        SignerMode::Software=>"Choose a passphrase to protect the new key file.",
-        SignerMode::YubikeyUv if plan.keys().primary().declared_class() == crate::authenticator::AuthenticatorClass::WindowsHelloTpm => "Enter your Windows PIN only in Windows Hello. Never type it into OpenSSH.",
-        _=>HANDOFF_NOTE,
-    };
-    sections.push(Section::Note(note.into()));
-    Screen::choice(
-        ScreenKind::Confirm,
-        "Review signer setup",
-        sections,
-        &["Continue to OpenSSH", "Edit setup"],
-    )
-}
 /// A confirmation that gives OpenSSH the terminal.
 pub(super) fn handoff_choice(sections: Vec<Section>) -> Screen {
     Screen::choice(

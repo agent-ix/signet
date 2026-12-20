@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Registration's sole terminal reader. The general event decoder never sees
+//! these bytes. Read at most one byte at a time to avoid secret-bearing queues.
+use std::io::{self, Stdin};
+use std::time::{Duration, Instant};
+
+use crossterm::{
+    cursor::SetCursorStyle,
+    event::{DisableBracketedPaste, EnableBracketedPaste},
+    execute,
+};
+use ix_trace_rs::implements;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::io::read;
+use rustix::termios::{tcflush, QueueSelector};
+use zeroize::Zeroize;
+
+use crate::tui::owner::{terminal_error, terminal_refusal};
+use crate::Result;
+
+const ESCAPE_WAIT: Duration = Duration::from_millis(40);
+pub(super) enum Key {
+    Cancel,
+    Interrupt,
+    Enter,
+    Backspace,
+    Pin,
+    Details,
+    Up,
+    Down,
+    Character(char),
+}
+
+enum Fragment {
+    Escape(Instant),
+    Sequence,
+    Utf8(usize),
+}
+
+#[derive(Default)]
+struct Decoder {
+    epoch: u64,
+    fragment_epoch: u64,
+    fragment: Option<Fragment>,
+    bytes: [u8; 8],
+    length: usize,
+    paste: bool,
+    paste_end: usize,
+    paste_start: usize,
+}
+
+impl Decoder {
+    fn advance(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.bytes.zeroize();
+        // Preserve only enough framing to reject an incomplete old event.
+        // Quarantine paste through its closing marker even across a flush.
+        self.length = 0;
+    }
+
+    fn reset(&mut self) {
+        self.bytes.zeroize();
+        self.length = 0;
+        self.fragment = None;
+        self.paste_start = 0;
+    }
+
+    fn expire(&mut self, now: Instant) -> Option<Key> {
+        if matches!(self.fragment, Some(Fragment::Escape(start)) if now.saturating_duration_since(start) >= ESCAPE_WAIT)
+        {
+            self.reset();
+            return (self.fragment_epoch == self.epoch).then_some(Key::Cancel);
+        }
+        None
+    }
+
+    fn byte(&mut self, byte: u8, now: Instant) -> Option<Key> {
+        if self.paste {
+            const END: &[u8] = b"\x1b[201~";
+            if byte == END[self.paste_end] {
+                self.paste_end += 1;
+                if self.paste_end == END.len() {
+                    self.paste = false;
+                    self.paste_end = 0;
+                }
+            } else {
+                self.paste_end = usize::from(byte == END[0]);
+            }
+            return None;
+        }
+        if byte == 3 {
+            self.reset();
+            return Some(Key::Interrupt);
+        }
+        if byte == 27 {
+            self.reset();
+            self.fragment_epoch = self.epoch;
+            self.fragment = Some(Fragment::Escape(now));
+            return None;
+        }
+        match self.fragment.take() {
+            Some(Fragment::Escape(_)) => {
+                if matches!(byte, b'[' | b'O') {
+                    self.bytes[0] = byte;
+                    self.length = 1;
+                    self.paste_start = usize::from(byte == b'[');
+                    self.fragment = Some(Fragment::Sequence);
+                }
+                None
+            }
+            Some(Fragment::Sequence) => self.sequence(byte),
+            Some(Fragment::Utf8(remaining)) => self.utf8(byte, remaining),
+            None => self.start(byte),
+        }
+    }
+
+    fn sequence(&mut self, byte: u8) -> Option<Key> {
+        const START: &[u8] = b"[200~";
+        if self.paste_start > 0 && START.get(self.paste_start) == Some(&byte) {
+            self.paste_start += 1;
+            self.paste = self.paste_start == START.len();
+        } else {
+            self.paste_start = 0;
+        }
+        if self.length < self.bytes.len() {
+            self.bytes[self.length] = byte;
+            self.length += 1;
+        }
+        if !(0x40..=0x7e).contains(&byte) {
+            self.fragment = Some(Fragment::Sequence);
+            return None;
+        }
+        let key = match &self.bytes[..self.length] {
+            b"OQ" | b"[12~" => Some(Key::Pin),
+            b"OR" | b"[13~" => Some(Key::Details),
+            b"OA" | b"[A" | b"[5~" => Some(Key::Up),
+            b"OB" | b"[B" | b"[6~" => Some(Key::Down),
+            _ => None,
+        };
+        self.reset();
+        key.filter(|_| self.fragment_epoch == self.epoch)
+    }
+
+    fn utf8(&mut self, byte: u8, remaining: usize) -> Option<Key> {
+        if !(0x80..=0xbf).contains(&byte) {
+            self.reset();
+            return None;
+        }
+        self.bytes[self.length] = byte;
+        self.length += 1;
+        if remaining > 1 {
+            self.fragment = Some(Fragment::Utf8(remaining - 1));
+            return None;
+        }
+        let key = std::str::from_utf8(&self.bytes[..self.length])
+            .ok()
+            .and_then(|text| text.chars().next())
+            .filter(|ch| !ch.is_control())
+            .map(Key::Character);
+        self.reset();
+        key.filter(|_| self.fragment_epoch == self.epoch)
+    }
+
+    fn start(&mut self, byte: u8) -> Option<Key> {
+        match byte {
+            b'\r' | b'\n' => Some(Key::Enter),
+            8 | 127 => Some(Key::Backspace),
+            32..=126 => Some(Key::Character(char::from(byte))),
+            0xc2..=0xf4 => {
+                let remaining = match byte {
+                    0xc2..=0xdf => 1,
+                    0xe0..=0xef => 2,
+                    _ => 3,
+                };
+                self.fragment_epoch = self.epoch;
+                self.fragment = Some(Fragment::Utf8(remaining));
+                self.bytes[0] = byte;
+                self.length = 1;
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+pub(super) struct Input {
+    stdin: Stdin,
+    decoder: Decoder,
+}
+impl Input {
+    pub(super) fn enter() -> Result<Self> {
+        let mut input = Self {
+            stdin: io::stdin(),
+            decoder: Decoder::default(),
+        };
+        input.boundary()?;
+        execute!(
+            io::stdout(),
+            EnableBracketedPaste,
+            SetCursorStyle::SteadyBar
+        )
+        .map_err(terminal_error)?;
+        Ok(input)
+    }
+
+    #[implements("FR-007-AC-27")]
+    pub(super) fn boundary(&mut self) -> Result<()> {
+        self.decoder.advance();
+        tcflush(&self.stdin, QueueSelector::IFlush)
+            .map_err(|_| terminal_refusal("cannot discard queued registration input"))
+    }
+
+    #[implements("FR-007-AC-27")]
+    pub(super) fn next(&mut self) -> Result<Option<Key>> {
+        let mut fds = [PollFd::new(&self.stdin, PollFlags::IN)];
+        let ready = poll(
+            &mut fds,
+            Some(&Timespec {
+                tv_sec: 0,
+                tv_nsec: 25_000_000,
+            }),
+        );
+        match ready {
+            Ok(0) | Err(rustix::io::Errno::INTR) => {
+                return Ok(self.decoder.expire(Instant::now()));
+            }
+            Ok(_) if fds[0].revents().contains(PollFlags::IN) => {}
+            _ => return Err(terminal_refusal("registration input is unavailable")),
+        }
+        let mut bytes = [0; 1];
+        let read = read(&self.stdin, &mut bytes);
+        let key = match read {
+            Ok(1) => Ok(self.decoder.byte(bytes[0], Instant::now())),
+            Err(rustix::io::Errno::INTR) => Ok(None),
+            _ => Err(terminal_refusal("registration input ended")),
+        };
+        bytes.zeroize();
+        key
+    }
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        let _ = self.boundary();
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            SetCursorStyle::DefaultUserShape
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    fn send(decoder: &mut Decoder, bytes: &[u8]) -> Vec<Key> {
+        let now = Instant::now();
+        bytes
+            .iter()
+            .filter_map(|byte| decoder.byte(*byte, now))
+            .collect()
+    }
+
+    #[test]
+    #[trace("FR-007-AC-27")]
+    fn drops_paste_and_split_events_across_input_epochs() {
+        let mut decoder = Decoder::default();
+        assert!(send(&mut decoder, b"\x1bO").is_empty());
+        decoder.advance();
+        assert!(send(&mut decoder, b"Q").is_empty());
+        assert!(matches!(&send(&mut decoder, b"\x1bOQ")[..], [Key::Pin]));
+
+        assert!(send(&mut decoder, b"\x1b[200~buffered").is_empty());
+        decoder.advance();
+        assert!(send(&mut decoder, b"body\r\x1bOQ\x1b[201~").is_empty());
+        assert!(matches!(
+            &send(&mut decoder, "π\r".as_bytes())[..],
+            [Key::Character('π'), Key::Enter]
+        ));
+    }
+}

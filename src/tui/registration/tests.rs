@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+#[path = "../../../tests/common/view.rs"]
+mod driver;
+
+use std::time::Instant;
+
+use ix_trace_rs::trace;
+use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+
+use super::*;
+use crate::enrollment::EnrollmentRoute;
+use crate::keys::{KeyRole, SignerMode};
+
+fn fixture() -> RegistrationSummary {
+    let plan = EnrollmentRoute {
+        companion: true,
+        ..EnrollmentRoute::new(SignerMode::YubikeyUv)
+    }
+    .plan("attest")
+    .unwrap();
+    RegistrationSummary {
+        id: Uuid::nil(),
+        plan,
+        destination: "/example/signet/policy".into(),
+        recorded: Vec::new(),
+        phase: Phase::Unstarted,
+        publication: None,
+    }
+}
+
+#[test]
+#[trace("FR-007-AC-26", "FR-007-AC-27")]
+fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
+    let summary = fixture();
+    for (width, height, color) in [(100, 32, true), (48, 12, false)] {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let snapshot = |term: &Terminal<TestBackend>| {
+            term.backend()
+                .buffer()
+                .content()
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let render = |term: &mut Terminal<TestBackend>, action, mask| {
+            term.draw(|frame| {
+                render::draw(
+                    frame,
+                    &Page {
+                        plan: &summary.plan,
+                        recorded: &[],
+                        destination: "/example/signet/policy",
+                        observation: None,
+                        action,
+                        warning: None,
+                        mask,
+                        details: false,
+                        scroll: 0,
+                        color,
+                    },
+                );
+            })
+            .unwrap();
+        };
+
+        render(&mut term, Action::FilePassphrase, Some(6));
+        let masked = snapshot(&term);
+        assert!(masked[0].contains("Register signer  attest"));
+        assert!(masked[2].contains("Companion"));
+        assert!(masked[2].contains("mldsa44-ed25519"));
+        assert!(masked[3].contains("Primary"));
+        assert!(masked[3].contains("YubiKey"));
+        let editor = masked
+            .iter()
+            .position(|row| row.contains("••••••"))
+            .unwrap();
+        let buffer = term.backend().buffer();
+        let cell = buffer.cell((3, u16::try_from(editor).unwrap())).unwrap();
+        if !color {
+            assert!(cell.modifier.contains(Modifier::REVERSED));
+        }
+        render(&mut term, Action::Device, None);
+        let device = snapshot(&term);
+        assert_eq!(&masked[..4], &device[..4]);
+        assert!(device
+            .iter()
+            .any(|row| row.contains("│ Touch your YubiKey if it flashes.")));
+        assert!(!device.iter().any(|row| row.contains('•')));
+        assert!(!device.iter().any(|row| row.contains('✓')));
+        println!(
+            "Mask {width}×{height}\n{}\nDevice {width}×{height}\n{}",
+            masked.join("\n"),
+            device.join("\n")
+        );
+    }
+}
+
+#[test]
+#[ignore = "run in the registration PTY"]
+fn registration_pty_child() {
+    let directory = std::env::current_dir().unwrap();
+    let mut owner = TerminalOwner::enter().unwrap();
+    let mut display = Display::new(&mut owner, false).unwrap();
+    let summary = fixture();
+    let result = attempt(&mut display, &summary, |interact, cancel| {
+        match interact(Event::RequestPassphrase) {
+            Reply::Secret(value) if !value.is_empty() => {}
+            _ => {
+                return Err(terminal_refusal(
+                    "fixture did not receive a file passphrase",
+                ))
+            }
+        }
+        assert!(matches!(
+            interact(Event::ConfirmPassphrase),
+            Reply::Secret(_)
+        ));
+        for marker in ["first", "second"] {
+            assert!(matches!(
+                interact(Event::ProviderCallStarted),
+                Reply::Continue
+            ));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !directory.join(marker).exists() && !cancel.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if marker == "first" {
+                assert!(
+                    matches!(interact(Event::RequestPin), Reply::Secret(value) if value.len() == 3)
+                );
+            }
+        }
+        assert!(cancel.load(Ordering::Acquire));
+        Err(Error::new(
+            ErrorCode::Cancelled,
+            ErrorLayer::Device,
+            "cancelled",
+        ))
+    })
+    .unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+    assert_eq!(summary.plan.keys().primary().role(), KeyRole::Primary);
+}
+
+#[test]
+#[trace("FR-007-AC-27", "FR-007-AC-28")]
+fn registration_discards_paste_and_pretyped_input_before_pin_activation() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut view = driver::ViewDriver::launch_fixture(
+        &binary,
+        temp.path(),
+        &[
+            "--ignored",
+            "--exact",
+            "tui::registration::tests::registration_pty_child",
+        ],
+    );
+    view.step("File passphrase", "file-test-phrase\r");
+    view.step("Confirm file passphrase", "wrong\r");
+    view.step("Passphrases differ.", "file-test-phrase\r");
+    view.step("Confirm file passphrase", "file-test-phrase\r");
+    view.step(
+        "Waiting for your security key",
+        "queued-input\r\x1b[200~pasted-at-touch\x1b[201~",
+    );
+    std::fs::write(temp.path().join("first"), []).unwrap();
+    view.step("Enter PIN", "\r\x1b[200~pasted-before-activation\x1b[201~");
+    view.send("\x1bOQactivation-batch\r");
+    view.step(
+        "Enter the PIN for this key.",
+        "\x1b[200~pasted-in-field\x1b[201~321\r",
+    );
+    view.see("Waiting for your security key");
+    assert!(!view.emitted("file-test-phrase"));
+    assert!(!view.emitted("queued-input"));
+    assert!(!view.emitted("pasted-"));
+    view.send(driver::ESCAPE);
+    assert!(view.ended());
+}

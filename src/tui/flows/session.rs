@@ -70,16 +70,38 @@ fn subject(saved: &SessionView) -> Vec<Section> {
 pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     let root = view.selected.sessions();
     let entries = workflow::list(&root)?;
-    if entries.is_empty() {
-        return Ok(nothing_listed(
-            "Enroll a signer or import a request to start one.",
-        ));
-    }
-    let id = choose(
-        view,
-        "Choose a session (resume never repeats signing)",
-        &entries,
-    )?;
+    let title = "Choose a session (resume never repeats signing)";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let id = {
+        use crate::workflow::registration;
+        let registrations = registration::list(view.selected.home)?;
+        if entries.is_empty() && registrations.is_empty() {
+            return Ok(no_saved_sessions());
+        }
+        let options = entries
+            .iter()
+            .map(|entry| (session_label(entry), (false, entry.session_id)))
+            .chain(registrations.into_iter().map(|saved| {
+                (
+                    format!("Registration · {}", saved.plan.principal()),
+                    (true, saved.id),
+                )
+            }))
+            .collect();
+        let (integrated, id) =
+            view.pick_from(ScreenKind::Choice, title, session_notes(&entries), options)?;
+        if integrated {
+            return super::super::registration::resume(view, id);
+        }
+        id
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let id = {
+        if entries.is_empty() {
+            return Ok(no_saved_sessions());
+        }
+        choose(view, title, &entries)?
+    };
     let policy = &view.selected.policy;
     let mut observed = None;
     if admitted(&root, id).contains(&Operation::Reconcile) {
@@ -126,6 +148,10 @@ pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         Ok(follow) => carry_out(view, id, follow),
         Err(other) => Err(other),
     }
+}
+
+fn no_saved_sessions() -> Screen {
+    nothing_listed("Enroll a signer or import a request to start one.")
 }
 
 fn consequence(title: &str, text: &str, yes: &str) -> Screen {

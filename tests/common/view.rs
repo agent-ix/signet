@@ -118,11 +118,11 @@ impl ViewDriver {
     }
     /// The last completely drawn screen.
     pub fn screen(&self) -> String {
-        // Each draw ends by hiding the cursor; ignore a partial frame.
+        // Each draw sets cursor visibility; ignore a partial frame.
         let end = self
             .output
             .windows(6)
-            .rposition(|bytes| bytes == b"\x1b[?25l")
+            .rposition(|bytes| matches!(bytes, b"\x1b[?25l" | b"\x1b[?25h"))
             .map_or(0, |start| start + 6);
         rendered(&self.output[..end])
     }

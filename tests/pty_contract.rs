@@ -663,3 +663,74 @@ fn signing_prompt_survives_interrupt_and_explicit_retry_in_the_tui() {
         Stage::Sign(SignStage::Verified)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the read-only registration-package Docker target"]
+#[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
+fn qualified_registration_package_tui() {
+    use self::registration_view::{ViewDriver, ENTER, ESCAPE};
+    const SIGNET: &str = "/opt/signet-registration/signet";
+    const KEYGEN: &str = "/opt/signet-registration/openssh/bin/ssh-keygen";
+    const RIGHT: &str = "\x1b[C";
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path().join("home");
+    let args = ["--keygen", KEYGEN];
+    let mut view = ViewDriver::launch_at(SIGNET, &home, &args, 32, 100);
+    view.step("Not configured", ENTER);
+    view.step("Signing method", "\r\rfirst\r\r");
+    view.see("Review registration");
+    assert!(!home.exists());
+    view.send(ENTER);
+    let secret = format!("{PASSPHRASE}{ENTER}");
+    view.step("File passphrase", &secret);
+    view.step("Confirm file passphrase", &secret);
+    let prepublication = view.see("Publish signer");
+    assert!(prepublication.contains("✓") && prepublication.contains("SHA256:"));
+    assert!(!home.join("policy/allowed-signers").exists());
+    assert!(!home.join("policy/enrollment.json").exists());
+    view.send(ESCAPE);
+    view.see("Not configured");
+    view.send("j\r");
+    view.step("Registration · first", ENTER);
+    view.step("Publish signer", ENTER);
+    let published = view.see("Registered");
+    let exact = workflow::signer_enrollment(&LocalPolicy::new(&home.join("policy"))).unwrap();
+    assert!(published.contains(&exact.keys().primary().fingerprint));
+    assert!(!view.emitted(PASSPHRASE));
+    assert!(!view.emitted("Enter passphrase for"));
+    assert!(!view.emitted("\x1b[?1049l"));
+    view.send(ENTER);
+    view.step("Configured as", "m");
+    view.step("Register a new key set", "j\r");
+    view.step("Signing method", "\r\rsecond\r\r");
+    view.step("Review registration", ENTER);
+    view.step("File passphrase", &secret);
+    view.step("Confirm file passphrase", &secret);
+    view.step("Publish signer", ENTER);
+    view.step("Registered", ENTER);
+    assert!(view.see("Configured as").contains("first"));
+    view.send(ESCAPE);
+    assert!(view.ended());
+
+    let hardware = temporary.path().join("hardware-home");
+    let mut view = ViewDriver::launch_at(SIGNET, &hardware, &args, 32, 100);
+    view.step("Not configured", ENTER);
+    view.step("Signing method", &format!("{RIGHT}\r\r\rdevice\r\r"));
+    view.step("Review registration", ENTER);
+    view.step("File passphrase", &secret);
+    view.step("Confirm file passphrase", &secret);
+    view.see_prompt("Touch your YubiKey if it flashes.");
+    let failure = view.see("Registration needs attention");
+    assert!(!failure.contains('✓'));
+    assert!(!hardware.join("policy/enrollment.json").exists());
+    assert!(!view.emitted(PASSPHRASE));
+    view.step("Registration needs attention", ESCAPE);
+    view.step("Not configured", ESCAPE);
+    assert!(view.ended());
+}
+
+#[cfg(target_os = "linux")]
+#[path = "common/view.rs"]
+mod registration_view;

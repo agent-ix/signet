@@ -25,7 +25,7 @@ for all image scenarios.
 | Flow | Paths exercised | What to check on a regression |
 |---|---|---|
 | Home and capability check | Fresh, signer, verifier, damaged policy, missing tool, unsupported key, no sessions or exports | Local identity, initial selection, concise support summary, F2 diagnostics and return after scrolling, no new policy or device call |
-| Set up signing | Software, single hybrid, touch, verification, no-touch, dual, platform choices, edits, blocked routes, name validation | Key order, role, fingerprint, conditional fields, no identity before confirmation |
+| Register signer | First setup, Manage keys, saved registration, typed prompts and guarded publication | Ordered fixed rows, separate masked inputs, no typing at device wait, exact evidence before recorded and published states |
 | Request | All four purposes, local policy and public enrollment, switching sources, digest, lifetime and path validation | Separate drafts, exact review, lifetime and single-use semantics |
 | Sign | Import, duplicate claim, saved operation, decline, dual resume, malformed input, closed and future windows | Session identity, retained signatures, separate confirmations and no unexpected provider calls |
 | OpenSSH handoff | PIN, passphrase, absent, foreign, removed, blocked and unresponsive devices, missing PIN, unsupported protocol, declined or timed-out touch, interrupt, corrupt signature | Child ownership, return to a usable view, typed failure, no false publication or response, optional note cannot override evidence |

@@ -28,16 +28,11 @@ cargo build --locked -j 4
 
 The last command opens the guided interface on a local terminal.
 
-Press **M** on the dashboard to open **Manage keys**. Select a key set to
-check its public fingerprints, or choose **Register a new key set**. A new
-set has its own signing policy and saved sessions. Switching sets applies
-to this window. Restarting returns to your original policy, including an
-explicit `--policy`. All sets in the same home share receiver replay checks.
+Choose **Set up signing** on a fresh home or press **M** and choose **Register a new key set**. Review the ordered keys and policy destination before continuing. Integrated registration needs a qualified Signet package and matching OpenSSH installation. The review shows an availability reason when that combination is unavailable.
 
-During an OpenSSH step, the highlighted area shows which key is active.
-Type at the OpenSSH prompt. Passphrases and PINs stay invisible, including
-their length. Press **Ctrl+C** to interrupt an operation. If enrollment was
-interrupted, select that set in **Manage keys** and check **Saved sessions**.
+Each generated key requires a nonempty file passphrase. During a security-key call, touch your YubiKey if it flashes. If Signet requests the device PIN, press **F2** to open the empty PIN field. A key is recorded after verification and a durable save. Review the exact identities again and choose **Publish signer** to finish. A new key set becomes active only after you select it in **Manage keys**. Switching sets applies to this window. Restarting returns to your original policy, including an explicit `--policy`. All sets in the same home share receiver replay checks.
+
+Choose **Saved sessions** to resume a registration, inspect retained evidence or archive a stopped attempt. Signing and legacy enrollment sessions display their OpenSSH prompts in the terminal. Use **Ctrl+C** to interrupt those prompts.
 
 Choose **Check OpenSSH** to refresh the selected tool's version, resolved path, FIDO helper and signing options. USB presence comes from the operating system. Signet checks the key itself during enrollment.
 Press **F2** to see key types, provider diagnostics and unavailable actions. Press **F2** again to return.
@@ -88,7 +83,7 @@ The test containers run without network access or access to your authenticator.
 Forced failure and recovery cases run alongside successful workflows.
 `make fido-harness` includes the terminal tests in the full Docker suite.
 Run `make tui-proof` separately with Kani installed to verify terminal transitions and child ownership.
-See the [coverage guide](docs/terminal-tests.md) for the test matrix and hardware limits.
+See the [coverage guide](docs/terminal-tests.md) for the test matrix and hardware limits and the [integrated registration qualification procedure](docs/registration-qualification.md) for local hardware checks.
 
 ## License
 

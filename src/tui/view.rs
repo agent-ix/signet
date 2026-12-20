@@ -119,7 +119,7 @@ pub enum ScreenKind {
 }
 impl ScreenKind {
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Overview => "OVERVIEW",
             Self::Setup => "CAPABILITIES",
@@ -323,7 +323,7 @@ impl Dashboard {
         true
     }
     #[implements("FR-007-AC-1", "FR-007-AC-9")]
-    fn label(&self, index: usize) -> &'static str {
+    pub(super) fn label(&self, index: usize) -> &'static str {
         if index == MenuAction::Trust.index() && self.can_share {
             "Share signer"
         } else {
@@ -382,16 +382,16 @@ impl Dashboard {
 }
 
 // Orbital blues for navigation, mint for the current action.
-struct Palette {
-    color: bool,
+pub(super) struct Palette {
+    pub(super) color: bool,
 }
 impl Palette {
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn base(&self) -> Style {
+    pub(super) fn base(&self) -> Style {
         self.pair(Color::Rgb(221, 231, 246), Color::Rgb(16, 22, 29))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn panel(&self) -> Style {
+    pub(super) fn panel(&self) -> Style {
         self.pair(Color::Rgb(221, 231, 246), Color::Rgb(23, 32, 40))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
@@ -411,15 +411,15 @@ impl Palette {
         }
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn heading(&self) -> Style {
+    pub(super) fn heading(&self) -> Style {
         self.ink(Color::Indexed(117)).add_modifier(Modifier::BOLD)
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn label(&self) -> Style {
+    pub(super) fn label(&self) -> Style {
         self.ink(Color::Rgb(163, 182, 200))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn selected(&self) -> Style {
+    pub(super) fn selected(&self) -> Style {
         if self.color {
             self.pair(Color::Rgb(121, 229, 192), Color::Rgb(25, 51, 47))
                 .add_modifier(Modifier::BOLD)
@@ -428,7 +428,7 @@ impl Palette {
         }
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn keycap(&self) -> Style {
+    pub(super) fn keycap(&self) -> Style {
         if self.color {
             self.pair(Color::Rgb(10, 16, 28), Color::Rgb(121, 229, 192))
                 .add_modifier(Modifier::BOLD)
@@ -437,7 +437,7 @@ impl Palette {
         }
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-16")]
-    fn tone(&self, tone: Tone) -> (&'static str, Style) {
+    pub(super) fn tone(&self, tone: Tone) -> (&'static str, Style) {
         let (glyph, color) = match tone {
             Tone::Neutral => ("·", Color::Indexed(67)),
             Tone::Positive => ("✓", Color::Indexed(78)),
@@ -447,7 +447,7 @@ impl Palette {
         (glyph, self.ink(color).add_modifier(Modifier::BOLD))
     }
     #[implements("FR-007-AC-1", "FR-007-AC-5")]
-    fn band(&self, tone: Tone) -> Style {
+    pub(super) fn band(&self, tone: Tone) -> Style {
         match tone {
             Tone::Neutral => self.pair(Color::Rgb(189, 215, 239), Color::Rgb(24, 37, 51)),
             Tone::Positive => self.pair(Color::Rgb(121, 229, 192), Color::Rgb(25, 51, 47)),
@@ -456,7 +456,7 @@ impl Palette {
         }
     }
     #[implements("FR-007-AC-5")]
-    fn block(&self, title: String) -> Block<'static> {
+    pub(super) fn block(&self, title: String) -> Block<'static> {
         Block::default()
             .title(Line::styled(title, self.heading()))
             .borders(Borders::ALL)

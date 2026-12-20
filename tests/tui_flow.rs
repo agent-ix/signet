@@ -80,7 +80,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("Your public name", "\x1b"),
         ("Not configured", "\r"),
         ("Signing method", "\r\roperator\r\r"),
-        ("key type ed25519, tier", "\x1b"),
+        ("Review registration", "\x1b"),
         ("Not configured", "\r"),
         ("Signing method", "\x1b[D"),
         (
@@ -488,7 +488,6 @@ fn terminal_owner_restores_after_real_masked_prompt_success_failure_and_cancel()
 }
 
 const SIGNET: &str = env!("CARGO_BIN_EXE_signet");
-const PASSPHRASE: &str = "SYNTHETIC_TEST_PASSPHRASE_ONLY";
 
 fn typed(text: &str) -> String {
     format!("{text}{ENTER}")
@@ -511,8 +510,7 @@ fn imported(fixture: &common::Fixture, home: &Path) -> uuid::Uuid {
     .session_id
 }
 
-/// PM-150 and PM-152: a menu action runs through choices, a field, a
-/// confirmation and the handoff to OpenSSH, and back to a result.
+/// The default build reports its unavailable registration package at plan review.
 #[test]
 #[trace(
     "FR-007-AC-1",
@@ -521,36 +519,20 @@ fn imported(fixture: &common::Fixture, home: &Path) -> uuid::Uuid {
     "FR-007-AC-10",
     "FR-007-AC-15"
 )]
-fn a_menu_action_runs_through_input_confirmation_and_handoff() {
+fn setup_shows_why_registration_is_unavailable_before_creation() {
     let directory = tempfile::tempdir().unwrap();
     let home = home_of(&directory);
     let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     view.step("Not configured", ENTER);
     view.step("Signing method", "\r\r");
     view.step("Your public name", "operator\r\r");
-    view.step("Continue to OpenSSH", ENTER);
-    view.prompt("Enter passphrase", &typed(PASSPHRASE));
-    view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
-    let screen = view.see("Signer enrolled");
-    let enrolled = ix_signet::workflow::signer_enrollment(&ix_signet::identity::LocalPolicy::new(
-        &home.join("policy"),
-    ))
-    .unwrap();
-    let fingerprint = &enrolled.keys().primary().fingerprint;
-    assert!(
-        screen
-            .lines()
-            .any(|line| line.contains("Primary fingerprint") && line.contains(fingerprint)),
-        "{screen}"
-    );
-    view.send(ESCAPE);
+    let screen = view.see("Registration unavailable");
+    assert!(screen.contains("operator") && screen.contains("ed25519"));
+    assert!(!view.emitted("Enter passphrase"));
+    view.step("Review registration", ESCAPE);
+    view.step("Not configured", ESCAPE);
     assert!(view.ended());
-    assert!(matches!(
-        ix_signet::workflow::policy_overview(&ix_signet::identity::LocalPolicy::new(
-            &home.join("policy")
-        )),
-        ix_signet::workflow::PolicyOverview::Signer(principal) if principal == "operator"
-    ));
+    assert!(!home.exists());
 }
 
 /// PM-151: an action the core does not offer shows its code and layer and
@@ -714,26 +696,33 @@ fn a_file_swapped_under_the_confirmation_is_refused() {
 }
 
 #[test]
-#[trace("FR-007-AC-17", "FR-007-AC-18", "NFR-001-AC-2")]
+#[trace("FR-007-AC-17", "FR-007-AC-18", "FR-007-AC-26")]
 fn add_cancel_and_switch_preserve_both_signers() {
     let directory = tempfile::tempdir().unwrap();
     let home = home_of(&directory);
-    let mut view = ViewDriver::in_color(SIGNET, &home, &[]);
-    view.step("Not configured", ENTER);
-    let enroll = |view: &mut ViewDriver, name: &str| {
-        view.step("Signing method", "\r\r");
-        view.step("Your public name", &format!("{name}\r\r"));
-        view.step("Continue to OpenSSH", ENTER);
-        view.see_prompt("Protect your key");
-        view.see_prompt("Ctrl+C  Cancel");
-        // The foreground/background and focus bar must be *at* the
-        // OpenSSH input cursor, after the footer and before its live prompt.
-        view.see_prompt("\x1b[4A\r\x1b[48;2;29;44;52m\x1b[38;2;232;239;246m\x1b[K\x1b[38;2;121;229;192m▎  \x1b[38;2;232;239;246m");
-        view.prompt("Enter passphrase", &typed(PASSPHRASE));
-        view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
-        view.see("Signer enrolled");
+    let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
+    let set = home.join("key-sets").join(uuid::Uuid::new_v4().to_string());
+    let seed = |principal, policy: &Path, root: &Path| {
+        ix_signet::session::private_dir(root, ix_signet::ErrorLayer::Session).unwrap();
+        let key = common::software_key_at(&tool, principal, &root.join("fixture-key"));
+        let enrollment = ix_signet::enrollment::Enrollment::new(principal, vec![key]).unwrap();
+        common::write_policy(policy, &enrollment);
+        let plan = ix_signet::enrollment::EnrollmentRoute::new(SignerMode::Software)
+            .plan(principal)
+            .unwrap();
+        ix_signet::workflow::begin_enrollment(
+            &root.join("sessions"),
+            &tool,
+            &plan,
+            &ix_signet::identity::LocalPolicy::new(&root.join("unused-policy")),
+            None,
+        )
+        .unwrap();
     };
-    enroll(&mut view, "first");
+    seed("first", &home.join("policy"), &home);
+    seed("second", &set.join("policy"), &set);
+    let mut view = ViewDriver::in_color(SIGNET, &home, &[]);
+    view.see("Configured as");
     let original = snapshot(&home);
     view.send("m");
     let listing = view.see("Register a new key set");
@@ -743,13 +732,10 @@ fn add_cancel_and_switch_preserve_both_signers() {
         .lines()
         .take(6)
         .any(|line| line.contains("Register a new key set")));
-    view.send("j\r");
+    view.send("jj\r");
     view.step("Signing method", ESCAPE);
     view.see("Configured as");
     assert_eq!(original, snapshot(&home));
-    view.send("m");
-    view.step("Register a new key set", "j\r");
-    enroll(&mut view, "second");
     view.send("m");
     view.step("Default · first", ENTER);
     let details = view.see("Use this key set");

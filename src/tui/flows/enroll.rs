@@ -182,7 +182,7 @@ impl Draft for Setup {
         let hint = match selected.mode {
             SignerMode::LinuxFingerprint => "Scan your enrolled finger for each TPM signature. The verifier sees an ECDSA signature, not a biometric result.",
             SignerMode::WindowsHello => "Use your PIN, face or fingerprint in Windows Hello. Signet never asks for your PIN.",
-            SignerMode::Software => "OpenSSH can protect the new key file with a passphrase.",
+            SignerMode::Software => "A file passphrase protects the new key.",
             SignerMode::YubikeyTouch => "Each signature needs a YubiKey touch.",
             SignerMode::YubikeyUv if selected.declared_class() == AuthenticatorClass::WindowsHelloTpm => {
                 "OpenSSH requires verification. Enter a Windows PIN only in Windows Hello, never in OpenSSH."
@@ -279,8 +279,7 @@ impl Draft for Setup {
         } else {
             "Keys to register".into()
         })];
-        // Show the primary first here, preserving the actual signing order in the plan.
-        for (label, route) in self.routes().into_iter().rev() {
+        for (label, route) in self.routes() {
             let Some(route) = route else {
                 rows.push(screens::status(
                     label,
@@ -389,13 +388,8 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         name: String::new(),
         native: Default::default(),
     };
-    let plan = loop {
-        view.edit(&mut draft)?;
-        let plan = draft.selected().plan(&draft.name)?;
-        if view.review(screens::enrollment_confirmation(&plan))? {
-            break plan;
-        }
-    };
+    view.edit(&mut draft)?;
+    let plan = draft.selected().plan(&draft.name)?;
     let native = if draft.selected().mode == SignerMode::MacosNative {
         let [handle, public, reference, fingerprint] = &draft.native;
         NativeImport::from_fields(
@@ -407,12 +401,19 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     } else {
         None
     };
-    let root = view.selected.sessions();
-    let policy = &view.selected.policy;
-    let mut session = view.progress("Checking the plan and creating its session…", || {
-        workflow::begin_enrollment(&root, &tool, &plan, policy, native.as_ref())
-    })?;
-    complete(view, &tool, &mut session)
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return super::super::registration::start(view, &tool, &plan, native.as_ref());
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (plan, native);
+        Err(crate::Error::new(
+            crate::ErrorCode::Unqualified,
+            crate::ErrorLayer::Tool,
+            "Integrated registration is unavailable for this terminal",
+        )
+        .into())
+    }
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Keyboard-driven local workflow; OpenSSH exclusively owns secret prompts. A
+//! Keyboard-driven local workflow. A
 //! driver of the core, split into the terminal machine, the terminal owner, the
 //! views and one flow per menu action.
 use std::path::Path;
@@ -20,6 +20,8 @@ pub use git_approval::sign_git_approval;
 pub(crate) mod host;
 mod machine;
 mod owner;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod registration;
 mod screens;
 mod signet_art;
 mod signet_asset;
@@ -269,7 +271,7 @@ mod tests {
                 "mixed-pair" => std::fs::write(&allowed, b"other-publication-bytes").unwrap(),
                 "symlink" => {
                     std::fs::remove_file(&metadata).unwrap();
-                    #[cfg(unix)]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     std::os::unix::fs::symlink(home.path().join("absent"), &metadata).unwrap();
                 }
                 _ => unreachable!(),
