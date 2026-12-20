@@ -464,6 +464,7 @@ dependencies = [
  "base64",
  "ciborium",
  "ix-trace-rs",
+ "libc",
  "p256",
  "rustix",
  "serde",

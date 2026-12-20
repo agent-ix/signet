@@ -8,8 +8,7 @@ description: Manual qualification of an installed Signet registration package an
 Use this procedure on a host and installation whose package owner has qualified
 the worker, linked OpenSSH FIDO provider, libfido2, loader and process supervision
 together. The integrated route invokes the linked provider in its scoped worker.
-Use a
-spare device and a disposable Signet home throughout. A registration can change
+Use a spare device and a disposable Signet home throughout. A registration can change
 device state even when no local policy is published. Obtain the qualification
 descriptor and expected artifact identities from the package owner. Record the
 Signet revision, package identity, OpenSSH release and path, host OS and build,
@@ -21,6 +20,15 @@ inside the disposable directory. Keep the test home, verifier directory,
 requests, responses and public evidence local. Record public screen observations
 and fingerprints only. Keep the file passphrases and device PIN out of captures,
 command lines and notes.
+
+After setting `qualified_signet` and `qualified_keygen` to the absolute paths
+from the installed package, start the walkthrough with:
+
+```sh
+signet_qualification_root="$(mktemp -d)"
+"$qualified_signet" --home "$signet_qualification_root/home" \
+  --policy "$signet_qualification_root/policy" --keygen "$qualified_keygen"
+```
 
 ## Register and publish
 

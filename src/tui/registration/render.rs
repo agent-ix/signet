@@ -74,7 +74,7 @@ impl Action {
         }
     }
 
-    fn controls(self, archivable: bool) -> &'static [(&'static str, &'static str)] {
+    fn controls(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Review | Self::Resume => &[("Enter", "Continue"), ("Esc", "Back")],
             Self::Publish => &[("Enter", "Publish"), ("Esc", "Back")],
@@ -84,8 +84,7 @@ impl Action {
                 ("A", "Archive"),
                 ("Esc", "Back"),
             ],
-            Self::Recovery if archivable => &[("R", "Inspect"), ("A", "Archive"), ("Esc", "Back")],
-            Self::Recovery => &[("R", "Inspect"), ("Esc", "Back")],
+            Self::Recovery => &[("R", "Inspect"), ("A", "Archive"), ("Esc", "Back")],
             Self::Registered | Self::Archived => &[("Enter", "Done"), ("Esc", "Back")],
             Self::PinReady => &[("F2", "Enter PIN"), ("Esc", "Cancel")],
             Self::FilePassphrase | Self::ConfirmPassphrase | Self::Pin => {
@@ -276,11 +275,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
     }
 
     let help = Rect::new(area.x + 1, area.y + help_row, area.width - 2, help_height);
-    let (copy, style) = page
-        .warning
-        .map_or((page.action.guidance(), palette.panel()), |warning| {
-            (warning, palette.band(Tone::Caution))
-        });
+    let guidance = if page.action == Action::Review
+        && matches!(
+            page.plan.keys().primary().mode(),
+            SignerMode::YubikeyTouch | SignerMode::YubikeyUv | SignerMode::YubikeyNoTouch
+        ) {
+        "Connect your YubiKey before continuing."
+    } else {
+        page.action.guidance()
+    };
+    let (copy, style) = page.warning.map_or((guidance, palette.panel()), |warning| {
+        (warning, palette.band(Tone::Caution))
+    });
     let vertical = u16::from(!compact);
     let padding = Padding::new(1, 1, vertical, vertical);
     let block = palette.block(String::new()).padding(padding).style(style);
@@ -289,7 +295,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         help,
     );
 
-    let actions = page.action.controls(page.action == Action::Recovery);
+    let actions = page.action.controls();
     let mut footer = Vec::new();
     for (key, label) in actions {
         footer.extend([
