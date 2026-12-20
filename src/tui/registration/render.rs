@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use super::super::host::{Usb, UsbStatus};
-use super::super::view::{footer_surface, key_lines, safe_text, usb_badge, Palette, Tone};
+use super::super::view::{footer_surface, safe_text, usb_badge, Palette, Tone};
 use crate::authenticator::AuthenticatorClass;
 use crate::enrollment::{EnrollmentPlan, PublicKey};
 use crate::keys::{KeyChoice, KeyRole, SignerMode, Tier};
@@ -303,11 +303,6 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         );
     }
 
-    let shelf = footer_surface(
-        frame,
-        Rect::new(area.x + 1, area.y + help_row, area.width - 2, footer_height),
-        &palette,
-    );
     let actions = page.action.controls();
     let mut keys = actions.to_vec();
     if page.mask.is_none()
@@ -324,16 +319,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
     {
         keys.push(("F3", "Details"));
     }
-    let key_rows = if keys.is_empty() {
-        Vec::new()
-    } else {
-        key_lines(shelf.width, keys, &palette)
-    };
-    let key_height = u16::try_from(key_rows.len()).unwrap_or(0);
-    let key_top = shelf.bottom() - 1 - key_height;
-    frame.render_widget(
-        Paragraph::new(key_rows),
-        Rect::new(shelf.x, key_top, shelf.width, key_height),
+    let shelf = footer_surface(
+        frame,
+        Rect::new(area.x + 1, area.y + help_row, area.width - 2, footer_height),
+        &palette,
+        keys,
     );
     let guidance = match (page.action, page.usb) {
         (Action::Review | Action::Resume, Some(UsbStatus::Observed(Usb::Absent))) => {
@@ -352,13 +342,10 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         None => Paragraph::new(guidance),
     }
     .wrap(Wrap { trim: true });
-    let available = key_top - shelf.y;
+    let available = shelf.height;
     let rows = u16::try_from(help.line_count(shelf.width))
         .unwrap_or(u16::MAX)
         .min(available);
-    let gap = u16::from(key_height > 0 && available > rows);
-    frame.render_widget(
-        help,
-        Rect::new(shelf.x, key_top - gap - rows, shelf.width, rows),
-    );
+    let gap = (available - rows) / 2;
+    frame.render_widget(help, Rect::new(shelf.x, shelf.y + gap, shelf.width, rows));
 }

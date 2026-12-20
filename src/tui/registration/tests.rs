@@ -113,14 +113,18 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
         assert!(device
             .iter()
             .any(|row| row.starts_with("   Touch your YubiKey if it flashes.")));
-        assert!(device[usize::from(height - 1)].trim().is_empty());
+        assert!(device[usize::from(height - 1)].contains("Esc  Cancel"));
         assert!(!device.iter().any(|row| row.contains(['┌', '└', '│'])));
         let help = device
             .iter()
             .position(|line| line.contains("Touch your"))
             .unwrap() as u16;
         let buffer = term.backend().buffer();
-        assert_eq!(buffer[(1, help)].bg, buffer[(1, height - 1)].bg);
+        if color {
+            assert_eq!(buffer[(1, help)].bg, Color::Rgb(10, 16, 23));
+            assert_eq!(buffer[(4, height - 1)].bg, Color::Rgb(16, 22, 29));
+            assert_eq!(buffer[(4, height - 1)].fg, Color::Rgb(140, 201, 211));
+        }
         if !color {
             assert!(buffer
                 .content()

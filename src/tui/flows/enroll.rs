@@ -166,6 +166,10 @@ impl Draft for Setup {
         "Next →"
     }
     #[implements("FR-007-AC-5")]
+    fn submit_button(&self) -> bool {
+        true
+    }
+    #[implements("FR-007-AC-5")]
     fn submit_hint(&self) -> &'static str {
         "Review your choices before registering."
     }
@@ -619,7 +623,7 @@ mod tests {
                     "Post-quantum",
                     "Primary key type",
                     "Signer name",
-                    "Next →",
+                    "[ Next → ]",
                     if width >= 80 {
                         "SOURCE"
                     } else {
@@ -628,13 +632,25 @@ mod tests {
                 ]
                 .map(row);
                 assert_eq!(positions, *initial.get_or_insert(positions));
+                assert!(rows[0].contains("🪐") && rows[0].contains("S I G N E T"));
+                assert_eq!(buffer[(4, 0)].fg, Color::Indexed(75));
+                assert_eq!(buffer[(1, 0)].fg, Color::Indexed(117));
+                if hint == "Review your choices" {
+                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(25, 51, 47));
+                } else {
+                    assert_eq!(buffer[(3, positions[4])].fg, Color::Indexed(78));
+                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(23, 32, 40));
+                }
                 assert!(row(hint) > positions[5]);
                 assert_eq!(row("YubiKey connected"), 1);
-                assert!((height - 3..height - 1).contains(&row("Esc  Home")));
-                assert!(rows[usize::from(height - 1)].trim().is_empty());
+                assert_eq!(row("Esc  Home"), height - 1);
                 assert!(!rows[row(hint) as usize].contains(['╭', '│', '╰']));
-                assert_eq!(buffer[(1, row(hint))].bg, buffer[(1, height - 1)].bg);
-                assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(24, 37, 51));
+                assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(10, 16, 23));
+                assert_eq!(buffer[(4, height - 1)].bg, Color::Rgb(16, 22, 29));
+                assert!(buffer
+                    .content()
+                    .iter()
+                    .all(|cell| cell.bg != Color::Rgb(121, 229, 192)));
                 assert!(!rows.join("").contains("Both keys must sign"));
                 if width >= 80 {
                     let compatibility = row("Compatibility");
@@ -722,7 +738,9 @@ mod tests {
             let frame = terminal.backend().buffer();
             assert!(frame.content()[11 * 48..]
                 .iter()
-                .all(|cell| cell.symbol() == " "));
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("Esc  Home"));
             frames.push(
                 frame.content()[7 * 48..8 * 48]
                     .iter()
