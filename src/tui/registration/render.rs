@@ -124,7 +124,7 @@ fn source(key: &KeyChoice) -> &'static str {
 fn tier(key: &KeyChoice, wide: bool) -> &'static str {
     match (key.key_type().tier(), wide) {
         (Tier::PostQuantumDual, true) => "Post-quantum hybrid",
-        (Tier::PostQuantumDual, false) => "PQ hybrid",
+        (Tier::PostQuantumDual, false) => "Hybrid",
         (Tier::Classical256, true) => "Classical 256",
         (Tier::Classical384, true) => "Classical 384",
         (Tier::Classical256, false) => "C256",
@@ -281,7 +281,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         .map_or((page.action.guidance(), palette.panel()), |warning| {
             (warning, palette.band(Tone::Caution))
         });
-    let padding = Padding::new(1, 1, 0, 0);
+    let vertical = u16::from(!compact);
+    let padding = Padding::new(1, 1, vertical, vertical);
     let block = palette.block(String::new()).padding(padding).style(style);
     frame.render_widget(
         Paragraph::new(copy).block(block).wrap(Wrap { trim: true }),

@@ -78,18 +78,33 @@ pub(super) fn status(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         if entries.is_empty() && registrations.is_empty() {
             return Ok(no_saved_sessions());
         }
-        let options = entries
+        let mut options: Vec<_> = entries
             .iter()
             .map(|entry| (session_label(entry), (false, entry.session_id)))
-            .chain(registrations.into_iter().map(|saved| {
-                (
-                    format!("Registration · {}", saved.plan.principal()),
-                    (true, saved.id),
-                )
-            }))
             .collect();
-        let (integrated, id) =
-            view.pick_from(ScreenKind::Choice, title, session_notes(&entries), options)?;
+        let mut notes = session_notes(&entries);
+        for (id, registration) in registrations {
+            let short = id.to_string();
+            let short = short.get(..8).unwrap_or(&short);
+            match registration {
+                Ok(saved) => options.push((
+                    format!("Registration · {} · {short}", saved.plan.principal()),
+                    (true, saved.id),
+                )),
+                Err(error) => notes.push(screens::error_section(
+                    &format!("Registration {short}"),
+                    &error,
+                )),
+            }
+        }
+        if options.is_empty() {
+            return Ok(Screen::new(
+                ScreenKind::Session,
+                "Saved registrations",
+                notes,
+            ));
+        }
+        let (integrated, id) = view.pick_from(ScreenKind::Choice, title, notes, options)?;
         if integrated {
             return super::super::registration::resume(view, id);
         }

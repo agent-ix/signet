@@ -401,6 +401,10 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     } else {
         None
     };
+    #[cfg(all(test, target_os = "linux"))]
+    if super::super::host::SIMULATED.get().is_some() {
+        return provision_platform_fixture(view, &tool, &plan, native.as_ref());
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return super::super::registration::start(view, &tool, &plan, native.as_ref());
 
@@ -414,6 +418,29 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         )
         .into())
     }
+}
+
+// The Docker platform story children use the legacy provider harness to
+// provision a v2 fixture before exercising native signing and recovery.
+#[cfg(all(test, target_os = "linux"))]
+fn provision_platform_fixture(
+    view: &mut View<'_, '_>,
+    tool: &OpenSsh,
+    plan: &crate::enrollment::EnrollmentPlan,
+    native: Option<&NativeImport<'_>>,
+) -> FlowResult<Screen> {
+    view.confirm(Screen::choice(
+        super::ScreenKind::Confirm,
+        "Review signer setup",
+        plan.statement().into_iter().map(Section::Text).collect(),
+        &["Continue to OpenSSH", "Back"],
+    ))?;
+    let root = view.selected.sessions();
+    let policy = &view.selected.policy;
+    let mut session = view.progress("Preparing the platform fixture…", || {
+        workflow::begin_enrollment(&root, tool, plan, policy, native)
+    })?;
+    complete(view, tool, &mut session)
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.

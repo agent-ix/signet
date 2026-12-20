@@ -34,6 +34,15 @@ fn fixture() -> RegistrationSummary {
 #[trace("FR-007-AC-26", "FR-007-AC-27")]
 fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
     let summary = fixture();
+    let companion = *summary.plan.keys().companion().unwrap();
+    let recorded = [PublicKey {
+        role: companion.role(),
+        mode: companion.mode(),
+        key_type: companion.key_type(),
+        declared_class: companion.declared_class(),
+        fingerprint: "SHA256:companion-fixture".into(),
+        allowed_signers_line: String::new(),
+    }];
     for (width, height, color) in [(100, 32, true), (48, 12, false)] {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         let snapshot = |term: &Terminal<TestBackend>| {
@@ -50,7 +59,7 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
                     frame,
                     &Page {
                         plan: &summary.plan,
-                        recorded: &[],
+                        recorded: &recorded,
                         destination: "/example/signet/policy",
                         observation: None,
                         action,
@@ -70,6 +79,14 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
         assert!(masked[0].contains("Register signer  attest"));
         assert!(masked[2].contains("Companion"));
         assert!(masked[2].contains("mldsa44-ed25519"));
+        assert!(
+            masked[2].contains("✓")
+                && masked[2].contains(if color {
+                    "Post-quantum hybrid"
+                } else {
+                    "Hybrid"
+                })
+        );
         assert!(masked[3].contains("Primary"));
         assert!(masked[3].contains("YubiKey"));
         let editor = masked
@@ -88,7 +105,8 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
             .iter()
             .any(|row| row.contains("│ Touch your YubiKey if it flashes.")));
         assert!(!device.iter().any(|row| row.contains('•')));
-        assert!(!device.iter().any(|row| row.contains('✓')));
+        assert!(device[2].contains("✓"));
+        assert!(device[3].contains("›") && !device[3].contains("✓"));
         println!(
             "Mask {width}×{height}\n{}\nDevice {width}×{height}\n{}",
             masked.join("\n"),

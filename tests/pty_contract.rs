@@ -734,3 +734,82 @@ fn qualified_registration_package_tui() {
 #[cfg(target_os = "linux")]
 #[path = "common/view.rs"]
 mod registration_view;
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the isolated simulated registration package"]
+#[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
+fn simulated_registration_package_tui() {
+    use self::registration_view::{ViewDriver, ENTER, ESCAPE};
+    const SIGNET: &str = "/opt/signet-registration/signet";
+    const KEYGEN: &str = "/opt/signet-registration/openssh/bin/ssh-keygen";
+    const SIMULATED_GESTURE: &str = "/tmp/signet-registration-device";
+    const F2: &str = "\x1bOQ";
+    const TOUCH: &str = "Touch your YubiKey if it flashes.";
+    assert!(!Path::new(SIMULATED_GESTURE).exists());
+
+    let temporary = tempfile::tempdir().unwrap();
+    let secret = format!("{PASSPHRASE}{ENTER}");
+    for (name, gesture, pin, finish) in [
+        ("attest", b't', "321", "Publish signer"),
+        (
+            "denied",
+            b'd',
+            "",
+            "The security key didn’t complete registration.",
+        ),
+        ("wrong", b't', "123", "The security key rejected the PIN."),
+    ] {
+        let home = temporary.path().join(name);
+        let mut view = ViewDriver::launch_at(SIGNET, &home, &["--keygen", KEYGEN], 32, 100);
+        view.step("Not configured", ENTER);
+        view.step("Signing method", &format!("\x1b[C\r\x1b[C\r\r{name}\r\r"));
+        let plan = view.see("Review registration");
+        assert!(plan.contains("Companion") && plan.contains("Primary"));
+        view.send(ENTER);
+        view.step("File passphrase", &secret);
+        view.step("Confirm file passphrase", &secret);
+        view.see_when("the recorded companion and primary passphrase", |screen| {
+            screen.contains("File passphrase") && screen.contains("✓  Companion")
+        });
+        view.send(&secret);
+        view.step("Confirm file passphrase", &secret);
+        view.step(TOUCH, "queued-at-touch\r\x1b[200~pasted-at-touch\x1b[201~");
+        std::fs::write(SIMULATED_GESTURE, [gesture]).unwrap();
+
+        if !pin.is_empty() {
+            view.step("Enter PIN", "\rignored-before-pin\r");
+            std::fs::remove_file(SIMULATED_GESTURE).unwrap();
+            view.send(&format!("{F2}queued-after-activation\r"));
+            let started = view.see("Enter the PIN for this key.");
+            assert!(!started.contains('•'));
+            view.send(&format!("\x1b[200~pasted-into-pin\x1b[201~{pin}{ENTER}"));
+            view.step(TOUCH, "queued-on-second-call\r");
+            std::fs::write(SIMULATED_GESTURE, [gesture]).unwrap();
+        }
+        let shown = view.see(finish);
+        assert!(shown.contains("✓  Companion"));
+        assert_eq!(shown.contains("✓  Primary"), name == "attest");
+        assert!(!home.join("policy/enrollment.json").exists());
+        std::fs::remove_file(SIMULATED_GESTURE).unwrap();
+
+        if name == "attest" {
+            view.send(ENTER);
+            let report = view.see("Registered");
+            let enrollment =
+                workflow::signer_enrollment(&LocalPolicy::new(&home.join("policy"))).unwrap();
+            let keys: Vec<_> = enrollment.keys().iter().collect();
+            assert_eq!(keys.len(), 2);
+            assert!(report.contains(&keys[0].fingerprint));
+            view.send(ENTER);
+            view.step("Configured as", ESCAPE);
+        } else {
+            view.send(ESCAPE);
+            view.step("Not configured", ESCAPE);
+        }
+        assert!(!view.emitted(PASSPHRASE));
+        assert!(!view.emitted("queued-"));
+        assert!(!view.emitted("pasted-"));
+        assert!(view.ended());
+    }
+}

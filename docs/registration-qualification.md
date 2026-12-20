@@ -6,7 +6,9 @@ description: Manual qualification of an installed Signet registration package an
 # Qualify integrated registration with a spare security key
 
 Use this procedure on a host and installation whose package owner has qualified
-the worker, provider, helper, loader and process supervision together. Use a
+the worker, linked OpenSSH FIDO provider, libfido2, loader and process supervision
+together. The integrated route invokes the linked provider in its scoped worker.
+Use a
 spare device and a disposable Signet home throughout. A registration can change
 device state even when no local policy is published. Obtain the qualification
 descriptor and expected artifact identities from the package owner. Record the

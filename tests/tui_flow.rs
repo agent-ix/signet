@@ -737,6 +737,10 @@ fn add_cancel_and_switch_preserve_both_signers() {
     view.see("Configured as");
     assert_eq!(original, snapshot(&home));
     view.send("m");
+    view.step("Active · Default", "j\r");
+    view.step("Use this key set", ENTER);
+    assert!(view.see("Configured as").contains("second"));
+    view.send("m");
     view.step("Default · first", ENTER);
     let details = view.see("Use this key set");
     assert!(details.contains("SHA256:"), "{details}");
