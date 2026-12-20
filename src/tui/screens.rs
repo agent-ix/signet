@@ -90,7 +90,7 @@ pub(super) fn overview(policy: &LocalPolicy) -> (Screen, MenuAction) {
             view(
                 "Configured as",
                 principal,
-                "Create a request for this configured signer.",
+                "Create a request or press M to manage your keys.",
             ),
             MenuAction::CreateRequest,
         ),
@@ -437,37 +437,115 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
     screen
 }
 
-/// Static handoff. Leave room for the child's own prompts and retries.
-#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6")]
+/// Public presentation facts only. OpenSSH owns all credential input.
+pub(super) struct KeyStep {
+    pub mode: SignerMode,
+    pub number: usize,
+    pub count: usize,
+    pub enrolling: bool,
+}
+
+impl KeyStep {
+    #[implements("FR-007-AC-4", "FR-007-AC-18")]
+    pub(super) fn instruction(&self) -> &'static str {
+        use SignerMode::*;
+        match self.mode {
+            Software if self.enrolling => {
+                "Choose a passphrase to protect this key. Enter it twice."
+            }
+            Software => "Unlock this key with the passphrase you chose during setup.",
+            YubikeyTouch | YubikeyUv | YubikeyNoTouch if self.enrolling => {
+                "Use the device PIN if asked. Touch when prompted. A passphrase locks the local file."
+            }
+            YubikeyTouch => "Unlock the key file if prompted. Touch the flashing sensor to confirm presence.",
+            YubikeyUv => {
+                "Verify with your device PIN or biometric. Touch the sensor when it flashes."
+            }
+            YubikeyNoTouch => "This key can sign without a touch. Unlock the local file if asked.",
+            MacosNative => "Use the macOS prompt to authorize this key.",
+            WindowsHello | LinuxFingerprint => {
+                crate::native::instruction(self.mode).unwrap_or_default()
+            }
+        }
+    }
+
+    #[implements("FR-007-AC-18")]
+    fn title(&self) -> &'static str {
+        use SignerMode::*;
+        match self.mode {
+            Software if self.enrolling => "Protect your key",
+            Software if self.count > 1 => "Unlock companion key",
+            Software => "Unlock signing key",
+            MacosNative => "Authorize on this Mac",
+            WindowsHello => "Windows Hello",
+            LinuxFingerprint => "Verify your fingerprint",
+            _ if self.enrolling => "Register security key",
+            YubikeyTouch => "Touch your security key",
+            YubikeyUv => "Verify on your security key",
+            YubikeyNoTouch => "Use your security key",
+        }
+    }
+}
+
+/// Paint the prompt surface before the child starts. Keep the inherited TTY
+/// unfiltered, including wrapped prompts and retries. No input or output proxy.
+#[implements("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-6", "FR-007-AC-18")]
 pub(super) fn prompt(
     heading: &str,
     exact: Option<&str>,
     color: bool,
-    mode: SignerMode,
+    step: &KeyStep,
 ) -> crate::Result<()> {
-    use crossterm::style::{Color, Stylize};
     use std::io::{self, Write};
     let write = || -> io::Result<()> {
         let mut output = io::stdout().lock();
+        let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+        let band = |s: &str| {
+            if color {
+                format!("{s}\x1b[K")
+            } else {
+                String::new()
+            }
+        };
+        let reset = if color { "\x1b[0m" } else { "" };
+        let bar = band("\x1b[48;2;23;32;40m\x1b[38;2;188;206;224m");
+        let accent = band("\x1b[48;2;25;51;47m\x1b[38;2;121;229;192m");
+        let hint = band("\x1b[48;2;24;37;51m\x1b[38;2;189;215;239m");
         if let Some(request) = exact {
+            writeln!(output, "{bar} EXACT REQUEST{reset}")?;
             writeln!(output, "{request}")?;
         }
-        if !mode.platform_key() {
-            writeln!(
-                output,
-                " A passphrase protects the file. A PIN or biometric verifies you."
-            )?;
-            writeln!(
-                output,
-                " Touch confirms presence. OpenSSH hides typed secrets.\n"
-            )?;
+        let compact = width < 72 || height < 18;
+        if !compact {
+            writeln!(output)?;
         }
-        // A full request can scroll a small terminal. Keep the key and action
-        // next to the child prompt, after all variable-length content.
-        if color {
-            writeln!(output, " {}\n", heading.with(Color::AnsiValue(117)).bold())?;
-        } else {
-            writeln!(output, " {heading}\n")?;
+        writeln!(output, "{bar} {heading}{reset}")?;
+        writeln!(
+            output,
+            "{accent} ›  {} / {}    {}{reset}",
+            step.number,
+            step.count,
+            step.title()
+        )?;
+        writeln!(output, "{hint} {}{reset}", step.instruction())?;
+        if !step.mode.platform_key() {
+            writeln!(output, "{hint} OpenSSH hides typed secrets.{reset}")?;
+            if color {
+                // Reserve space below the cursor without scroll regions, so a
+                // retry or resize cannot trap the child inside a clipped box.
+                let input = band("\x1b[48;2;29;44;52m\x1b[38;2;232;239;246m");
+                if compact {
+                    write!(output, "{input}  ")?;
+                } else {
+                    // Static footer below the input. Leave the entire terminal
+                    // available for OpenSSH diagnostics and additional prompts.
+                    writeln!(output, "{input}")?;
+                    writeln!(output, "{input}")?;
+                    writeln!(output, "{input}")?;
+                    writeln!(output, "{input}")?;
+                    write!(output, "{bar} Ctrl+C  Cancel{reset}\x1b[4A\r{input}  ")?;
+                }
+            }
         }
         output.flush()
     };
@@ -713,24 +791,42 @@ pub(super) fn signing_confirmation(text: &str) -> Screen {
         vec![
             Section::Heading("EXACT REQUEST".into()),
             Section::ExactText(text.into()),
-            Section::Note("OpenSSH hides typed input. Touch is a separate physical action.".into()),
         ],
         &["Sign this exact request", "Back"],
     )
 }
 
 const HANDOFF_NOTE: &str =
-    "OpenSSH will own the terminal. Its file-passphrase and FIDO PIN prompts do not echo. \
-     Touch is a separate physical action.";
+    "A passphrase locks the local key file. Use your device PIN only at a PIN prompt.";
 
 /// What the operator confirms before any key of the plan is created.
 #[implements("FR-005-AC-17", "FR-007-AC-5", "FR-018-AC-2")]
 pub(super) fn enrollment_confirmation(plan: &EnrollmentPlan) -> Screen {
     let mut sections = vec![field("Signer name", plan.principal())];
-    sections.extend(plan.statement().into_iter().map(Section::Text));
+    for key in plan.keys().iter() {
+        sections.push(Section::Heading(format!("{:?} key", key.role())));
+        sections.push(field("Method", key.mode().as_str().replace('_', " ")));
+        sections.push(field(
+            "Declared class",
+            key.declared_class().as_str().replace('_', " "),
+        ));
+        sections.push(Section::Text(format!(
+            "  key type {}, tier {}",
+            key.key_type().keygen_name(),
+            key.key_type().tier().as_str().replace('_', " ")
+        )));
+    }
+    // Retain platform-specific qualification and companion disclosures.
+    sections.extend(
+        plan.statement()
+            .into_iter()
+            .skip(plan.keys().iter().count())
+            .map(Section::Note),
+    );
     let note=match plan.keys().primary().mode() {
         SignerMode::LinuxFingerprint=>"Protect the companion with an OpenSSH passphrase first. Then scan your finger. The signature proves use of the enrolled key only.",
         SignerMode::WindowsHello=>"Protect the companion with an OpenSSH passphrase first. Then approve in Windows Hello with your PIN, face or fingerprint.",
+        SignerMode::Software=>"Choose a passphrase to protect the new key file.",
         _=>HANDOFF_NOTE,
     };
     sections.push(Section::Note(note.into()));

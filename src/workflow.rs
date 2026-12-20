@@ -25,6 +25,8 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 mod enroll;
 pub(crate) mod guards;
+#[cfg(feature = "cli")]
+pub(crate) mod key_sets;
 mod offer;
 mod output;
 mod platform;
@@ -314,16 +316,22 @@ impl SessionSummary {
 /// Provider for the current step's prompt. Admission is checked again at dispatch.
 #[cfg(feature = "cli")]
 #[implements("FR-007-AC-4", "FR-018-AC-2", "FR-018-AC-15")]
-pub(crate) fn prompt_mode(session: &Checkpoint) -> Result<SignerMode> {
+pub(crate) fn prompt_step(session: &Checkpoint) -> Result<(SignerMode, usize, usize)> {
     match &session.record().work {
-        Work::Sign(work) => work
-            .current()
-            .and_then(|i| work.enrollment.keys().iter().nth(i))
-            .map(|key| key.public.mode),
-        Work::Enroll(work) => work
-            .current()
-            .and_then(|i| work.steps.get(i))
-            .map(|step| step.mode),
+        Work::Sign(work) => work.current().and_then(|i| {
+            work.enrollment.keys().iter().nth(i).map(|key| {
+                (
+                    key.public.mode,
+                    i + 1,
+                    work.enrollment.keys().iter().count(),
+                )
+            })
+        }),
+        Work::Enroll(work) => work.current().and_then(|i| {
+            work.steps
+                .get(i)
+                .map(|step| (step.mode, i + 1, work.steps.len()))
+        }),
     }
     .ok_or_else(|| {
         crate::Error::new(

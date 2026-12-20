@@ -65,7 +65,17 @@ const DETAILS: &str = "\x1bOQ";
 fn menu(view: &mut ViewDriver, entry: &str) {
     let screen = view.see("ACTIVITY");
     let actions = [
-        ENROLL, CREATE, SIGN, VERIFY, STATUS, EXPORT, TRUST, SHARE, SUPPORT, "Exit",
+        ENROLL,
+        CREATE,
+        SIGN,
+        VERIFY,
+        STATUS,
+        EXPORT,
+        TRUST,
+        SHARE,
+        SUPPORT,
+        "Manage keys",
+        "Exit",
     ];
     let mut rows = Vec::new();
     let mut current = None;

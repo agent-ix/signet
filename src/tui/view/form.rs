@@ -321,7 +321,7 @@ impl Editor {
         if let Some(issue) = &self.error {
             summary.insert(0, screens::status("Check", issue, Tone::Negative));
         } else if let Some(field) = fields.get(self.focus) {
-            summary.insert(0, Section::Text(field.hint.into()));
+            summary.insert(0, Section::Note(field.hint.into()));
         }
         details(frame, description, &summary, &palette, app.scroll);
         let mut keys = vec![("↑↓", "Move")];

@@ -253,7 +253,7 @@ fn public_input_and_choice_reducer_keeps_focus_visible_and_supports_back() {
         assert!(buffer
             .content()
             .iter()
-            .any(|c| c.symbol() == "f" && c.bg == Color::Indexed(75)));
+            .any(|c| c.symbol() == "f" && c.bg == Color::Rgb(25, 51, 47)));
         assert_eq!(app.interact(KeyCode::Enter), Interaction::Submit);
         assert_eq!(app.interact(KeyCode::Esc), Interaction::Back);
     }
@@ -470,7 +470,7 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
         !buffer.content().iter().any(|c| c.fg == Color::Indexed(167)),
         "free text selected an error tone"
     );
-    for background in [Color::Indexed(75), Color::Indexed(117)] {
+    for background in [Color::Rgb(25, 51, 47), Color::Rgb(121, 229, 192)] {
         let cells: Vec<_> = buffer
             .content()
             .iter()
@@ -668,4 +668,50 @@ fn svg(buffer: &Buffer) -> String {
     }
     output.push_str("</g></svg>");
     output
+}
+
+#[test]
+#[trace("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-18")]
+fn signing_progress_and_help_are_distinct_from_the_exact_request() {
+    let app = Dashboard {
+        color: true,
+        screen: Screen::choice(
+            ScreenKind::Confirm,
+            "Review the exact request",
+            vec![
+                Section::SigningStep {
+                    current: 2,
+                    total: 2,
+                },
+                Section::ExactText("Action: approve EA-244".into()),
+                Section::Note("Touch your key".into()),
+                Section::Status {
+                    label: "Device".into(),
+                    value: "Check connection".into(),
+                    tone: Tone::Caution,
+                },
+            ],
+            &["Sign this exact request", "Back"],
+        ),
+        ..Dashboard::default()
+    };
+    let wide = render(&app, 110, 30);
+    let visible = text(&wide);
+    for value in [
+        "✓ Companion key",
+        "◆ Primary key",
+        "Action: approve EA-244",
+        "Touch your key",
+        "Check connection",
+    ] {
+        assert!(visible.contains(value), "{value} missing in {visible}");
+    }
+    for background in [Color::Rgb(24, 37, 51), Color::Rgb(50, 41, 30)] {
+        assert!(wide.content().iter().any(|cell| cell.bg == background));
+    }
+    let narrow = text(&render(&app, 48, 12));
+    assert!(
+        narrow.contains("Action: approve EA-244") && narrow.contains("Sign this exact request")
+    );
+    assert!(!narrow.contains("◆ Primary key"));
 }

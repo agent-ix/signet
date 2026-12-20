@@ -707,3 +707,47 @@ fn a_file_swapped_under_the_confirmation_is_refused() {
     assert!(view.ended());
     assert!(!policy.exists());
 }
+
+#[test]
+#[trace("FR-007-AC-17", "FR-007-AC-18", "NFR-001-AC-2")]
+fn add_cancel_and_switch_preserve_both_signers() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = home_of(&directory);
+    let mut view = ViewDriver::in_color(SIGNET, &home, &[]);
+    view.step("Not configured", ENTER);
+    let enroll = |view: &mut ViewDriver, name: &str| {
+        view.step("Signing method", "\r\r");
+        view.step("Your public name", &format!("{name}\r\r"));
+        view.step("Continue to OpenSSH", ENTER);
+        view.see_prompt("Protect your key");
+        view.prompt("Enter passphrase", &typed(PASSPHRASE));
+        view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
+        view.see("Signer enrolled");
+    };
+    enroll(&mut view, "first");
+    let original = snapshot(&home);
+    view.send("m");
+    view.step("Register a new key set", "j\r");
+    view.step("Signing method", ESCAPE);
+    view.see("Configured as");
+    assert_eq!(original, snapshot(&home));
+    view.send("m");
+    view.step("Register a new key set", "j\r");
+    enroll(&mut view, "second");
+    view.send("m");
+    view.step("Default · first", ENTER);
+    let details = view.see("Use this key set");
+    assert!(details.contains("SHA256:"), "{details}");
+    view.step("Use this key set", ENTER);
+    assert!(view.see("Configured as").contains("first"));
+    view.send("m");
+    view.step("Active · Default", "j\r");
+    view.step("Use this key set", ENTER);
+    assert!(view.see("Configured as").contains("second"));
+    view.send(ESCAPE);
+    assert!(view.ended());
+    let mut reopened = ViewDriver::launch(SIGNET, &home, &[]);
+    assert!(reopened.see("Configured as").contains("first"));
+    reopened.send(ESCAPE);
+    assert!(reopened.ended());
+}

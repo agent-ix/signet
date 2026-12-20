@@ -77,23 +77,35 @@ pub(super) fn sign(
     loop {
         let text = workflow::signing_text(session)?;
         let summary = workflow::summary(session);
-        let mode = workflow::prompt_mode(session)?;
+        let (mode, number, count) = workflow::prompt_step(session)?;
+        let step = screens::KeyStep {
+            mode,
+            number,
+            count,
+            enrolling: false,
+        };
         let mut confirmation = screens::signing_confirmation(&text);
-        if let Some(message) = crate::native::instruction(mode) {
-            confirmation
-                .sections
-                .retain(|s| !matches!(s, Section::Note(_)));
-            confirmation.sections.push(Section::Note(message.into()));
-        }
+        confirmation
+            .sections
+            .push(Section::Note(step.instruction().into()));
         if let Some(role) = summary.role {
-            confirmation
-                .sections
-                .insert(0, field("Signing now", format!("{role:?} key")));
+            confirmation.sections.insert(
+                0,
+                screens::status(
+                    "Signing now",
+                    &format!("{role:?} key · Step {number} of {count}"),
+                    super::Tone::Neutral,
+                ),
+            );
         }
+        confirmation.sections.push(Section::SigningStep {
+            current: number,
+            total: count,
+        });
         view.confirm(confirmation)?;
         let heading = screens::prompt_heading("Sign request", &summary, mode);
         let attempt = view.owner.hand_off(|| {
-            screens::prompt(&heading, Some(&text), view.app.color, mode)?;
+            screens::prompt(&heading, Some(&text), view.app.color, &step)?;
             workflow::sign_step(session, tool, policy, OperatorAction::Unknown)
         })?;
         if attempt.reportable() {
@@ -105,7 +117,10 @@ pub(super) fn sign(
                         Some(error) => screens::error_section("Attempt", error),
                         None => Section::Text("Signature step completed.".into()),
                     },
-                    Section::Note("Your note cannot change the signature checks.".into()),
+                    Section::Note(
+                        "This note records what you did. Skip it to continue without a note."
+                            .into(),
+                    ),
                 ],
                 vec![
                     ("Skip note".to_owned(), OperatorAction::Unknown),

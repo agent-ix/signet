@@ -27,6 +27,18 @@ cargo build --locked -j 4
 ```
 
 The last command opens the guided interface on a local terminal.
+
+Press **M** on the dashboard to open **Manage keys**. Select a key set to
+check its public fingerprints, or choose **Register a new key set**. A new
+set has its own signing policy and saved sessions. Switching sets applies
+to this window. Restarting returns to your original policy, including an
+explicit `--policy`. All sets in the same home share receiver replay checks.
+
+During an OpenSSH step, the highlighted area shows which key is active.
+Type at the OpenSSH prompt. Passphrases and PINs stay invisible, including
+their length. Press **Ctrl+C** to interrupt an operation. If enrollment was
+interrupted, select that set in **Manage keys** and check **Saved sessions**.
+
 Choose **Check OpenSSH** to refresh the selected tool's version, resolved path, FIDO helper and signing options. USB presence comes from the operating system. Signet checks the key itself during enrollment.
 Press **F2** to see key types, provider diagnostics and unavailable actions. Press **F2** again to return.
 
