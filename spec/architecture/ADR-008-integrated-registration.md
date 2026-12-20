@@ -3,11 +3,11 @@ id: ADR-008
 title: Integrated terminal key registration
 type: ADR
 relationships:
-  - {target: 'ix://agent-ix/signet/FR-004', type: relates_to}
+  - {target: 'ix://agent-ix/signet/FR-004', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-005', type: relates_to}
-  - {target: 'ix://agent-ix/signet/FR-007', type: relates_to}
+  - {target: 'ix://agent-ix/signet/FR-007', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/FR-015', type: relates_to}
-  - {target: 'ix://agent-ix/signet/NFR-001', type: relates_to}
+  - {target: 'ix://agent-ix/signet/NFR-001', type: realizes_requirement}
   - {target: 'ix://agent-ix/signet/NFR-002', type: relates_to}
   - {target: 'ix://agent-ix/signet/signet_enrollment_machine', type: relates_to}
 ---
