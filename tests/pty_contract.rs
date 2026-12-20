@@ -673,10 +673,45 @@ fn qualified_registration_package_tui() {
     const KEYGEN: &str = "/opt/signet-registration/openssh/bin/ssh-keygen";
     const RIGHT: &str = "\x1b[C";
 
+    qualified_software_registration(SIGNET, KEYGEN);
+    let temporary = tempfile::tempdir().unwrap();
+    let hardware = temporary.path().join("hardware-home");
+    let mut view = ViewDriver::launch_at(SIGNET, &hardware, &["--keygen", KEYGEN], 32, 100);
+    view.step("Not configured", ENTER);
+    view.step("Signing method", &format!("{RIGHT}\r\r\rdevice\r\r"));
+    view.step("Review registration", ENTER);
+    let secret = format!("{PASSPHRASE}{ENTER}");
+    view.step("File passphrase", &secret);
+    view.step("Confirm file passphrase", &secret);
+    view.see_prompt("Touch your YubiKey if it flashes.");
+    let failure = view.see_when("stopped or retained hardware registration", |screen| {
+        screen.contains("Registration needs attention") || screen.contains("Stopping registration…")
+    });
+    assert!(!failure.contains('✓'));
+    assert!(!hardware.join("policy/enrollment.json").exists());
+    assert!(!view.emitted(PASSPHRASE));
+    view.send(ESCAPE);
+    view.step("Not configured", ESCAPE);
+    assert!(view.ended());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the installed qualification package on /Volumes/Signet-Registration"]
+#[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
+fn macos_qualified_software_registration_tui() {
+    qualified_software_registration(
+        "/Volumes/Signet-Registration/signet",
+        "/Volumes/Signet-Registration/openssh/bin/ssh-keygen",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn qualified_software_registration(binary: &str, keygen: &str) {
+    use view::{ViewDriver, ENTER, ESCAPE};
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().join("home");
-    let args = ["--keygen", KEYGEN];
-    let mut view = ViewDriver::launch_at(SIGNET, &home, &args, 32, 100);
+    let mut view = ViewDriver::launch_at(binary, &home, &["--keygen", keygen], 32, 100);
     view.step("Not configured", ENTER);
     view.step("Signing method", "\r\rfirst\r\r");
     view.see("Review registration");
@@ -715,24 +750,6 @@ fn qualified_registration_package_tui() {
     view.send(ESCAPE);
     view.see("Configured as");
     view.send(ESCAPE);
-    assert!(view.ended());
-
-    let hardware = temporary.path().join("hardware-home");
-    let mut view = ViewDriver::launch_at(SIGNET, &hardware, &args, 32, 100);
-    view.step("Not configured", ENTER);
-    view.step("Signing method", &format!("{RIGHT}\r\r\rdevice\r\r"));
-    view.step("Review registration", ENTER);
-    view.step("File passphrase", &secret);
-    view.step("Confirm file passphrase", &secret);
-    view.see_prompt("Touch your YubiKey if it flashes.");
-    let failure = view.see_when("stopped or retained hardware registration", |screen| {
-        screen.contains("Registration needs attention") || screen.contains("Stopping registration…")
-    });
-    assert!(!failure.contains('✓'));
-    assert!(!hardware.join("policy/enrollment.json").exists());
-    assert!(!view.emitted(PASSPHRASE));
-    view.send(ESCAPE);
-    view.step("Not configured", ESCAPE);
     assert!(view.ended());
 }
 

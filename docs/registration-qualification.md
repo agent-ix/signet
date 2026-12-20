@@ -32,6 +32,18 @@ signet_qualification_root="$(mktemp -d)"
 
 ## Register and publish
 
+For a macOS software-only smoke check, mount the reviewed package at
+`/Volumes/Signet-Registration`. The terminal test uses the executables on that
+volume and creates its own scratch home. It exercises software registration,
+leaving before publication, resuming from **Saved sessions**, publishing, and
+adding a set without switching the active selection.
+
+```sh
+ix-build run --class point --ticket EA-273 -- cargo test -j 4 --locked \
+  --test pty_contract -- --exact macos_qualified_software_registration_tui \
+  --ignored --test-threads=4
+```
+
 1. Open **Set up signing**, choose **YubiKey · touch** with the software
    companion, and enter the principal `attest` for the EA-244 walkthrough.
    At review, check that Companion precedes Primary and that the listed policy
