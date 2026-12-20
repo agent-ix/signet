@@ -226,6 +226,7 @@ fn dual_mode_from_the_view() {
     view.see("Registration unavailable");
     assert!(!signer_policy.exists());
     view.step("Review registration", ESCAPE);
+    view.see("Not configured");
     quit(view);
     let enrolled = run(
         &signer,
