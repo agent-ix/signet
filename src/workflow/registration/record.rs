@@ -180,7 +180,7 @@ impl Step {
                 || attempt
                     .failure
                     .as_deref()
-                    .is_some_and(|code| !attempt.stopped || ErrorCode::from_code(code).is_none())
+                    .is_some_and(|code| ErrorCode::from_code(code).is_none())
             {
                 return Err(invalid());
             }
@@ -214,7 +214,7 @@ impl Attempt {
             1 => WorkerPhase::Verification,
             _ => return Err(invalid()),
         };
-        if binding.phase != phase || binding.scope != self.scope || binding.process_group == 0 {
+        if binding.phase != phase || binding.scope != self.scope || binding.process_group <= 1 {
             return Err(invalid());
         }
         Ok(())

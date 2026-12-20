@@ -145,6 +145,11 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
 }
 
 fn root(home: &Path) -> Result<Option<(PathBuf, Dir)>> {
+    match std::fs::symlink_metadata(home.join(ROOT)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::io_at(SESSION)(error)),
+        Ok(_) => {}
+    }
     let Some(home_dir) = Dir::open(home, SESSION)? else {
         return Ok(None);
     };
@@ -526,7 +531,12 @@ impl Registration {
         );
         drop(lease);
         // Re-open independently: the worker also owns a copy of the launch lease.
-        self.stop(index, result.as_ref().err().map(|error| error.code))?;
+        if let Err(stop) = self.stop(index, result.as_ref().err().map(|error| error.code)) {
+            return Err(match result {
+                Err(failure) if stop.code == ErrorCode::Interrupted => failure,
+                _ => stop,
+            });
+        }
         let candidate = result?;
         self.seal(index, choice, &candidate)?;
         self.reconcile_role(index, choice)
@@ -551,14 +561,24 @@ impl Registration {
             return Ok(());
         }
         let file = self.scope_file(attempt)?;
-        if !registration::scope_empty(&file, &attempt.bindings) {
+        let stopped = registration::scope_empty(&file, &attempt.bindings);
+        let report = failure.filter(|code| stopped || *code != ErrorCode::Interrupted);
+        let failure_changed = attempt.failure.is_none() && report.is_some();
+        if stopped || failure_changed {
+            if let Some(code) = report {
+                attempt
+                    .failure
+                    .get_or_insert_with(|| code.as_str().to_owned());
+            }
+            attempt.stopped = stopped;
+            self.save(next)?;
+        }
+        if !stopped {
             return Err(interrupted(
                 "registration is waiting for verified process cessation",
             ));
         }
-        attempt.stopped = true;
-        attempt.failure = failure.map(|code| code.as_str().to_owned());
-        self.save(next)
+        Ok(())
     }
 
     #[implements("FR-004-AC-29", "NFR-001-AC-5")]
