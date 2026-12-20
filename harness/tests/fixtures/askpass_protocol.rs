@@ -7,7 +7,7 @@ pub const REPLIES: &str = "askpass-replies.json";
 pub const PROMPTS: &str = "askpass-prompts.json";
 pub const PASSPHRASE: &str = "synthetic key-file passphrase";
 pub const OTHER_PASSPHRASE: &str = "synthetic mismatched response";
-pub const PIN: &str = "123456";
+pub const PIN: &str = "synthetic-fido-pin";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub enum Reply {

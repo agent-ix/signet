@@ -3,7 +3,10 @@
 
 //! Shared safety oracle and input format for deterministic and libFuzzer campaigns.
 
-use super::model::{Binding, Effect, Event, Model, Phase, Report, SecretAction, PLANS};
+use super::model::{
+    Binding, Effect, Event, FileState, InputOrigin, Model, Phase, PolicyFile, Report, SecretAction,
+    PLANS,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(super) struct History {
@@ -13,25 +16,37 @@ pub(super) struct History {
     written: u8,
     imported: u8,
     dispatched: u8,
+    scope_outstanding: bool,
     intent: bool,
+    exact_files: u8,
+    conflict_files: u8,
+    exact_publication_observed: bool,
 }
 
 impl History {
     pub(super) fn check(&mut self, before: Model, event: Event, after: Model, effect: Effect) {
         let bit = 1 << before.recorded;
+        self.check_scope(before, event, after, effect);
+        self.check_policy(before, event, after, effect);
         match effect {
             Effect::Dispatched => {
-                assert_eq!(before.phase, Phase::Armed);
+                assert_eq!(before.phase, Phase::Bound);
                 assert_eq!(event, Event::Spawn { qualified: true });
                 assert_eq!(self.dispatched & bit, 0, "generation dispatched twice");
                 self.dispatched |= bit;
             }
             Effect::SecretReply => match before.phase {
                 Phase::Confirm => {
-                    assert_eq!(event, Event::Input(SecretAction::Match));
+                    assert_eq!(
+                        event,
+                        Event::Input(InputOrigin::Current, SecretAction::Match)
+                    );
                     self.pair |= bit;
                 }
-                Phase::Pin => assert_eq!(event, Event::Input(SecretAction::Enter)),
+                Phase::Pin => assert_eq!(
+                    event,
+                    Event::Input(InputOrigin::Current, SecretAction::Enter)
+                ),
                 _ => panic!("secret reply outside a confirmed entry"),
             },
             Effect::ProtectedWrite => {
@@ -54,19 +69,7 @@ impl History {
                 );
                 assert!(before.sealed);
             }
-            Effect::PolicyWrite => {
-                assert!(self.intent);
-                assert!(!before.policy_conflict);
-                assert_eq!(before.phase, Phase::Publishing);
-                assert_eq!(after.policy_writes, before.policy_writes + 1);
-            }
-            Effect::Registered => {
-                assert!(self.intent);
-                assert_eq!(before.policy_writes, 2);
-                assert_eq!(event, Event::ObservePolicy { exact: true });
-                assert!(!before.policy_conflict);
-            }
-            Effect::None | Effect::StopTree => {}
+            Effect::None | Effect::StopTree | Effect::PolicyWrite(_) | Effect::Registered => {}
         }
         if before.phase == Phase::Candidate && after.phase == Phase::Exiting {
             assert_eq!(self.pair & bit, bit);
@@ -86,11 +89,6 @@ impl History {
             assert_eq!(event, Event::Reap { success: true });
             self.reaped |= bit;
         }
-        if before.phase == Phase::Ready && after.phase == Phase::Publishing {
-            assert_eq!(event, Event::Publish { fresh: true });
-            self.intent = true;
-        }
-
         assert_eq!(before.plan, after.plan);
         assert_eq!(after.launched, self.dispatched);
         assert!(after.recorded <= after.plan.len());
@@ -104,20 +102,98 @@ impl History {
             (self.written | self.imported) & recorded_mask,
             recorded_mask
         );
-        let (ticks, registered) = after.checklist();
-        assert_eq!(ticks, after.recorded);
-        if registered || after.policy_writes != 0 || self.intent {
-            assert_eq!(after.recorded, after.plan.len());
+        assert_eq!(after.checklist().0, after.recorded);
+        if let Event::Input(origin, action) = event {
+            if before.phase == Phase::Touch || origin != InputOrigin::Current {
+                assert_eq!(after, before, "input accepted outside its capture epoch");
+                assert_eq!(effect, Effect::None);
+            }
+            if before.phase == Phase::PinReady && action != SecretAction::Activate {
+                assert_eq!(after, before, "PIN accepted before deliberate activation");
+                assert_eq!(effect, Effect::None);
+            }
+        }
+        self.check_recovery(before, event, after, effect, bit);
+    }
+
+    fn check_scope(&mut self, before: Model, event: Event, after: Model, effect: Effect) {
+        assert_eq!(before.scope_outstanding(), self.scope_outstanding);
+        if before.phase == Phase::Armed && event == Event::Bind {
+            self.scope_outstanding = true;
+        }
+        if matches!(event, Event::Reap { .. }) {
+            self.scope_outstanding = false;
+        }
+        assert_eq!(after.scope_outstanding(), self.scope_outstanding);
+        if effect == Effect::StopTree {
+            assert!(self.scope_outstanding);
+            assert_eq!(after.phase, Phase::Stopping);
+        }
+        if before.phase == Phase::Stopping && !matches!(event, Event::Reap { .. }) {
+            assert_eq!(
+                after, before,
+                "resumed or archived with an outstanding scope"
+            );
+        }
+    }
+
+    fn check_policy(&mut self, before: Model, event: Event, after: Model, effect: Effect) {
+        if before.phase == Phase::Ready && after.phase == Phase::Publishing {
+            assert_eq!(event, Event::Publish { fresh: true });
+            self.intent = true;
+        }
+        if matches!(before.phase, Phase::Publishing | Phase::PublicationPaused)
+            && event == (Event::ObservePolicy { exact: true })
+            && self.intent
+            && self.exact_files == 0b11
+            && self.conflict_files == 0
+        {
+            self.exact_publication_observed = true;
+            assert_eq!(effect, Effect::Registered);
+        }
+        if let Event::PolicyConflict(file) = event {
+            if matches!(
+                before.phase,
+                Phase::Ready | Phase::Publishing | Phase::PublicationPaused
+            ) {
+                self.conflict_files |= 1 << file.index();
+            }
+        }
+        if let Effect::PolicyWrite(file) = effect {
             assert!(self.intent);
+            assert_eq!(event, Event::WritePolicy(file));
+            assert_eq!(before.phase, Phase::Publishing);
+            assert_eq!(self.conflict_files, 0);
+            let bit = 1 << file.index();
+            assert_eq!(self.exact_files & bit, 0, "rewrote an observed file");
+            self.exact_files |= bit;
         }
-        if registered {
-            assert_eq!(after.policy_writes, 2);
-            assert!(!after.policy_conflict);
-        }
-        if before.phase == Phase::Touch && matches!(event, Event::Input(_)) {
-            assert_eq!(after, before, "typed input accepted or queued during touch");
+        if before.phase == Phase::PublicationPaused && after.phase == Phase::Publishing {
+            assert_eq!(event, Event::ResumePolicy { exact_intent: true });
             assert_eq!(effect, Effect::None);
         }
+        if self.intent {
+            assert_eq!(after.recorded, after.plan.len());
+        }
+        for (index, state) in after.policy_files.into_iter().enumerate() {
+            let bit = 1 << index;
+            let expected = if self.conflict_files & bit != 0 {
+                FileState::Conflict
+            } else if self.exact_files & bit != 0 {
+                FileState::Exact
+            } else {
+                FileState::Missing
+            };
+            assert_eq!(state, expected);
+        }
+        assert_eq!(
+            after.checklist().1,
+            self.exact_publication_observed,
+            "registration shown without a successful exact observation"
+        );
+    }
+
+    fn check_recovery(&self, before: Model, event: Event, after: Model, effect: Effect, bit: u8) {
         let invalid_frame = matches!(
             event,
             Event::MalformedFrame | Event::Frame(Binding::StaleAttempt | Binding::WrongSequence, _)
@@ -127,7 +203,7 @@ impl History {
             Event::Cancel | Event::Timeout | Event::Crash | Event::PeerLost
         );
         if before.worker_running() && (invalid_frame || interrupted) {
-            assert_eq!(after.phase, Phase::Recovery);
+            assert_eq!(after.phase, Phase::Stopping);
             assert_eq!(effect, Effect::StopTree);
         }
         if !before.worker_running() && (invalid_frame || matches!(event, Event::Frame(..))) {
@@ -228,6 +304,8 @@ fn frame(attempt: u8, sequence: u8, report: u8, current_role: u8) -> Event {
 
 fn event(code: u8) -> Event {
     use Event::*;
+    use InputOrigin::*;
+    use PolicyFile::*;
     use SecretAction::*;
     match code {
         b'B' => Back,
@@ -235,16 +313,21 @@ fn event(code: u8) -> Event {
         b'c' => ConfirmPlan { qualified: false },
         b'A' => Arm { qualified: true },
         b'a' => Arm { qualified: false },
+        b'b' => Bind,
         b'S' => Spawn { qualified: true },
         b's' => Spawn { qualified: false },
         b'N' => Import { exact: true },
         b'n' => Import { exact: false },
-        b'E' => Input(Enter),
-        b'M' => Input(Match),
-        b'm' => Input(Mismatch),
-        b'e' => Input(Empty),
-        b'P' => Input(Paste),
-        b'Q' => Input(Queued),
+        b'D' => Input(Current, Activate),
+        b'E' => Input(Current, Enter),
+        b'M' => Input(Current, Match),
+        b'm' => Input(Current, Mismatch),
+        b'e' => Input(Current, Empty),
+        b'P' => Input(Current, Paste),
+        b'Q' => Input(EarlierEpoch, Enter),
+        b'q' => Input(EarlierEpoch, Activate),
+        b'd' => Input(Repeat, Enter),
+        b'f' => Input(Split, Enter),
         b'X' => Reap { success: true },
         b'x' => Reap { success: false },
         b'V' => Verify,
@@ -273,17 +356,23 @@ fn event(code: u8) -> Event {
         b'F' => Archive,
         b'Y' => Publish { fresh: true },
         b'y' => Publish { fresh: false },
-        b'W' => WritePolicy,
+        b'U' => ResumePolicy { exact_intent: true },
+        b'u' => ResumePolicy {
+            exact_intent: false,
+        },
+        b'W' => WritePolicy(AllowedSigners),
+        b'w' => WritePolicy(Enrollment),
         b'O' => ObservePolicy { exact: true },
         b'o' => ObservePolicy { exact: false },
-        b'#' => PolicyConflict,
+        b'#' => PolicyConflict(AllowedSigners),
+        b'$' => PolicyConflict(Enrollment),
         _ => MalformedFrame,
     }
 }
 
 #[cfg(test)]
 pub(super) fn alphabet() -> impl Iterator<Item = Event> {
-    let controls = b"BCcAaSsNnEMmePQXxVGR!tLZJj?HFYyWOo#~";
+    let controls = b"BCcAabSsNnDEMmePQqdfXxVGR!tLZJj?HFYyUuWwOo#$~";
     let reports = b"ITDKkUu".iter().copied().flat_map(|report| {
         [b"0+", b"1+", b"0-"]
             .into_iter()

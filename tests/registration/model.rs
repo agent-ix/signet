@@ -59,9 +59,11 @@ pub(super) enum Phase {
     Dismissed,
     Next,
     Armed,
+    Bound,
     First,
     Confirm,
     Device,
+    PinReady,
     Pin,
     Touch,
     Candidate,
@@ -69,21 +71,53 @@ pub(super) enum Phase {
     Checking,
     Verified,
     Sealed,
+    Stopping,
     Recovery,
     Ready,
     Publishing,
+    PublicationPaused,
     Published,
     Archived,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SecretAction {
+    Activate,
     Enter,
     Match,
     Mismatch,
     Empty,
     Paste,
-    Queued,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InputOrigin {
+    Current,
+    EarlierEpoch,
+    Repeat,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PolicyFile {
+    AllowedSigners,
+    Enrollment,
+}
+
+impl PolicyFile {
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::AllowedSigners => 0,
+            Self::Enrollment => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum FileState {
+    Missing,
+    Exact,
+    Conflict,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,9 +141,10 @@ pub(super) enum Event {
     Back,
     ConfirmPlan { qualified: bool },
     Arm { qualified: bool },
+    Bind,
     Spawn { qualified: bool },
     Import { exact: bool },
-    Input(SecretAction),
+    Input(InputOrigin, SecretAction),
     Frame(Binding, Report),
     MalformedFrame,
     Reap { success: bool },
@@ -123,9 +158,10 @@ pub(super) enum Event {
     Reconcile { stopped: bool, exact: bool },
     Archive,
     Publish { fresh: bool },
-    WritePolicy,
+    ResumePolicy { exact_intent: bool },
+    WritePolicy(PolicyFile),
     ObservePolicy { exact: bool },
-    PolicyConflict,
+    PolicyConflict(PolicyFile),
 }
 
 // These outputs are observable obligations of a transition, not actual I/O.
@@ -139,7 +175,7 @@ pub(super) enum Effect {
     ProtectedWrite,
     LocalImport,
     RoleRecorded,
-    PolicyWrite,
+    PolicyWrite(PolicyFile),
     Registered,
 }
 
@@ -150,8 +186,7 @@ pub(super) struct Model {
     pub(super) recorded: u8,
     pub(super) launched: u8,
     pub(super) sealed: bool,
-    pub(super) policy_writes: u8,
-    pub(super) policy_conflict: bool,
+    pub(super) policy_files: [FileState; 2],
     pair: bool,
     pin_requested: bool,
     touched: bool,
@@ -166,8 +201,7 @@ impl Model {
             recorded: 0,
             launched: 0,
             sealed: false,
-            policy_writes: 0,
-            policy_conflict: false,
+            policy_files: [FileState::Missing; 2],
             pair: false,
             pin_requested: false,
             touched: false,
@@ -185,11 +219,16 @@ impl Model {
             Phase::First
                 | Phase::Confirm
                 | Phase::Device
+                | Phase::PinReady
                 | Phase::Pin
                 | Phase::Touch
                 | Phase::Candidate
                 | Phase::Exiting
         )
+    }
+
+    pub(super) fn scope_outstanding(self) -> bool {
+        self.worker_running() || matches!(self.phase, Phase::Bound | Phase::Stopping)
     }
 
     fn clear_attempt(&mut self) {
@@ -200,17 +239,21 @@ impl Model {
     }
 
     fn stop(&mut self) -> Effect {
-        let running = self.worker_running();
+        let outstanding = self.scope_outstanding();
         self.clear_attempt();
-        self.phase = Phase::Recovery;
-        if running {
+        if outstanding {
+            self.phase = Phase::Stopping;
             Effect::StopTree
         } else {
+            self.phase = Phase::Recovery;
             Effect::None
         }
     }
 
-    fn input(&mut self, action: SecretAction) -> Effect {
+    fn input(&mut self, origin: InputOrigin, action: SecretAction) -> Effect {
+        if origin != InputOrigin::Current {
+            return Effect::None;
+        }
         use SecretAction::*;
         match (self.phase, action) {
             (Phase::First, Enter) => self.phase = Phase::Confirm,
@@ -228,6 +271,7 @@ impl Model {
                 self.phase = Phase::Device;
                 return Effect::SecretReply;
             }
+            (Phase::PinReady, Activate) => self.phase = Phase::Pin,
             _ => {}
         }
         Effect::None
@@ -243,7 +287,7 @@ impl Model {
             {
                 self.pin_requested = true;
                 self.touched = false;
-                self.phase = Phase::Pin;
+                self.phase = Phase::PinReady;
             }
             (Binding::Current, Phase::Device, Report::Touch) if !self.touched => {
                 self.touched = true;
@@ -271,12 +315,13 @@ impl Model {
             {
                 self.phase = Phase::Armed;
             }
-            (Phase::Armed, Spawn { qualified: true }) => {
+            (Phase::Armed, Bind) => self.phase = Phase::Bound,
+            (Phase::Bound, Spawn { qualified: true }) => {
                 self.launched |= 1 << self.recorded;
                 self.phase = Phase::First;
                 return Effect::Dispatched;
             }
-            (Phase::Armed, Spawn { qualified: false }) => return self.stop(),
+            (Phase::Armed | Phase::Bound, Spawn { qualified: false }) => return self.stop(),
             (Phase::Next, Import { exact: true })
                 if self.plan.route(self.recorded) == Route::NativeImport =>
             {
@@ -285,11 +330,14 @@ impl Model {
                 self.phase = Phase::Ready;
                 return Effect::LocalImport;
             }
-            (_, Input(input)) => return self.input(input),
+            (_, Input(origin, input)) => return self.input(origin, input),
             (_, Frame(binding, report)) => return self.frame(binding, report),
             (_, MalformedFrame) if self.worker_running() => return self.stop(),
             (Phase::Exiting, Reap { success: true }) => self.phase = Phase::Checking,
-            (_, Reap { .. }) if self.worker_running() => return self.stop(),
+            (_, Reap { .. }) if self.scope_outstanding() => {
+                self.clear_attempt();
+                self.phase = Phase::Recovery;
+            }
             (Phase::Checking, Verify) if self.pair && self.candidate == Some((true, true)) => {
                 self.clear_attempt();
                 self.phase = Phase::Verified;
@@ -314,7 +362,7 @@ impl Model {
                 Phase::Armed | Phase::Checking | Phase::Verified | Phase::Sealed,
                 Cancel | Timeout | PeerLost | Crash,
             ) => return self.stop(),
-            (_, Cancel | Timeout | PeerLost | Crash) if self.worker_running() => {
+            (_, Cancel | Timeout | PeerLost | Crash) if self.scope_outstanding() => {
                 return self.stop()
             }
             (
@@ -327,17 +375,37 @@ impl Model {
                 self.phase = Phase::Sealed;
             }
             (Phase::Recovery, Archive) => self.phase = Phase::Archived,
-            (Phase::Ready, Publish { fresh: true }) if !self.policy_conflict => {
+            (Phase::Ready | Phase::Publishing | Phase::PublicationPaused, _) => {
+                return self.policy(event)
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    fn policy(&mut self, event: Event) -> Effect {
+        use Event::*;
+        use FileState::*;
+        let conflict = self.policy_files.contains(&Conflict);
+        match (self.phase, event) {
+            (Phase::Ready, Publish { fresh: true }) if self.policy_files == [Missing; 2] => {
                 self.phase = Phase::Publishing;
             }
-            (Phase::Ready | Phase::Publishing, PolicyConflict) => self.policy_conflict = true,
-            (Phase::Publishing, WritePolicy) if self.policy_writes < 2 && !self.policy_conflict => {
-                // This event represents explicit continuation against the durable exact intent.
-                self.policy_writes += 1;
-                return Effect::PolicyWrite;
+            (Phase::Publishing, Cancel | Timeout | PeerLost | Crash) => {
+                self.phase = Phase::PublicationPaused;
             }
-            (Phase::Publishing, ObservePolicy { exact: true })
-                if self.policy_writes == 2 && !self.policy_conflict =>
+            (Phase::PublicationPaused, ResumePolicy { exact_intent: true }) if !conflict => {
+                self.phase = Phase::Publishing;
+            }
+            (_, PolicyConflict(file)) => self.policy_files[file.index()] = Conflict,
+            (Phase::Publishing, WritePolicy(file))
+                if !conflict && self.policy_files[file.index()] == Missing =>
+            {
+                self.policy_files[file.index()] = Exact;
+                return Effect::PolicyWrite(file);
+            }
+            (Phase::Publishing | Phase::PublicationPaused, ObservePolicy { exact: true })
+                if self.policy_files == [Exact; 2] =>
             {
                 self.phase = Phase::Published;
                 return Effect::Registered;

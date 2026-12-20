@@ -14,13 +14,12 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use askpass_protocol::{Prompt, Reply, OTHER_PASSPHRASE, PASSPHRASE, PIN, PROMPTS, REPLIES};
 use signet_fido_harness::{
     authenticator::{USER_PRESENCE, USER_VERIFICATION},
     image,
     scenario::{self, Failure, Operation, Pin, Scenario, Touch},
 };
-
-use askpass_protocol::{Prompt, Reply, OTHER_PASSPHRASE, PASSPHRASE, PIN, PROMPTS, REPLIES};
 
 const COMPANION: &str = "mldsa44-ed25519";
 const FIDO: &str = "ed25519-sk";
@@ -72,8 +71,9 @@ impl Scratch {
             .unwrap();
         for stream in [&output.stdout, &output.stderr] {
             let stream = std::str::from_utf8(stream).unwrap();
-            assert!(stream.lines().all(|line| line != PIN));
-            assert!(!stream.contains(PASSPHRASE) && !stream.contains(OTHER_PASSPHRASE));
+            for secret in [PIN, PASSPHRASE, OTHER_PASSPHRASE] {
+                assert!(!stream.contains(secret), "synthetic secret on child output");
+            }
         }
         output
     }

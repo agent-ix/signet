@@ -23,7 +23,7 @@ libFuzzer can retain new coverage without changing the checked-in seeds.
 ```sh
 registration_fuzz_dir=$(mktemp -d /tmp/signet-registration-fuzz.XXXXXX)
 registration_rustc=$(rustup which --toolchain nightly rustc)
-cp -R fuzz/corpus/registration "$registration_fuzz_dir/corpus"
+cp -R tests/registration/seeds "$registration_fuzz_dir/corpus"
 CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR="$PWD/target" \
   ix-build run --class point --units 4 --memory 16GiB -- \
   env RUSTC="$registration_rustc" RUSTC_WRAPPER= \
