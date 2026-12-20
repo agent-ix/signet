@@ -411,6 +411,52 @@ mod tests {
 
     #[test]
     #[ignore = "requires a freshly built registration-worker Signet executable"]
+    #[trace("FR-007-AC-28", "NFR-001-AC-3")]
+    fn expired_prompt_reaps_the_actual_worker() {
+        let (worker, mut request) = fixture();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scope");
+        let file = File::create_new(&path).unwrap();
+        assert!(scope::lock(&file));
+        let cancelled = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        request.deadline = deadline;
+        let context = Launch {
+            worker: &worker,
+            request,
+            scope_lock: &file,
+            deadline,
+            cancelled: &cancelled,
+        };
+        let mut bindings = Vec::new();
+        let (mut channel, child) = context
+            .start(WorkerPhase::Generation, &mut |binding| {
+                bindings.push(binding);
+                Ok(())
+            })
+            .unwrap();
+        let expired = collect_pair(&mut channel, &mut |event, supplied_deadline| {
+            assert_eq!(event, Event::RequestPassphrase);
+            assert_eq!(supplied_deadline, deadline);
+            std::thread::sleep(
+                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+            );
+            Reply::Cancel
+        });
+        assert!(matches!(expired, Err(error) if error.code == ErrorCode::Timeout));
+        drop(child);
+        drop(channel);
+        drop(file);
+        let lease = File::open(&path).unwrap();
+        let cleanup = Instant::now() + Duration::from_secs(2);
+        while !crate::registration::scope_empty(&lease, &bindings) {
+            assert!(Instant::now() < cleanup, "timed-out worker was not reaped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a freshly built registration-worker Signet executable"]
     #[trace("FR-007-AC-27", "NFR-001-AC-4", "NFR-001-AC-5")]
     fn actual_workers_generate_and_verify_composite() {
         let (worker, request) = fixture();
