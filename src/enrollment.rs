@@ -19,7 +19,8 @@ pub const ENROLLMENT_VERSION: u32 = 2;
 const MAX_LINE: usize = 16_384;
 
 /// What an operator asks one key of a new enrollment to be.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct KeyRequest {
     /// Part the key plays.
     pub role: KeyRole,

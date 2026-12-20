@@ -519,7 +519,7 @@ pub(super) fn step_guard(
     "FR-012-AC-6",
     "FR-018-AC-6"
 )]
-fn observe_key(
+pub(super) fn observe_key(
     tool: &OpenSsh,
     principal: &str,
     step: &EnrollStep,

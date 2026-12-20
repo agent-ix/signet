@@ -43,6 +43,8 @@ mod platform;
 mod publish;
 mod receive;
 mod recover;
+#[cfg(all(feature = "cli", any(target_os = "linux", target_os = "macos")))]
+pub(crate) mod registration;
 mod request;
 mod sign;
 mod trust;
