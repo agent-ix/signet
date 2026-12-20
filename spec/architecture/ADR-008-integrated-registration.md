@@ -263,7 +263,9 @@ prompts or touch events.
 - **Cancel, timeout and failure.** Before durable intent, leave the draft
   without a failed attempt. After intent, interrupt and wait for reaping.
   Keep the checklist with a short typed warning and offer reconcile or
-  archive. An uncertain operation is never redispatched. Following a crash,
+  archive. For an ambiguous provider refusal use “The security key didn’t
+  complete registration.” Show a PIN error only with a qualified typed
+  PIN rejection. An uncertain operation is never redispatched. Following a crash,
   a sealed artifact is evidence only if revalidated and joined to the
   original intent. A worker exit or a successful device gesture cannot by
   itself advance the checklist or activate a signer. Cancellation after a
