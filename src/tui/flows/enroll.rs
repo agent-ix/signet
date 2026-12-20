@@ -635,6 +635,15 @@ mod tests {
                 assert!(rows[0].contains("🪐") && rows[0].contains("S I G N E T"));
                 assert_eq!(buffer[(4, 0)].fg, Color::Indexed(75));
                 assert_eq!(buffer[(1, 0)].fg, Color::Indexed(117));
+                for &y in &positions[..2] {
+                    let line = &rows[usize::from(y)];
+                    for arrow in ['‹', '›'] {
+                        let x = line[..line.rfind(arrow).unwrap()].chars().count() as u16;
+                        assert_eq!(buffer[(x, y)].fg, Color::Indexed(75));
+                        assert_ne!(buffer[(x, y)].fg, buffer[(x - 1, y)].fg);
+                        assert_eq!(buffer[(x, y)].bg, buffer[(3, y)].bg);
+                    }
+                }
                 if hint == "Review your choices" {
                     assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(25, 51, 47));
                 } else {

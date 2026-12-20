@@ -320,6 +320,7 @@ impl Editor {
             .min(width / 2);
         let roomy = body.height >= 20;
         let mut selected = 0;
+        let mut highlight = palette.selected();
         for (i, field) in fields.iter().enumerate() {
             if let Some(group) = field.group.filter(|_| roomy) {
                 if i > 0 {
@@ -333,13 +334,39 @@ impl Editor {
             let value = field.value(i == self.focus, width.saturating_sub(label_width + 4));
             let name = field.name;
             let row = format!("{name:label_width$}  {value}");
+            let choice = matches!(field.value, Value::Choice(..));
             let lines = row
                 .chars()
                 .collect::<Vec<_>>()
                 .chunks(width - 2)
-                .map(|chunk| Line::raw(chunk.iter().collect::<String>()))
+                .map(|chunk| {
+                    if !choice {
+                        return Line::raw(chunk.iter().collect::<String>());
+                    }
+                    let mut line = Line::default();
+                    for part in
+                        chunk.chunk_by(|a, b| !matches!(a, '‹' | '›') && !matches!(b, '‹' | '›'))
+                    {
+                        let text = part.iter().collect::<String>();
+                        if matches!(part, ['‹'] | ['›']) {
+                            line.push_span(Span::styled(
+                                text,
+                                palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
+                            ));
+                        } else {
+                            line.push_span(Span::raw(text));
+                        }
+                    }
+                    line
+                })
                 .collect::<Vec<_>>();
-            rows.push(ListItem::new(lines));
+            let mut item = ListItem::new(lines);
+            if choice && i == self.focus {
+                // A list highlight is applied after the spans and would erase the arrows' ink.
+                item = item.style(highlight);
+                highlight = Style::default();
+            }
+            rows.push(item);
         }
         if roomy {
             rows.push(ListItem::new(""));
@@ -380,7 +407,7 @@ impl Editor {
             List::new(rows)
                 .highlight_symbol("› ")
                 .style(palette.panel())
-                .highlight_style(palette.selected()),
+                .highlight_style(highlight),
             form,
             &mut state,
         );
