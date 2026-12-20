@@ -8,6 +8,9 @@ use super::*;
 pub(in crate::tui) trait Draft {
     fn title(&self) -> &'static str;
     fn submit(&self) -> &'static str;
+    fn submit_button(&self) -> bool {
+        false
+    }
     fn submit_hint(&self) -> &'static str {
         "Press Enter to continue."
     }
@@ -274,18 +277,27 @@ impl Editor {
         .areas(area);
         let title = draft.title();
         let submit = draft.submit();
+        let button = draft.submit_button();
         let has_details = draft.details().is_some();
         frame.render_widget(
-            Paragraph::new(format!(" S I G N E T  /  {title}")).style(palette.heading()),
+            Paragraph::new(title_line(title, header.width, &palette)),
             header,
         );
         let body = body.inner(Margin::new(1, 0));
         if let Some(screen) = draft.details().filter(|_| self.detail) {
             let lines = section_lines(&screen.sections, &palette, body.width, false);
             details(frame, body, lines, &palette, app.scroll);
+            let lines = key_lines(
+                footer.width,
+                vec![("PgUp/Dn", "Scroll"), ("Esc", "Return to setup")],
+                palette.heading(),
+            );
+            let rows = u16::try_from(lines.len())
+                .unwrap_or(footer.height)
+                .min(footer.height);
             frame.render_widget(
-                Paragraph::new(" PgUp/Dn Scroll   Esc Return to setup").style(palette.keycap()),
-                footer,
+                Paragraph::new(lines).style(palette.label()),
+                Rect::new(footer.x, footer.bottom() - rows, footer.width, rows),
             );
             return;
         }
@@ -308,6 +320,7 @@ impl Editor {
             .min(width / 2);
         let roomy = body.height >= 20;
         let mut selected = 0;
+        let mut highlight = palette.selected();
         for (i, field) in fields.iter().enumerate() {
             if let Some(group) = field.group.filter(|_| roomy) {
                 if i > 0 {
@@ -321,13 +334,39 @@ impl Editor {
             let value = field.value(i == self.focus, width.saturating_sub(label_width + 4));
             let name = field.name;
             let row = format!("{name:label_width$}  {value}");
+            let choice = matches!(field.value, Value::Choice(..));
             let lines = row
                 .chars()
                 .collect::<Vec<_>>()
                 .chunks(width - 2)
-                .map(|chunk| Line::raw(chunk.iter().collect::<String>()))
+                .map(|chunk| {
+                    if !choice {
+                        return Line::raw(chunk.iter().collect::<String>());
+                    }
+                    let mut line = Line::default();
+                    for part in
+                        chunk.chunk_by(|a, b| !matches!(a, '‹' | '›') && !matches!(b, '‹' | '›'))
+                    {
+                        let text = part.iter().collect::<String>();
+                        if matches!(part, ['‹'] | ['›']) {
+                            line.push_span(Span::styled(
+                                text,
+                                palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
+                            ));
+                        } else {
+                            line.push_span(Span::raw(text));
+                        }
+                    }
+                    line
+                })
                 .collect::<Vec<_>>();
-            rows.push(ListItem::new(lines));
+            let mut item = ListItem::new(lines);
+            if choice && i == self.focus {
+                // A list highlight is applied after the spans and would erase the arrows' ink.
+                item = item.style(highlight);
+                highlight = Style::default();
+            }
+            rows.push(item);
         }
         if roomy {
             rows.push(ListItem::new(""));
@@ -335,7 +374,11 @@ impl Editor {
         if self.focus == fields.len() {
             selected = rows.len();
         }
-        rows.push(ListItem::new(submit).style(palette.heading()));
+        rows.push(if button {
+            ListItem::new(format!("[ {submit} ]")).style(palette.tone(Tone::Positive).1)
+        } else {
+            ListItem::new(submit).style(palette.heading())
+        });
         let mut state = ListState::default().with_selected(Some(selected));
         // Reserve the same space for every hint, including submission and errors.
         let rows_height =
@@ -355,22 +398,16 @@ impl Editor {
             Constraint::Length(status_height),
         ])
         .areas(body);
-        // Keep the keycaps above a blank bottom row. In the compact layout,
-        // take that row from the summary so the field list stays in place.
-        let bottom_inset = status.height >= 2 || description.height >= 2;
-        if bottom_inset {
-            if status.height >= 2 {
-                status.height -= 1;
-            } else {
-                description.height -= 1;
-                status.y -= 1;
-            }
+        // Keep the compact summary scrollable with one reserved guidance row.
+        if status.height == 1 && description.height >= 2 {
+            description.height -= 1;
+            status.y -= 1;
         }
         frame.render_stateful_widget(
             List::new(rows)
                 .highlight_symbol("› ")
                 .style(palette.panel())
-                .highlight_style(palette.selected()),
+                .highlight_style(highlight),
             form,
             &mut state,
         );
@@ -428,18 +465,15 @@ impl Editor {
             frame,
             Rect::new(status.x, status.y, status.width, footer.bottom() - status.y),
             &palette,
+            keys,
         );
         draw_status(
             frame,
-            Rect::new(shelf.x, shelf.y, shelf.width, status.height),
+            shelf,
             &palette,
             hint,
             self.error.as_deref(),
             app.scroll,
-        );
-        frame.render_widget(
-            Paragraph::new(key_lines(shelf.width, keys, &palette)),
-            Rect::new(shelf.x, status.bottom(), shelf.width, footer.height),
         );
     }
 }

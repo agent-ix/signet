@@ -598,17 +598,13 @@ fn help(frame: &mut Frame<'_>, area: Rect, app: &Dashboard, palette: &Palette) {
 #[implements("FR-007-AC-1", "FR-007-AC-5")]
 fn draw_keys(frame: &mut Frame<'_>, area: Rect, keys: Vec<(&str, &str)>, palette: &Palette) {
     frame.render_widget(
-        Paragraph::new(key_lines(area.width, keys, palette)).style(palette.panel()),
+        Paragraph::new(key_lines(area.width, keys, palette.keycap())).style(palette.panel()),
         area,
     );
 }
 
 #[implements("FR-007-AC-5", "FR-007-AC-26")]
-pub(super) fn key_lines(
-    width: u16,
-    keys: Vec<(&str, &str)>,
-    palette: &Palette,
-) -> Vec<Line<'static>> {
+fn key_lines(width: u16, keys: Vec<(&str, &str)>, key_style: Style) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut spans = Vec::new();
     let mut used = 0;
@@ -618,7 +614,7 @@ pub(super) fn key_lines(
             lines.push(Line::from(std::mem::take(&mut spans)));
             used = 0;
         }
-        spans.push(Span::styled(format!(" {key} "), palette.keycap()));
+        spans.push(Span::styled(format!(" {key} "), key_style));
         spans.push(Span::raw(format!(" {label} ")));
         used += item_width;
     }
@@ -627,9 +623,28 @@ pub(super) fn key_lines(
 }
 
 #[implements("FR-007-AC-5", "FR-007-AC-26")]
-pub(super) fn footer_surface(frame: &mut Frame<'_>, area: Rect, palette: &Palette) -> Rect {
-    frame.render_widget(Block::default().style(palette.band(Tone::Neutral)), area);
-    area.inner(Margin::new(2, 0))
+pub(super) fn footer_surface(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    palette: &Palette,
+    keys: Vec<(&str, &str)>,
+) -> Rect {
+    let inner = area.inner(Margin::new(2, 0));
+    let key_style = palette
+        .ink(Color::Rgb(140, 201, 211))
+        .add_modifier(Modifier::BOLD);
+    let lines = key_lines(inner.width, keys, key_style);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height.saturating_sub(1));
+    let shortcuts = Rect::new(inner.x, area.bottom() - height, inner.width, height);
+    frame.render_widget(Paragraph::new(lines).style(palette.label()), shortcuts);
+    let mut message = area;
+    message.height = (area.height - height).min(4);
+    message.y = shortcuts.y - message.height;
+    let shade = palette.pair(Color::Rgb(185, 204, 223), Color::Rgb(10, 16, 23));
+    frame.render_widget(Block::default().style(shade), message);
+    message.inner(Margin::new(2, 0))
 }
 
 #[implements("FR-007-AC-29")]
@@ -723,6 +738,28 @@ fn draw_choices(
         &mut state,
     );
 }
+#[implements("FR-007-AC-5")]
+fn title_line(title: &str, width: u16, palette: &Palette) -> Line<'static> {
+    let room = usize::from(width).saturating_sub(Line::raw(title).width());
+    let mut line = Line::default();
+    if room >= 20 {
+        line.push_span(Span::styled(" 🪐 ", palette.ink(Color::Indexed(117))));
+    }
+    let (brand, divider) = match room {
+        20.. => ("S I G N E T", "  /  "),
+        17.. => (" S I G N E T", "  /  "),
+        10.. => (" SIGNET", " / "),
+        _ => return Line::styled(format!(" {title}"), palette.heading()),
+    };
+    line.push_span(Span::styled(
+        brand,
+        palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
+    ));
+    line.push_span(Span::styled(divider, palette.label()));
+    line.push_span(Span::styled(title.to_owned(), palette.heading()));
+    line
+}
+
 /// Render all workflow screens through one backend-independent palette and layout.
 #[implements(
     "FR-007-AC-1",
@@ -765,11 +802,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         app.screen.sections.as_slice(),
     ) {
         let title = safe_text(&app.screen.title);
-        let heading = if usize::from(area.width) >= title.chars().count() + 17 {
-            format!(" S I G N E T  /  {title}")
-        } else {
-            format!(" {title}")
-        };
+        let heading = title_line(&title, area.width, &palette);
         frame.render_widget(
             Paragraph::new(heading)
                 .style(palette.heading())
@@ -786,21 +819,16 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         );
         return;
     }
-    let (brand, separator) = if area.width < 27 {
-        (" SIGNET", " / ")
+    let suffix = if matches!(app.screen.controls, Controls::Wait) {
+        [".", "..", "..."][(app.tick / 4) % 3]
     } else {
-        (" S I G N E T", "  /  ")
+        ""
     };
-    let header = Line::from(vec![
-        Span::styled(brand, palette.heading()),
-        Span::styled(separator, palette.label()),
-        Span::raw(app.screen.kind.label()),
-        Span::raw(if matches!(app.screen.controls, Controls::Wait) {
-            [".", "..", "..."][(app.tick / 4) % 3]
-        } else {
-            ""
-        }),
-    ]);
+    let header = title_line(
+        &format!("{}{suffix}", app.screen.kind.label()),
+        area.width,
+        &palette,
+    );
     frame.render_widget(
         Paragraph::new(vec![
             header,
