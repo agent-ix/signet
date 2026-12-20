@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
-    config,
     exit::Outcome,
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
@@ -21,7 +20,8 @@ use ix_signet::{
     keys::{KeyType, SignerMode},
     openssh::{AuthenticatorClass, OpenSsh},
     session::{self, OperatorAction, Session, SessionView},
-    statement::{self, Profile, Request, Response, Statement},
+    settings::{resolve, Overrides},
+    statement::{Profile, Request, Response, Statement},
     workflow::{
         self, ArchivedSession, AttemptReport, EvidenceExport, Expectation, FreshOutput, NextStep,
         Prompts, Receipt, Receiving, Reconciled, Refusal, SessionEntry, SessionSummary,
@@ -30,7 +30,7 @@ use ix_signet::{
     Error, ErrorCode, ErrorLayer, Result,
 };
 use ix_trace_rs::implements;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 const VERSION: &str = concat!(
@@ -216,13 +216,6 @@ enum TrustCommand {
         confirm: Option<String>,
     },
 }
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileConfig {
-    home: Option<PathBuf>,
-    keygen: Option<PathBuf>,
-    verifier_policy: Option<PathBuf>,
-}
 struct Settings {
     home: PathBuf,
     keygen: PathBuf,
@@ -329,117 +322,23 @@ fn diagnose(
         DiagnosticsFormat::Human => eprintln!("{human}"),
     }
 }
-/// The refusal of the command line's own arguments or configuration.
+/// The refusal of the command line's own arguments.
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)
-}
-fn oversized(message: &'static str) -> Error {
-    Error::new(ErrorCode::Oversized, ErrorLayer::Request, message)
 }
 fn unencodable(message: &'static str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Output, message)
 }
-#[implements("FR-006-AC-3", "FR-018-AC-18")]
-fn user_home() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    config::xdg::honour_override(std::env::var_os(var).as_deref())
-}
-
-/// Only discover settings in an absolute user home, never the current directory.
-#[implements("FR-006-AC-3", "FR-007-AC-12")]
-fn file_config(named: Option<&Path>) -> Result<FileConfig> {
-    let default;
-    let path = if let Some(path) = named {
-        path
-    } else {
-        let Some(home) = user_home() else {
-            return Ok(FileConfig::default());
-        };
-        default = home.join(".ix/signet/config.json");
-        if !default
-            .try_exists()
-            .map_err(|_| invalid("cannot inspect ~/.ix/signet/config.json"))?
-        {
-            return Ok(FileConfig::default());
-        }
-        &default
-    };
-    let missing = || invalid("named config is missing");
-    let metadata = std::fs::metadata(path).map_err(|_| missing())?;
-    if !metadata.is_file() {
-        return Err(invalid("config must be a regular JSON file"));
-    }
-    if metadata.len() > u64::try_from(statement::MAX_INPUT).unwrap_or(u64::MAX) {
-        return Err(oversized("config exceeds input bound"));
-    }
-    let file: FileConfig = match config::load_json(path)
-        .map_err(|_| invalid("invalid JSON config (default ~/.ix/signet/config.json)"))?
-    {
-        config::Loaded::Present(value) => value,
-        config::Loaded::Absent => return Err(missing()),
-    };
-    if named.is_none()
-        && [&file.home, &file.keygen, &file.verifier_policy]
-            .into_iter()
-            .flatten()
-            .any(|p| !p.is_absolute())
-    {
-        return Err(invalid("use absolute paths in ~/.ix/signet/config.json"));
-    }
-    Ok(file)
-}
-
-#[implements("FR-006-AC-3", "FR-018-AC-18")]
-fn state_home(
-    flag: Option<PathBuf>,
-    environment: Option<PathBuf>,
-    file: Option<PathBuf>,
-    profile: Option<PathBuf>,
-    windows: bool,
-) -> Result<PathBuf> {
-    let default_home = profile
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(".signet"))
-        .or_else(|| (!windows).then(|| PathBuf::from(".signet")));
-    let home = config::resolve(
-        flag,
-        environment.map(|p| ("SIGNET_HOME", p)),
-        file,
-        default_home.unwrap_or_default(),
-    )
-    .value;
-    if home.as_os_str().is_empty() {
-        return Err(invalid("Set --home or SIGNET_HOME for local state"));
-    }
-    Ok(home)
-}
-
 #[implements("FR-006-AC-3", "FR-006-AC-11", "FR-007-AC-12", "FR-018-AC-18")]
 fn settings(cli: &Cli) -> Result<Settings> {
-    let file = file_config(cli.config.as_deref())?;
-    let home = state_home(
-        cli.home.clone(),
-        std::env::var_os("SIGNET_HOME").map(PathBuf::from),
-        file.home,
-        user_home(),
-        cfg!(windows),
-    )?;
-    let keygen = config::resolve(
-        cli.keygen.clone(),
-        std::env::var_os("SIGNET_KEYGEN").map(|v| ("SIGNET_KEYGEN", PathBuf::from(v))),
-        file.keygen,
-        PathBuf::from(if cfg!(windows) {
-            "C:/Windows/System32/OpenSSH/ssh-keygen.exe"
-        } else {
-            "/usr/bin/ssh-keygen"
-        }),
-    )
-    .value;
-    let verifier = PolicySources {
-        flag: cli.verifier_policy.clone(),
-        environment: std::env::var_os("SIGNET_VERIFIER_POLICY").map(PathBuf::from),
-        config: file.verifier_policy,
-    };
+    let paths = resolve(Overrides {
+        home: cli.home.as_deref(),
+        keygen: cli.keygen.as_deref(),
+        config: cli.config.as_deref(),
+    })?;
+    let verifier = paths.verifier_sources(cli.verifier_policy.clone());
+    let home = paths.home;
+    let keygen = paths.keygen;
     let policy = cli.policy.clone().unwrap_or_else(|| home.join("policy"));
     Ok(Settings {
         home,
@@ -829,44 +728,6 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-
-    #[test]
-    #[trace("FR-006-AC-3", "FR-018-AC-18")]
-    fn windows_state_requires_a_profile_or_explicit_home() {
-        for profile in [None, Some(PathBuf::new()), Some("relative".into())] {
-            assert_eq!(
-                state_home(None, None, None, profile, true)
-                    .unwrap_err()
-                    .code,
-                ErrorCode::Invalid
-            );
-        }
-        let profile = std::env::current_dir().unwrap();
-        assert_eq!(
-            state_home(None, None, None, Some(profile.clone()), true).unwrap(),
-            profile.join(".signet")
-        );
-        for (flag, env, file, expected) in [
-            (Some("flag"), Some("env"), Some("file"), "flag"),
-            (None, Some("env"), Some("file"), "env"),
-            (None, None, Some("file"), "file"),
-        ] {
-            let home = state_home(
-                flag.map(PathBuf::from),
-                env.map(PathBuf::from),
-                file.map(PathBuf::from),
-                None,
-                true,
-            )
-            .unwrap();
-            assert_eq!(home, Path::new(expected));
-        }
-        assert!(state_home(None, Some(PathBuf::new()), None, None, true).is_err());
-        assert_eq!(
-            state_home(None, None, None, None, false).unwrap(),
-            Path::new(".signet")
-        );
-    }
 
     #[test]
     #[trace("FR-015-AC-2")]

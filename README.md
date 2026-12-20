@@ -62,6 +62,8 @@ The CLI and TUI use the same settings. To choose an OpenSSH installation, put it
 
 `--keygen` takes precedence over `SIGNET_KEYGEN`, then the config file, then the system default. `--config` selects a different file in place of the default. The optional `home` and `verifier_policy` fields also take absolute paths. The default state directory remains `~/.signet`.
 
+Rust hosts with the `cli` feature can call `ix_signet::settings::resolve(Default::default())` to get the same `home` and `keygen` paths. Pass `settings::Overrides` for explicit choices. For `tui::sign_git_approval`, select an independently provisioned verifier directory separately. The `verifier_policy` file controls standalone algorithm policy and cannot supply this enrollment.
+
 Choose post-quantum protection separately when setting up a signer. A verifier can trust a signer from another platform.
 
 **Check OpenSSH** also reports local verification options. Linux checks a running fprintd service for readers and checks for the TPM resource manager separately. Windows checks account verification availability, which can include a PIN, fingerprint or face. Neither check prompts you or authorizes a signature.
