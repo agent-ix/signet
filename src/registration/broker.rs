@@ -30,7 +30,7 @@ pub(super) struct Package {
 }
 
 impl Package {
-    pub(super) const fn provenance(&self) -> &'static str {
+    pub(super) fn provenance(&self) -> &'static str {
         match option_env!("SIGNET_REGISTRATION_PACKAGE_POLICY") {
             Some("linux-fixture-readonly-v1") => "openssh-10.6p2-registration-test-fixture-v1",
             _ => concat!(

@@ -155,7 +155,7 @@ impl Default for Secret {
 
 /// One generated role already admitted by the enrollment plan.
 #[derive(Clone, Copy, Debug)]
-pub struct Request {
+pub(crate) struct Request {
     /// Durable unique attempt identity.
     pub attempt: Uuid,
     /// Durable unique supervisor scope.
@@ -169,7 +169,7 @@ pub struct Request {
 /// Which isolated image belongs to a binding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WorkerPhase {
+pub(crate) enum WorkerPhase {
     /// Generates the encrypted candidate.
     Generation,
     /// Reopens the candidate and derives its identity.
@@ -179,7 +179,7 @@ pub enum WorkerPhase {
 /// The externally persisted binding of a gated image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ScopeBinding {
+pub(crate) struct ScopeBinding {
     /// Scope assigned in the saved attempt.
     pub scope: Uuid,
     /// Purpose of this image.
@@ -190,7 +190,7 @@ pub struct ScopeBinding {
 
 /// True only when an independently opened scope file and every bound group
 /// positively establish absence.
-pub fn scope_empty(scope_lock: &File, bindings: &[ScopeBinding]) -> bool {
+pub(crate) fn scope_empty(scope_lock: &File, bindings: &[ScopeBinding]) -> bool {
     #[cfg(unix)]
     {
         scope::stop_proof(scope_lock, bindings)
@@ -203,7 +203,7 @@ pub fn scope_empty(scope_lock: &File, bindings: &[ScopeBinding]) -> bool {
 }
 
 /// Exact encrypted pair after independent verification and worker reap.
-pub struct VerifiedCandidate {
+pub(crate) struct VerifiedCandidate {
     request: Request,
     private: Vec<u8>,
     public: Vec<u8>,
@@ -244,7 +244,7 @@ impl VerifiedCandidate {
 
 /// A safe, public reason why a plan has no integrated registration route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum Unavailable {
+pub(crate) enum Unavailable {
     /// This binary has no matching packaged registration worker.
     #[error("integrated registration is unavailable for this installation")]
     Package,
@@ -257,7 +257,7 @@ pub enum Unavailable {
 }
 
 /// An operation launcher admitted for one fixed enrollment plan.
-pub struct QualifiedWorker {
+pub(crate) struct QualifiedWorker {
     #[cfg(signet_registration_linked)]
     package: broker::Package,
     #[cfg(signet_registration_linked)]
@@ -265,7 +265,7 @@ pub struct QualifiedWorker {
 }
 
 /// Check the installed pair and ensure each selected route can run.
-pub fn qualify(
+pub(crate) fn qualify(
     tool: &OpenSsh,
     plan: &EnrollmentPlan,
 ) -> std::result::Result<QualifiedWorker, Unavailable> {
@@ -282,7 +282,7 @@ pub fn qualify(
 
 impl QualifiedWorker {
     /// Stable package identity used in a sealed role record.
-    pub const fn provenance(&self) -> &'static str {
+    pub fn provenance(&self) -> &'static str {
         #[cfg(signet_registration_linked)]
         {
             self.package.provenance()
