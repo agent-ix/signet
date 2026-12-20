@@ -198,6 +198,15 @@ mod tests {
             assert_eq!(first, render(240, true));
             let visible = w >= 38 && h >= 20;
             assert_eq!(first != render(6, true), visible);
+            // At tick 80 lift and tilt repeat. Only the ring's turn can
+            // change the silhouette, since both satellites stay on the dial.
+            let turned = render(80, true);
+            let outline_changed = first
+                .content()
+                .iter()
+                .zip(turned.content())
+                .any(|(a, b)| (a.symbol() == " ") != (b.symbol() == " "));
+            assert_eq!(outline_changed, visible, "ring motion at {w}x{h}");
             let count = first.content().iter().filter(|c| c.symbol() != " ").count();
             assert_eq!(count > 150, visible);
             assert!(count <= 96 * 48);
