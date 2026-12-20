@@ -48,7 +48,7 @@ pub struct Resolved {
 impl Resolved {
     /// Algorithm policy sources for standalone verification only.
     /// The guided Git host must separately select an independent verifier directory.
-    #[implements("FR-006-AC-11")]
+    #[implements("FR-006-AC-3")]
     pub fn verifier_sources(&self, flag: Option<PathBuf>) -> PolicySources {
         PolicySources {
             flag,
