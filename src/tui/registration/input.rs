@@ -254,18 +254,14 @@ impl Input {
             match self.read(0)? {
                 Read::Byte(Some(Key::Interrupt)) => {
                     self.interrupted_boundary = true;
-                    return Err(terminal_refusal(
-                        "registration input interrupted at a boundary",
-                    ));
+                    return Err(terminal_refusal("interrupted at input boundary"));
                 }
                 Read::Byte(_) => {}
                 Read::Idle => break,
             }
         }
         if self.decoder.paste_unfinished() {
-            return Err(terminal_refusal(
-                "cannot restore registration input framing",
-            ));
+            return Err(terminal_refusal("unfinished registration paste"));
         }
         self.decoder.advance();
         tcflush(&self.stdin, QueueSelector::IFlush)
@@ -278,6 +274,18 @@ impl Input {
             Read::Idle => Ok(self.decoder.expire(Instant::now())),
             Read::Byte(key) => Ok(key),
         }
+    }
+
+    #[implements("FR-007-AC-13", "FR-007-AC-27")]
+    pub(super) fn pending_interrupt(&mut self) -> Result<bool> {
+        for _ in 0..BOUNDARY_DRAIN_LIMIT {
+            match self.read(0)? {
+                Read::Idle => return Ok(false),
+                Read::Byte(Some(Key::Interrupt)) => return Ok(true),
+                Read::Byte(_) => {}
+            }
+        }
+        Err(terminal_refusal("registration input queue is full"))
     }
 
     fn read(&mut self, tv_nsec: rustix::event::Nsecs) -> Result<Read> {

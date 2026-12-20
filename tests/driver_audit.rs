@@ -75,13 +75,18 @@ const fn repeated(
 const ALLOWED: &[Allowed] = &[
     allowed(
         "src/tui/registration/input.rs",
-        "terminal_refusal(\"registration input interrupted at a boundary\")",
+        "terminal_refusal(\"interrupted at input boundary\")",
         "the operator interrupted terminal framing",
     ),
     allowed(
         "src/tui/registration/input.rs",
-        "terminal_refusal(\"cannot restore registration input framing\")",
+        "terminal_refusal(\"unfinished registration paste\")",
         "the terminal still has an unfinished paste frame",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"registration input queue is full\")",
+        "the bounded terminal input drain was exhausted",
     ),
     allowed(
         "src/tui/registration/input.rs",

@@ -132,6 +132,14 @@ impl<'a> Display<'a> {
         self.size = None;
     }
 
+    #[implements("FR-007-AC-13")]
+    fn after_work<T>(&mut self, result: Result<T>) -> FlowResult<Result<T>> {
+        if self.input.pending_interrupt()? {
+            return Err(FlowError::Quit);
+        }
+        Ok(result)
+    }
+
     fn public(
         &mut self,
         summary: &RegistrationSummary,
@@ -231,7 +239,8 @@ pub(super) fn start(
         return Err(FlowError::Back);
     }
     let policy = crate::identity::LocalPolicy::new(&checked);
-    let mut session = Registration::create(home, tool, plan, &policy, native)?;
+    let mut session =
+        display.after_work(Registration::create(home, tool, plan, &policy, native))??;
     complete(&mut display, tool, &mut session, true)
 }
 
@@ -291,14 +300,23 @@ fn complete(
             }
             (Action::Publish | Action::ContinuePublication, Command::Accept) => {
                 display.present(&summary, Action::Publishing, None, None)?;
-                warning = session.publish(tool).err().map(|error| refusal(&error));
+                warning = display
+                    .after_work(session.publish(tool))?
+                    .err()
+                    .map(|error| refusal(&error));
             }
             (_, Command::Reconcile) => {
-                warning = session.reconcile(tool).err().map(|error| refusal(&error));
+                warning = display
+                    .after_work(session.reconcile(tool))?
+                    .err()
+                    .map(|error| refusal(&error));
                 confirmed = false;
             }
             (_, Command::Archive) => {
-                warning = session.archive().err().map(|error| refusal(&error));
+                warning = display
+                    .after_work(session.archive())?
+                    .err()
+                    .map(|error| refusal(&error));
             }
             (_, Command::Accept) => return Err(FlowError::Back),
         }
@@ -393,7 +411,7 @@ fn ask_worker_ui(
     Reply::Cancel
 }
 
-#[implements("FR-007-AC-27", "FR-007-AC-28")]
+#[implements("FR-007-AC-13", "FR-007-AC-27", "FR-007-AC-28")]
 fn attempt(
     display: &mut Display<'_>,
     summary: &RegistrationSummary,
