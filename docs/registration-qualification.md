@@ -39,7 +39,8 @@ leaving before publication, resuming from **Saved sessions**, publishing, and
 adding a set without switching the active selection.
 
 ```sh
-ix-build run --class point --ticket EA-273 -- cargo test -j 4 --locked \
+CARGO_TARGET_DIR="$PWD/target" ix-build run --class point --ticket EA-273 -- \
+  cargo test -j 4 --locked \
   --test pty_contract -- --exact macos_qualified_software_registration_tui \
   --ignored --test-threads=4
 ```

@@ -37,6 +37,38 @@ for all image scenarios.
 
 ## Simulated platform keys
 
+The integrated registration tests use a separate read-only image built from the
+`registration-package` target. Build the real package to exercise software setup,
+saved publication, Manage keys and the no-device FIDO result. Build the fixture
+variant to exercise the same release terminal entry point with delayed device
+response, PIN activation, PIN rejection, refusal and dual-key publication.
+
+```sh
+docker build -f harness/Dockerfile --target registration-package \
+  -t signet-registration:real .
+docker build -f harness/Dockerfile --target registration-package \
+  --build-arg SIGNET_REGISTRATION_PROVIDER=registration-provider-fixture \
+  -t signet-registration:fixture .
+```
+
+Select `signet-registration:real` with `qualified_registration_package_tui` or
+`signet-registration:fixture` with `simulated_registration_package_tui`.
+Set `registration_image` and `registration_case` to those values and run:
+
+```sh
+registration_test="$(docker run --rm --entrypoint /usr/bin/find \
+  "$registration_image" /registration-target/debug/deps -type f \
+  -name 'pty_contract-*' -perm /111)"
+docker run --rm --read-only --network=none --init \
+  --memory=512m --memory-swap=512m --ulimit core=0 \
+  --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --entrypoint "$registration_test" \
+  "$registration_image" --exact "$registration_case" --ignored --test-threads=4
+```
+
+The fixture's adapter is statically linked into the isolated test image.
+Use the [manual procedure](registration-qualification.md) for qualification
+on an installed package and a physical authenticator.
+
 [Platform stories](../harness/tests/stories_tui/platform.rs) run the TUI in Linux unit-test children with simulated macOS and Windows host observations and USB presence. Only the macOS fixture reports the native library present. Each child checks the selected tool is the image's stand-in. The real helper check, OpenSSH commands, identity checks and session writes still run. The same identity must fail setup in the Linux release binary. The ignored children run inside the platform stories. The Linux release acts as the cross-platform verifier.
 
 The stories cover importing an existing P-256 security key, rejecting wrong key types, symlinks, directories and mismatched fingerprints, and recovering after a public file changes during setup. Both platform routes require the post-quantum companion. A separate verifier imports the public enrollment and checks both signatures. For each route, refusal, timeout, removal, absence and a different authenticator require explicit retry and must preserve the completed companion signature.
