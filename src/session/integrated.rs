@@ -2,18 +2,21 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Descriptor-relative storage for integrated registration.
-use std::fs::File;
-use std::io::{Read, Write};
-use std::path::Path;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
 
 use ix_trace_rs::implements;
-use rustix::fs::{self, FileType, Mode, OFlags, RenameFlags, CWD};
-use rustix::io::Errno;
+use rustix::{
+    fs::{self, FileType, Mode, OFlags, RenameFlags, CWD},
+    io::Errno,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::statement::MAX_INPUT;
-use crate::{Error, ErrorCode, ErrorLayer, Result};
+use crate::{statement::MAX_INPUT, Error, ErrorCode, ErrorLayer, Result};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -88,6 +91,41 @@ impl Dir {
             Err(Errno::NOENT) => Ok(None),
             Err(error) => Err(io(layer)(error)),
         }
+    }
+
+    /// Make every missing link in a private destination durable before its
+    /// directory identity is recorded in a checkpoint.
+    #[implements("FR-004-AC-27", "FR-004-AC-30", "NFR-001-AC-1")]
+    pub(crate) fn provision(path: &Path, layer: ErrorLayer) -> Result<Self> {
+        if let Some(directory) = Self::open(path, layer)? {
+            return Ok(directory);
+        }
+        let absolute = std::path::absolute(path).map_err(Error::io_at(layer))?;
+        let mut parent = absolute.as_path();
+        let mut missing = Vec::new();
+        let mut file = loop {
+            match fs::openat(CWD, parent, DIRECTORY, Mode::empty()) {
+                Ok(file) => break File::from(file),
+                Err(Errno::NOENT) => {
+                    missing.push(parent.file_name().ok_or_else(|| permissions(layer))?);
+                    parent = parent.parent().ok_or_else(|| permissions(layer))?;
+                }
+                Err(error) => return Err(io(layer)(error)),
+            }
+        };
+        for name in missing.into_iter().rev() {
+            super::store::point(layer)?;
+            match fs::mkdirat(&file, name, PRIVATE_DIR) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(io(layer)(error)),
+            }
+            file.sync_all().map_err(Error::io_at(layer))?;
+            file = fs::openat(&file, name, DIRECTORY, Mode::empty())
+                .map_err(io(layer))?
+                .into();
+            checked(&file, true, layer)?;
+        }
+        Self::from_file(file, layer)
     }
 
     #[implements("FR-004-AC-29", "NFR-001-AC-1")]

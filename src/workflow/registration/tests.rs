@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     keys::KeyType,
     registration::{ScopeBinding, WorkerPhase},
-    session::{fault, Provenance},
+    session::{fault, private_dir, Provenance},
 };
 
 struct Fixture {
@@ -22,8 +22,8 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
-    private_dir(&home, SESSION).unwrap();
+    let home = temp.path().join("nested/home");
+    Dir::provision(&home, SESSION).unwrap();
     let home = home.canonicalize().unwrap();
     let parent = Dir::open(&home, SESSION)
         .unwrap()
@@ -167,6 +167,18 @@ fn isolated_scope_blocks_archive_until_positive_absence() {
 }
 
 #[test]
+#[trace("FR-004-AC-27")]
+fn discovery_does_not_require_private_integrated_storage_until_it_exists() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(list(temp.path()).unwrap().is_empty());
+    private_dir(&temp.path().join(ROOT), SESSION).unwrap();
+    assert_eq!(list(temp.path()).unwrap_err().code, ErrorCode::Artifact);
+}
+
+#[test]
 #[trace("FR-004-AC-29")]
 fn recovery_joins_only_complete_unmodified_seals_to_attempts() {
     let mut fixture = fixture();
@@ -234,8 +246,7 @@ fn partial_publication_is_observed_and_continued_without_replacement() {
     fixture.session.reconcile(&fixture.tool).unwrap();
     let enrollment = fixture.session.enrollment().unwrap();
     let path = fixture.session.record.destination.clone();
-    private_dir(&path, ErrorLayer::Policy).unwrap();
-    let directory = fixture.session.policy_directory().unwrap();
+    let directory = Dir::provision(&path, ErrorLayer::Policy).unwrap();
     drop(directory.policy_lock().unwrap());
     let mut next = fixture.session.record.clone();
     next.publication = Some(Publication {

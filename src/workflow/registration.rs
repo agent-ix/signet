@@ -20,10 +20,7 @@ use crate::{
     keys::{KeyChoice, SignerMode},
     openssh::OpenSsh,
     registration::{self, Event, QualifiedWorker, Reply, Request, VerifiedCandidate},
-    session::{
-        integrated::Dir, private_dir, EnrollStep, NativeReference, OperatorAction,
-        PublicationIntent,
-    },
+    session::{integrated::Dir, EnrollStep, NativeReference, OperatorAction, PublicationIntent},
     statement::{decode, digest},
     Error, ErrorCode, ErrorLayer, Result,
 };
@@ -252,8 +249,7 @@ impl Registration {
             publication: None,
             archived: false,
         };
-        private_dir(home, SESSION)?;
-        let home_dir = Dir::open(home, SESSION)?.ok_or_else(invalid)?;
+        let home_dir = Dir::provision(home, SESSION)?;
         let parent = match home_dir.child(ROOT)? {
             Some(root) => root,
             None => match home_dir.create_child(ROOT) {
@@ -769,11 +765,12 @@ impl Registration {
         let enrollment = self.enrollment()?;
         crate::identity::check_identity(&enrollment, tool)?;
         let fresh = self.record.publication.is_none();
-        if fresh {
+        let directory = if fresh {
             self.fresh_destination()?;
-            private_dir(&self.record.destination, ErrorLayer::Policy)?;
-        }
-        let directory = self.policy_directory()?;
+            Dir::provision(&self.record.destination, ErrorLayer::Policy)?
+        } else {
+            self.policy_directory()?
+        };
         let _lock = directory.policy_lock()?;
         if fresh {
             self.fresh_destination()?;
