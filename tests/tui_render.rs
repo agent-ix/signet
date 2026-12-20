@@ -359,10 +359,16 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
         color: true,
         ..Dashboard::default()
     };
-    let first = render(&app, 100, 32);
-    app.tick = 4;
-    assert!(text(&first).contains("WORKING."));
-    assert!(text(&render(&app, 100, 32)).contains("WORKING.."));
+    for (width, height) in [(20, 7), (25, 12), (100, 32)] {
+        for (tick, suffix) in [(0, "WORKING."), (4, "WORKING.."), (8, "WORKING...")] {
+            app.tick = tick;
+            let header = text(&render(&app, width, height))
+                .chars()
+                .take(usize::from(width))
+                .collect::<String>();
+            assert!(header.trim_end().ends_with(suffix), "{header}");
+        }
+    }
     assert_eq!(
         tui::safe_text("untrusted\x1b[31m\rforged"),
         "untrusted\\u{1b}[31m\\rforged"

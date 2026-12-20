@@ -736,9 +736,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         );
         return;
     }
+    let (brand, separator) = if area.width < 27 {
+        (" SIGNET", " / ")
+    } else {
+        (" S I G N E T", "  /  ")
+    };
     let header = Line::from(vec![
-        Span::styled(" S I G N E T", palette.heading()),
-        Span::styled("  /  ", palette.label()),
+        Span::styled(brand, palette.heading()),
+        Span::styled(separator, palette.label()),
         Span::raw(app.screen.kind.label()),
         Span::raw(if matches!(app.screen.controls, Controls::Wait) {
             [".", "..", "..."][(app.tick / 4) % 3]
