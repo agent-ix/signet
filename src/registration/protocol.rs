@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::{
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{failed, Request, WorkerPhase};
-use crate::authenticator::AuthenticatorClass;
-use crate::keys::{self, KeyRole, KeyType, SignerMode};
-use crate::{Error, ErrorCode, ErrorLayer, Result};
+use crate::{
+    authenticator::AuthenticatorClass,
+    keys::{self, KeyRole, KeyType, SignerMode},
+    Error, ErrorCode, ErrorLayer, Result,
+};
 
 pub(super) const MAX_CANDIDATE: usize = 16_384;
 pub(super) const MAX_PUBLIC: usize = 8_192;
@@ -321,3 +325,6 @@ pub(super) fn put_string(output: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
     output.extend_from_slice(bytes);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

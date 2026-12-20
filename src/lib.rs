@@ -30,7 +30,7 @@ pub mod keys;
 #[cfg(feature = "runtime")]
 pub mod native;
 pub mod openssh;
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "cli", any(target_os = "linux", target_os = "macos")))]
 pub mod registration;
 #[cfg(feature = "runtime")]
 pub mod replay;
