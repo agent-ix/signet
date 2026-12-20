@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{failed, Request, WorkerPhase};
+use crate::keys::{self, KeyRole, KeyType, SignerMode};
+use crate::{Error, ErrorCode, ErrorLayer, Result};
+
+pub(super) const MAX_CANDIDATE: usize = 16_384;
+pub(super) const MAX_PUBLIC: usize = 8_192;
+const HEADER: usize = 40;
+const VERSION: u8 = 1;
+const MAX_PAYLOAD: usize = MAX_CANDIDATE + MAX_PUBLIC + super::MAX_SECRET + 8;
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const MODES: &[SignerMode] = &[
+    SignerMode::Software,
+    SignerMode::YubikeyTouch,
+    SignerMode::YubikeyUv,
+    SignerMode::YubikeyNoTouch,
+];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+pub(super) enum Kind {
+    Start = 1,
+    Passphrase = 2,
+    Confirm = 3,
+    Secret = 4,
+    ProviderStarted = 5,
+    Pin = 6,
+    ProviderDone = 7,
+    Candidate = 8,
+    Verify = 9,
+    Verified = 10,
+    DeviceFailure = 11,
+    Continue = 12,
+    Cancel = 13,
+    PinRejected = 14,
+}
+
+pub(super) struct Channel<'a> {
+    stream: UnixStream,
+    binding: [u8; 37],
+    sequence: u16,
+    deadline: Instant,
+    cancelled: &'a AtomicBool,
+}
+
+impl<'a> Channel<'a> {
+    pub(super) fn new(
+        stream: UnixStream,
+        request: Request,
+        phase: WorkerPhase,
+        deadline: Instant,
+        cancelled: &'a AtomicBool,
+    ) -> Result<Self> {
+        let mut binding = [0; 37];
+        binding[0] = VERSION;
+        binding[1..17].copy_from_slice(request.attempt.as_bytes());
+        binding[17..33].copy_from_slice(request.scope.as_bytes());
+        binding[33] = u8::from(request.choice.role() == KeyRole::Companion);
+        binding[34] = index(MODES, request.choice.mode())?;
+        binding[35] = index(KeyType::ALL, request.choice.key_type())?;
+        binding[36] = u8::from(phase == WorkerPhase::Verification);
+        Self::bound(stream, binding, deadline, cancelled)
+    }
+
+    fn bound(
+        stream: UnixStream,
+        binding: [u8; 37],
+        deadline: Instant,
+        cancelled: &'a AtomicBool,
+    ) -> Result<Self> {
+        stream
+            .set_read_timeout(Some(POLL_INTERVAL))
+            .map_err(|_| failed())?;
+        stream
+            .set_write_timeout(Some(POLL_INTERVAL))
+            .map_err(|_| failed())?;
+        Ok(Self {
+            stream,
+            binding,
+            sequence: 0,
+            deadline,
+            cancelled,
+        })
+    }
+
+    pub(super) fn accept(
+        stream: UnixStream,
+        cancelled: &'a AtomicBool,
+    ) -> Result<(Self, Request, WorkerPhase)> {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut channel = Self::bound(stream, [0; 37], deadline, cancelled)?;
+        let mut header = [0; HEADER];
+        let payload = channel.read_frame(&mut header)?;
+        if header[0] != VERSION || header[37..39] != [0, 0] || header[39] != Kind::Start as u8 {
+            return Err(failed());
+        }
+        let role = match header[33] {
+            0 => KeyRole::Primary,
+            1 => KeyRole::Companion,
+            _ => return Err(failed()),
+        };
+        let mode = *MODES.get(usize::from(header[34])).ok_or_else(failed)?;
+        let key_type = *KeyType::ALL
+            .get(usize::from(header[35]))
+            .ok_or_else(failed)?;
+        let phase = match header[36] {
+            0 => WorkerPhase::Generation,
+            1 => WorkerPhase::Verification,
+            _ => return Err(failed()),
+        };
+        let request = Request {
+            attempt: Uuid::from_slice(&header[1..17]).map_err(|_| failed())?,
+            scope: Uuid::from_slice(&header[17..33]).map_err(|_| failed())?,
+            choice: keys::admit(mode, keys::default_class(mode), role, Some(key_type))
+                .map_err(|_| failed())?,
+            timeout: Duration::from_millis(u64::from_be_bytes(
+                payload.as_slice().try_into().map_err(|_| failed())?,
+            )),
+        };
+        if request.timeout.is_zero() {
+            return Err(timeout());
+        }
+        channel.deadline = Instant::now()
+            .checked_add(request.timeout)
+            .ok_or_else(timeout)?;
+        channel.binding.copy_from_slice(&header[..37]);
+        channel.sequence = 1;
+        Ok((channel, request, phase))
+    }
+
+    pub(super) const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(super) fn send(&mut self, kind: Kind, payload: &[u8]) -> Result<()> {
+        if payload.len() > MAX_PAYLOAD {
+            return Err(failed());
+        }
+        let len = u32::try_from(HEADER + payload.len())
+            .map_err(|_| failed())?
+            .to_be_bytes();
+        let mut header = [0; HEADER];
+        header[..37].copy_from_slice(&self.binding);
+        header[37..39].copy_from_slice(&self.sequence.to_be_bytes());
+        header[39] = kind as u8;
+        self.write(&len)?;
+        self.write(&header)?;
+        self.write(payload)?;
+        self.advance()
+    }
+
+    pub(super) fn expect(&mut self, kind: Kind) -> Result<Zeroizing<Vec<u8>>> {
+        let (actual, payload) = self.receive()?;
+        if actual == kind as u8 {
+            Ok(payload)
+        } else {
+            Err(failed())
+        }
+    }
+
+    pub(super) fn expect_empty(&mut self, kind: Kind) -> Result<()> {
+        self.expect(kind)?
+            .is_empty()
+            .then_some(())
+            .ok_or_else(failed)
+    }
+
+    pub(super) fn receive(&mut self) -> Result<(u8, Zeroizing<Vec<u8>>)> {
+        let mut header = [0; HEADER];
+        let payload = self.read_frame(&mut header)?;
+        if header[..37] != self.binding || header[37..39] != self.sequence.to_be_bytes() {
+            return Err(failed());
+        }
+        self.advance()?;
+        if header[39] == Kind::Cancel as u8 && payload.is_empty() {
+            return Err(cancelled());
+        }
+        Ok((header[39], payload))
+    }
+
+    fn read_frame(&mut self, header: &mut [u8; HEADER]) -> Result<Zeroizing<Vec<u8>>> {
+        let mut length = [0; 4];
+        self.read(&mut length)?;
+        let len = usize::try_from(u32::from_be_bytes(length)).map_err(|_| failed())?;
+        let len = len
+            .checked_sub(HEADER)
+            .filter(|&len| len <= MAX_PAYLOAD)
+            .ok_or_else(failed)?;
+        self.read(header)?;
+        let mut payload = Zeroizing::new(vec![0; len]);
+        self.read(&mut payload)?;
+        Ok(payload)
+    }
+
+    fn advance(&mut self) -> Result<()> {
+        self.sequence = self.sequence.checked_add(1).ok_or_else(failed)?;
+        Ok(())
+    }
+
+    fn read(&mut self, mut buffer: &mut [u8]) -> Result<()> {
+        while !buffer.is_empty() {
+            self.check()?;
+            match self.stream.read(buffer) {
+                Ok(0) => return Err(failed()),
+                Ok(n) => buffer = &mut buffer[n..],
+                Err(error) if retry(&error) => (),
+                Err(_) => return Err(failed()),
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, mut buffer: &[u8]) -> Result<()> {
+        while !buffer.is_empty() {
+            self.check()?;
+            match self.stream.write(buffer) {
+                Ok(0) => return Err(failed()),
+                Ok(n) => buffer = &buffer[n..],
+                Err(error) if retry(&error) => (),
+                Err(_) => return Err(failed()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(cancelled())
+        } else if Instant::now() >= self.deadline {
+            Err(timeout())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn retry(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+fn index<T: Eq>(items: &[T], value: T) -> Result<u8> {
+    items
+        .iter()
+        .position(|item| *item == value)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(failed)
+}
+
+pub(super) fn cancelled() -> Error {
+    Error::new(
+        ErrorCode::Cancelled,
+        ErrorLayer::Terminal,
+        "registration cancelled",
+    )
+}
+
+pub(super) fn timeout() -> Error {
+    Error::new(
+        ErrorCode::Timeout,
+        ErrorLayer::Tool,
+        "the registration attempt expired",
+    )
+}
+
+pub(super) fn device_failure() -> Error {
+    Error::new(
+        ErrorCode::AttemptFailed,
+        ErrorLayer::Device,
+        "the security key didn’t complete registration",
+    )
+}
+
+pub(super) fn pin_rejected() -> Error {
+    Error::new(
+        ErrorCode::Identity,
+        ErrorLayer::Device,
+        "the security key rejected the PIN",
+    )
+}
+
+/// One SSH wire string, retaining the following bytes in the same slice.
+pub(super) fn string<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let len = usize::try_from(u32::from_be_bytes(input.get(..4)?.try_into().ok()?)).ok()?;
+    let (field, rest) = input.get(4..)?.split_at_checked(len)?;
+    *input = rest;
+    Some(field)
+}
+
+pub(super) fn put_string(output: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    output.extend_from_slice(
+        &u32::try_from(bytes.len())
+            .map_err(|_| failed())?
+            .to_be_bytes(),
+    );
+    output.extend_from_slice(bytes);
+    Ok(())
+}

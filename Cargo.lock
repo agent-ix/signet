@@ -775,6 +775,7 @@ dependencies = [
  "dbus",
  "ix-cli-kit",
  "ix-trace-rs",
+ "libc",
  "p256",
  "portable-pty",
  "ratatui",
@@ -791,6 +792,7 @@ dependencies = [
  "uuid",
  "windows",
  "windows-future",
+ "zeroize",
 ]
 
 [[package]]
