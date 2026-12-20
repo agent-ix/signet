@@ -53,12 +53,13 @@ verification from physical touch and the local handle's file passphrase.
 
 ## Decision
 
-Build a separately packaged, enrollment-only OpenSSH worker with a bounded,
-typed broker protocol. Build from a verified pinned upstream source release,
+Build a separately packaged Rust enrollment worker with a bounded, typed
+broker protocol. Link the matching OpenSSH build's internal functions
+through a narrow Rust FFI boundary. Build from a verified pinned upstream source release,
 starting with the characterized 10.6p2 source as a baseline and reviewing
-security updates before selecting the release pin. Maintain a narrow packaging
-patch against that release, with an upstreaming path. The Signet repository
-does not vendor OpenSSH or reimplement its cryptography. Implementation requires
+security updates before selecting the release pin. Treat its internal ABI as
+part of the pin. The Signet repository does not vendor OpenSSH or reimplement
+its cryptography. Implementation requires
 an owner for source verification, package signing, security update triage,
 rebuild and requalification on every worker/provider upgrade. Upstream
 acceptance is optional for delivery. The initial qualification target is
@@ -66,9 +67,13 @@ macOS with the selected OpenSSH installation's FIDO-capable packaging and
 a Linux Docker test build. No package or supported Mac configuration is
 established by this ADR.
 
-The worker should reuse OpenSSH's generation and FIDO enrollment paths and
-encrypted OpenSSH private-key serialization to an in-memory buffer. Replace
-the stock enrollment prompt and file-write paths in this entry point. The
+Invoke `sshkey_generate` for software and `sshsk_enroll` through the
+matching OpenSSH security-key client and verified helper for FIDO. Serialize
+through `sshkey_private_to_fileblob` into an in-memory buffer and verify
+interoperability through `sshkey_parse_private_fileblob` in an isolated
+verification path. These source-level seams are available for investigation.
+Their linked ABI, helper pairing and memory behavior still need a build
+spike. The new Rust entry point omits stock prompt and file-write paths. The
 worker receives a plan/step and inherited broker endpoint, with no final or
 staging filesystem pathname. Remove all disk output paths from the dedicated
 entry point, including resident-key and attestation-file options. Audit
@@ -80,6 +85,19 @@ EOF, malformed frames, mismatched or empty confirmation, expired attempt
 and provider failure. In this profile every generated private key or local
 handle is passphrase protected. Existing import handles are validated under
 their current rules.
+[OpenSSH key API](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/sshkey.h),
+[OpenSSH FIDO client](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-sk-client.c).
+
+The stock helper does not provide a typed touch callback. The Rust worker
+can identify when it starts an approved FIDO call and offer conditional
+guidance, “Touch your YubiKey if it flashes,” while treating all typing
+as inactive. Reserve a precise “Touch pending” status for an actual
+provider-phase event. If integration requires a provider behavior change
+to establish the requested interaction, qualify a Rust FFI/libfido2 adapter
+that retains OpenSSH handle compatibility, or obtain separate approval for
+a narrowly maintained upstream patch and its update ownership. Unknown
+PIN/touch failures remain device errors. An unqualified route stays
+unavailable. [OpenSSH internal USB provider](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/sk-usbhid.c).
 
 The UI admits a worker only when the selected installation, worker, provider,
 helper, OS and protocol match a locally trusted qualification descriptor.
@@ -302,6 +320,20 @@ makes no automated release or security qualification claim.
 | Stock OpenSSH Docker | Pinned native OpenSSH processes with synthetic entries and simulated FIDO. Record actual prompt/exit/artifact combinations on success and helper failure. | Stock upstream behavior for that build. Fake FIDO does not measure a YubiKey or prove supported timing or order on Mac. |
 | EA-273 qualified worker in Docker | Synthetic passphrase/PIN only. Faults at framing, serialization, every durable write, deadline and child/parent termination. Observe actual writes and reaping. Test wrong images, env, missing helper, changed provider, malformed records, denied policy writes and valid signing interoperability through current CLI. | All staged bytes encrypted from first write and no secret traces. Verify approved key formats with the selected stock OpenSSH. No hardware or host-terminal claims. |
 | EA-273 native macOS with dedicated test device | Record terminal app/size, OS, architecture, Signet build, package/provider/helper digests, dedicated YubiKey model/firmware and route. Run single software/FIDO and dual registration, prompt without PIN and with PIN, remove/reinsert device, touch timeout, cancel at each action, resume between keys and after process death, and publish then sign/verify. Run Manage keys and first setup with separate test homes. | Confirm physical touch timing, PIN separation, alternate-screen continuity, no queued input, worker tree cleanup, provisioning and public identity. Use non-production credentials and record redacted outcomes only. Pending; no hardware result in EA-272. |
+
+### Stock process observations
+
+`make test-ssh-keygen-askpass` exercises actual OpenSSH 10.6p2 in Docker
+using synthetic entries and a fake FIDO provider. Forced askpass works
+without a TTY or display. File-passphrase mismatch reissues both requests.
+Two unsuccessful helper calls can leave an unencrypted composite private
+key and public key with successful process exit. Successful fake FIDO
+enrollment requests a PIN before the pair of file passphrases. The helper
+gets no typed hint for any of these entries. Touch instructions appear on
+stdout, and fake touch refusal can be reported on stderr as incorrect PIN.
+These observations rule out using stock prompt order or diagnostic text as
+an authority for any proposed stage. The qualified Rust flow collects the
+file entries before the device call so correction cannot repeat device work.
 
 ### Alternatives considered
 
