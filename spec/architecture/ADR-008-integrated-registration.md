@@ -72,8 +72,7 @@ matching OpenSSH security-key client and verified helper for FIDO. Serialize
 through `sshkey_private_to_fileblob` into an in-memory buffer and verify
 interoperability through `sshkey_parse_private_fileblob` in an isolated
 verification path. These source-level seams are available for investigation.
-Their linked ABI, helper pairing and memory behavior still need a build
-spike. The new Rust entry point omits stock prompt and file-write paths. The
+The new Rust entry point omits stock prompt and file-write paths. The
 worker receives a plan/step and inherited broker endpoint, with no final or
 staging filesystem pathname. Remove all disk output paths from the dedicated
 entry point, including resident-key and attestation-file options. Audit
@@ -88,16 +87,23 @@ their current rules.
 [OpenSSH key API](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/sshkey.h),
 [OpenSSH FIDO client](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-sk-client.c).
 
-The stock helper does not provide a typed touch callback. The Rust worker
-can identify when it starts an approved FIDO call and offer conditional
-guidance, “Touch your YubiKey if it flashes,” while treating all typing
-as inactive. Reserve a precise “Touch pending” status for an actual
-provider-phase event. If integration requires a provider behavior change
-to establish the requested interaction, qualify a Rust FFI/libfido2 adapter
-that retains OpenSSH handle compatibility, or obtain separate approval for
-a narrowly maintained upstream patch and its update ownership. Unknown
-PIN/touch failures remain device errors. An unqualified route stays
-unavailable. [OpenSSH internal USB provider](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/sk-usbhid.c).
+A FIDO route is eligible with a qualified typed `ProviderCallStarted`
+event emitted immediately before the worker's bound hardware invocation,
+and an attributed completion, PIN request or typed failure afterward.
+The call-start event is sufficient for the hardware-only wait: show
+“Touch your YubiKey if it flashes” and disable typing for the full call.
+Reserve the precise status “Touch pending” for optional `TouchPending`
+events whose provider contract proves that phase. The stock helper has
+a blocking request/response interface, so the worker can report the call
+boundary and cannot infer a precise touch phase from it. A typed PIN-required
+result may lead to a new provider call with the PIN. A qualified adapter
+must distinguish the needed PIN from an unclassified refusal. Unknown
+PIN/touch failures remain generic device errors. A provider change, if
+needed, requires qualification of a Rust FFI/libfido2 adapter that retains
+OpenSSH handles, or separate approval of a narrowly maintained upstream
+patch and its update ownership.
+[OpenSSH FIDO client](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-sk-client.c#L296-L365),
+[OpenSSH internal USB provider](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/sk-usbhid.c).
 
 The UI admits a worker only when the selected installation, worker, provider,
 helper, OS and protocol match a locally trusted qualification descriptor.
@@ -134,7 +140,8 @@ this integration. Show a typed unavailable reason in the public plan review.
   version, operation ID, key role and sequence to one admitted operation.
 - Use bounded framed messages on a versioned schema. Separate
   `RequestPassphrase`, `ConfirmPassphrase`, `RequestPin`,
-  `TouchPending`, `ProviderComplete` and `EncryptedCandidate`.
+  `ProviderCallStarted`, optional `TouchPending`, `ProviderComplete` and
+  `EncryptedCandidate`.
   A touch notification has no response. `Cancel` is a terminal control
   result. No secret reply represents cancel or EOF. Stale, malformed,
   duplicate, oversized or out-of-order active-attempt frames fail closed.
@@ -150,18 +157,22 @@ this integration. Show a typed unavailable reason in the public plan review.
   independent of the file passphrase. Discard it after the provider call.
   Require an explicit input event on the newly focused secret field, with
   paste and pretyped keys dropped across prompt boundaries.
-- The core creates a durable attempt intent before launch. The worker alone
-  handles clear generated key material and has no file-writer path. The
-  broker accepts an encrypted candidate only on the authorized sequence,
-  when the worker and provider have completed and been reaped successfully.
-  Verify supported nonempty encryption metadata with a reviewed format reader
-  or the qualified OpenSSH API. Independently open the in-memory candidate
-  with the transient confirmed passphrase and derive its public identity.
-  Require exact planned key type and provider metadata, matching public key
-  bytes and role/attempt binding. Negative empty-passphrase testing is useful
-  defense in depth but an arbitrary load error does not prove encryption.
-  No command-line secret or on-disk candidate may be used for this check.
-  Clear every remaining passphrase buffer after verification or abort.
+- The generation worker and a separate, short-lived verification worker
+  are the only processes that handle clear generated key material. Both
+  have no private-file writer, receive no filesystem output path and use
+  separately bound private IPC endpoints. Once the generation worker and
+  provider have completed and been reaped, the broker passes the encrypted
+  candidate and transient confirmed file passphrase to the verifier.
+  The verifier first checks approved nonempty encryption metadata and
+  bounded format parameters, then opens the candidate in memory and derives
+  the public identity. Its reply contains the original attempt and role,
+  candidate digest, exact public key/type and typed verification outcome.
+  The broker checks that binding, planned type, provider metadata and
+  matching public bytes. Require the verifier to exit and be reaped before
+  staging. An arbitrary empty-passphrase load error does not establish
+  protection. Check dump, swap, abort and process-tree behavior for both
+  workers. Clear the verifier's private material and every remaining
+  passphrase buffer on completion or abort.
 - Stage only the validated encrypted candidate under the private session.
   Bind the private/public pair and operation/provenance in a durable sealed
   role record. Establish a single commit point for the pair, for example
@@ -172,16 +183,52 @@ this integration. Show a typed unavailable reason in the public plan review.
   Recovery may reread the sealed role and revalidate its digests and public
   evidence. Incomplete, altered or legacy unsealed artifacts do not satisfy
   the integrated recovery guard. There is no destructive hardware cleanup.
-- Distinguish stopping the worker from losing the TUI. A monotonic deadline
-  covers all attempts, including secret entry and provider waits, bounded
-  by the current 120-second limit unless the existing library override
-  applies. Cancel closes input authority, invalidates outstanding replies,
-  requests termination and kills/reaps the isolated process tree. Broker
-  EOF and a verified supervisor lifetime handle cover uncatchable UI death.
-  Qualification must show no orphan worker, helper or channel writer on the
-  real host. On restart, a possibly live or unverified worker identity blocks
-  continuation. PID numbers alone are inadequate. Checkpoint and container
-  recovery do not substitute for that host test.
+
+### Session profile and process ownership
+
+Give integrated enrollment its own immutable profile discriminator and
+incompatible private session record version. Use version 3 with an exact
+`integrated_registration` profile only after allocating those values in
+the normative schema. Keep version 2 for current sessions and do not
+migrate an attempt between prompt routes. The current reader checks its
+version before inspecting session artifacts, so older clients refuse the
+new record before attempting legacy reconciliation. Keep unsealed staging
+under private profile-specific paths outside the legacy artifact names.
+Every current entry point that opens this version must use the seal-aware
+reader and legal transitions or explicitly refuse. CLI enrollment and
+legacy library operation keep version 2 and explicitly refuse integrated
+resume. This applies to listing-derived offers, recovery, publication and
+archive, including after a downgrade or a failed decoder. The existing
+native import step can be used for the primary of an integrated dual plan
+only after its persisted companion seal has been validated. It retains
+its exact-reference validation and atomic record. Existing v2 resume uses
+the original prompt route. Published public formats remain version 2.
+[Private session reader](../../src/session/store.rs).
+
+Persist the attempt and unique supervisor scope identifier before
+authorizing any process launch. The supervisor must own a stopped or
+gate-blocked worker before it can run provider code, bind its checked
+image and lifetime to that scope, and acknowledge that binding durably
+before releasing the one-shot gate. Gate EOF aborts. Apply the same
+discipline to the verifier and track the provider helper within the
+generation scope. A crash before binding cannot release a worker. Recovery
+still verifies that any gated stub is gone. A crash after binding is
+recovered by the original scope identity, including a crash between
+release and the next checkpoint. If the supervisor cannot give a positive
+absence or stopped-and-reaped proof, hold the operation in a blocked
+stopping state. Neither retry, reconcile, archive nor clean up its
+artifacts while a process could still use them. PID alone cannot establish
+liveness or ownership. EA-273 must demonstrate a real host mechanism for
+this ordering, including loss of both the TUI and its supervisor. Hosts
+without a qualified mechanism cannot enable the integrated route.
+
+A monotonic deadline covers prompting, provider interaction, verification
+and process teardown, bounded by the existing 120-second attempt limit
+unless the existing library override applies. Cancel revokes input and
+closes outstanding replies while the supervisor terminates the scope.
+Only an observed reap or verified empty scope makes recovery actionable.
+Qualification must show no orphan worker, verifier, helper or channel
+writer on the real host. A checkpoint alone supplies no process proof.
 
 The trust boundary includes the OS, local terminal and input path, Signet,
 the admitted worker, loader and FIDO provider/helper, the private session
@@ -210,10 +257,10 @@ Register signer  ada
 ✓ Companion   Software   mldsa44-ed25519   Post-quantum hybrid  Recorded
 › Primary     YubiKey    ecdsa-sk          Classical 256         In progress
 
-  Touch your YubiKey
+  Waiting for your security key
 
   ┌──────────────────────────────────────────────────────┐
-  │ Touch the sensor when it flashes.                    │
+  │ Touch your YubiKey if it flashes.                    │
   └──────────────────────────────────────────────────────┘
   Esc Cancel
 ```
@@ -223,17 +270,36 @@ and **Confirm file passphrase**, with a styled masked field and focused cursor.
 An empty value or mismatch clears the confirmation flow and shows one short
 warning, such as “Passphrases differ. Enter the file passphrase again.” For
 a FIDO PIN request use the distinct **Security key PIN** action and help
-“Enter the PIN for this key.” Do not show a PIN field merely because the
-plan names a YubiKey. Render a touch action only while the qualified provider
-reports a pending touch for this operation, including if enrollment needs a
-touch for a no-touch signing configuration. “Touch your YubiKey” is an
-instruction, never evidence of touch. Do not show an editable field or cursor
-while waiting. In that phase drain every non-control terminal input,
-including bracketed paste and repeats. Flush again at the transition under
-the sole input owner so queued Enter, characters and pastes cannot become a
-PIN, a passphrase or an acknowledgement for the next action. A native system
-identity import uses the verified public fields and does not invent secret
-prompts or touch events.
+“Enter the PIN for this key.” The PIN field follows a typed request and
+operator activation. Show the hardware-only wait for each qualified
+provider call, including if enrollment requires touch for a no-touch signing
+configuration. Display a precise pending status only with the optional
+typed phase event. Hardware guidance never attests presence. The current
+native import uses verified public fields and defines no secret prompts.
+
+The input guarantee applies at Signet's local terminal receive boundary.
+During hardware wait disable the editable field and cursor, and continuously
+drain everything except cancel controls. One input owner tags bytes on first
+read with the current phase epoch. Tag any decoded key with its original input
+epoch and discard fragments spanning an epoch change. At the boundary discard
+queued application events, bracketed paste and decoder state, and flush unread
+terminal input with `tcflush(TCIFLUSH)` or a qualified equivalent. Abort the
+attempt if the input owner cannot establish this boundary. After a device
+wait, a requested PIN first shows **F2 Enter PIN** with no editor. Only a
+separate activation received in that phase enables an empty PIN field and
+establishes another input epoch. Drop queued data again before enabling the
+editor. Enter alone cannot open the field. Submit only a nonempty freshly
+entered PIN with a separate in-field Enter. Discard any detectable repeat,
+paste or split event from before activation. Apply the epoch and discard rules
+at all secret prompt transitions.
+
+An ordinary macOS PTY supplies untagged bytes and cannot prove when a physical
+key was pressed before delivery. A key held across phases may generate new,
+indistinguishable bytes after activation. Qualification tests Signet's
+observable ingress, queue and decoder boundary plus deliberate activation
+and submission on the supported local terminal. A guarantee about physical
+keypress time or a terminal withholding input upstream is outside this
+profile. [Apple terminal queue semantics](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/tcflush.3.html).
 
 - **First time and Manage keys.** Confirm the public plan and fresh
   destination before allocating a session. Back here is neutral. Manage
@@ -257,9 +323,13 @@ prompts or touch events.
   a sealed exact role if its operation has ended, but makes no claim about
   actual prompt completion. A missing or invalid seal cannot advance that
   role and requires a fresh enrollment for further generation. Preserve
-  prior recorded roles. A durable publication intent supports read-only
-  observation or explicit completion of only the missing exact policy
-  files. Inconsistent destination bytes refuse.
+  prior recorded roles. Following a publication interruption, re-open the
+  immutable intent and inspect the allowed-signers file and Enrollment
+  separately as missing, exact, or conflicting. Read-only observation
+  can record publication only if both are exact. Explicit continuation
+  must revalidate the original destination and digest, then create only
+  missing intended files without replacement. Refuse any conflicting file
+  and leave its bytes intact.
 - **Cancel, timeout and failure.** Before durable intent, leave the draft
   without a failed attempt. After intent, interrupt and wait for reaping.
   Keep the checklist with a short typed warning and offer reconcile or
@@ -276,23 +346,29 @@ stateDiagram-v2
     [*] --> Plan
     Plan --> Unstarted: confirm and save
     Unstarted --> Armed: durable attempt intent
-    Armed --> SecretEntry: qualified worker starts
+    Armed --> Supervised: bind scope and gated child
+    Supervised --> SecretEntry: release qualified worker
     SecretEntry --> DeviceWait: confirmed pair and FIDO step
     SecretEntry --> Checking: software candidate and worker reaped
     DeviceWait --> Checking: provider complete and worker reaped
-    Unstarted --> Checking: exact native import
+    Unstarted --> Ready: record exact native import
     Checking --> Sealed: exact protected role durably staged
     Sealed --> Unstarted: record role, next planned step
     Sealed --> Ready: record final role
     Armed --> Recovery: interrupted or failed
-    SecretEntry --> Recovery: interrupted or failed
-    DeviceWait --> Recovery: interrupted or failed
+    Supervised --> Stopping: interrupted before release
+    SecretEntry --> Stopping: interrupted
+    DeviceWait --> Stopping: interrupted
+    Stopping --> Recovery: verified reap or empty scope
     Checking --> Recovery: interrupted or failed
     Sealed --> Recovery: crash before recording role
     Recovery --> Sealed: stopped and exact seal verified
     Recovery --> Archived: explicitly archive
     Ready --> Publishing: explicit publish, durable exact intent
     Publishing --> Published: verify exact complete policy
+    Publishing --> PublicationPaused: interrupted
+    PublicationPaused --> Publishing: explicit exact continuation
+    PublicationPaused --> Published: observe both exact files read-only
 ```
 
 ## Proposed criteria and evidence
@@ -308,9 +384,9 @@ makes no automated release or security qualification claim.
 | ID | Proposed observable criterion | Verification obligation |
 |---|---|---|
 | RQ-272-1 | On first registration, Manage keys or resume, one alternate-screen checklist shows the fixed plan order and only marks roles recorded or signer registered after corresponding durable evidence. Back before confirmation leaves no session. | State model of plan/order/projection and publication. Future PTY and render checks at 100×32, 48×12 and NO_COLOR for each entry and resume. |
-| RQ-272-2 | A generation step has two distinct masked file entries, conditional masked PIN, and hardware-only touch with no queued input. Raw worker prompts never appear. Empty/mismatched secret entry produces no usable authorization. | State model of prompt gating, invalid input and ordering. Future PTY with synthetic strings, paste, repeat, late Enter, resize, Ctrl-C, and capture inspection. |
+| RQ-272-2 | A generation step has two distinct masked file entries, conditional masked PIN, and a hardware-only wait on a bound provider call. Input received during the wait, including partial decodes, is discarded and cannot cross into a new prompt. A requested PIN after the wait needs distinct activation and nonempty submission. Raw worker prompts never appear. Empty/mismatched secret entry produces no usable authorization. | State model of prompt gating, prior-epoch, split and repeated events. Future PTY with synthetic strings, paste, repeat, late and split input, delayed decoding, resize, Ctrl-C and capture inspection on the actual input owner. |
 | RQ-272-3 | A qualified, operation-bound worker produces an encrypted-only candidate after passphrase and provider gates. Unknown worker/protocol, failure or stale intent cannot cause a persistent unprotected write or generate against an unapproved route. | Model guards candidate, write and transcript effects. Future package review and instrumentation of every create/write and descendant, including faults and disconnect while a reply is in flight. |
-| RQ-272-4 | Cancel, timeout or worker/TUI death revokes input authority and ends the process tree. Recovery advances only from a sealed exact durable role and never generates a role twice for the session. | Model fault/recovery sequences. Future SIGKILL/timeout tests at each handoff and write boundary, including process identity reuse and helper cleanup. |
+| RQ-272-4 | Cancel, timeout or worker/TUI death revokes input authority and ends the process tree. Recovery advances only after verified process stop and on an exact durable role seal. An integrated session cannot fall through to legacy recovery or generate a role twice. | Model fault/recovery sequences. Future SIGKILL/timeout tests around intent, scope binding, launch release and every write, including simultaneous supervisor death, identity reuse and helper cleanup. Exercise v2 and integrated resumes across new TUI, CLI, library and previous-release readers. |
 | RQ-272-5 | A fresh policy is published only with exact durable identities for all required roles and an explicit durable publication intent. Partial publication recovers without changing existing mismatched bytes or activating a different set. | Model publication effects, conflict, resume and projection. Future real core crash-injection, publication races and driver parity with CLI/signing. |
 | RQ-272-6 | Availability is limited to explicitly qualified installation/host/provider combinations. Evidence names the exercised binary, provider, OS, device or double, and distinguishes characterization, integration and physical hardware. | Stock process and fake FIDO contracts in Docker. Separate qualified-worker PTY/package tests and physical test record under NFR-002. |
 
@@ -320,6 +396,7 @@ makes no automated release or security qualification claim.
 |---|---|---|
 | Reference design | Exhaustive reachable graph from single software/FIDO and dual plans, ordered prompt frames, progress, state faults, recovery and publication. Bounded mutation fuzzing of the same operations and malformed frames with saved regression inputs. | Assert reachable-state and per-event safety obligations plus witness paths to completion and recovery. The model abstracts trusted verification results, one serialized owner and filesystem commit points. It establishes no OS, parser, UI, encryption or worker property. |
 | Stock OpenSSH Docker | Pinned native OpenSSH processes with synthetic entries and simulated FIDO. Record actual prompt/exit/artifact combinations on success and helper failure. | Stock upstream behavior for that build. Fake FIDO does not measure a YubiKey or prove supported timing or order on Mac. |
+| Disposable Rust link spike | Rust 1.98.1, Debian Bookworm arm64, pinned 10.6p2 stage, OpenSSL 3.0.22. Link the software key/parse functions and the FIDO enrollment symbol. Generate the ephemeral composite in memory and reopen it under a synthetic passphrase. | Nonroot, read-only, network-disabled execution reopened an AES-256-CTR private blob with a matching public identity. Wrong and empty passphrases returned `SSH_ERR_KEY_WRONG_PASSPHRASE`. One-off Linux feasibility evidence on EA-272. The FIDO symbol linked without a device call. EA-273 needs a reproducible build, pairing and execution test. |
 | EA-273 qualified worker in Docker | Synthetic passphrase/PIN only. Faults at framing, serialization, every durable write, deadline and child/parent termination. Observe actual writes and reaping. Test wrong images, env, missing helper, changed provider, malformed records, denied policy writes and valid signing interoperability through current CLI. | All staged bytes encrypted from first write and no secret traces. Verify approved key formats with the selected stock OpenSSH. No hardware or host-terminal claims. |
 | EA-273 native macOS with dedicated test device | Record terminal app/size, OS, architecture, Signet build, package/provider/helper digests, dedicated YubiKey model/firmware and route. Run single software/FIDO and dual registration, prompt without PIN and with PIN, remove/reinsert device, touch timeout, cancel at each action, resume between keys and after process death, and publish then sign/verify. Run Manage keys and first setup with separate test homes. | Confirm physical touch timing, PIN separation, alternate-screen continuity, no queued input, worker tree cleanup, provisioning and public identity. Use non-production credentials and record redacted outcomes only. Pending; no hardware result in EA-272. |
 
@@ -359,7 +436,7 @@ file entries before the device call so correction cannot repeat device work.
 
 ## Consequences
 
-The packaging patch, private IPC and UI secret handling become part of the
+The worker bindings, private IPC and UI secret handling become part of the
 trusted code base. Qualification must establish the reviewed changes on
 the actual selected toolchain and platform. Before enabling the profile,
 EA-273 needs a working worker build, a proven binding to its package and
