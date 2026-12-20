@@ -158,7 +158,11 @@ this integration. Show a typed unavailable reason in the public plan review.
   buffers, including queued events and serialization. Do not retain values
   in widget state clones, traces, argv, environment, core dumps, swap,
   temporary files, durable session state or public output. Qualify process
-  dump restrictions and memory handling on each target. Keep the PIN
+  dump restrictions and memory handling on each target. NFR-001-AC-6 permits
+  encrypted macOS paging solely for transient OpenSSH and linked FIDO provider
+  allocations inside isolated workers. Signet-owned credential buffers stay
+  locked in memory. Qualification requires positive kernel evidence of encrypted
+  paging or its enforced absence and successful locking. Keep the PIN
   independent of the file passphrase. Discard it after the provider call.
   Require an explicit input event on the newly focused secret field, with
   paste and pretyped keys dropped across prompt boundaries.
