@@ -294,11 +294,22 @@ fn registration_boundary_pty_child() {
             break;
         }
     }
+    input.boundary().unwrap();
+    let interrupted = input.present(|| {
+        println!("FIXTURE_PAINTING_INTERRUPT");
+        wait_for_file("interrupt-queued");
+        Ok(())
+    });
+    assert!(
+        interrupted.is_err(),
+        "Ctrl-C must interrupt the newly painted field"
+    );
+    assert!(input.interrupted_boundary);
 }
 
 #[test]
-#[trace("FR-007-AC-27")]
-fn input_queued_while_the_field_is_painted_is_discarded() {
+#[trace("FR-007-AC-13", "FR-007-AC-27")]
+fn repaint_discards_queued_typeahead_and_preserves_ctrl_c() {
     let temp = tempfile::tempdir().unwrap();
     let binary = std::env::current_exe().unwrap();
     let mut view = driver::ViewDriver::launch_fixture(
@@ -320,6 +331,9 @@ fn input_queued_while_the_field_is_painted_is_discarded() {
     view.send("\x1b[200~unfinished-paste");
     std::fs::write(temp.path().join("pasted"), []).unwrap();
     view.see_prompt("FIXTURE_QUARANTINED");
-    view.send("\x03");
+    view.send("\x03\x1b[201~");
+    view.see_prompt("FIXTURE_PAINTING_INTERRUPT");
+    view.send("queued-input\x03");
+    std::fs::write(temp.path().join("interrupt-queued"), []).unwrap();
     assert!(view.ended());
 }

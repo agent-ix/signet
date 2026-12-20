@@ -243,22 +243,14 @@ impl Input {
         self.boundary()
     }
 
-    #[implements("FR-007-AC-27")]
+    #[implements("FR-007-AC-13", "FR-007-AC-27")]
     pub(super) fn boundary(&mut self) -> Result<()> {
-        // If a paste has already entered the decoder, drain its framing
-        // before a flush can discard the closing marker.
-        for _ in 0..BOUNDARY_DRAIN_LIMIT {
-            if !self.decoder.paste_unfinished() {
-                break;
-            }
-            match self.read(0)? {
-                Read::Byte(Some(Key::Interrupt)) => {
-                    self.interrupted_boundary = true;
-                    return Err(terminal_refusal("interrupted at input boundary"));
-                }
-                Read::Byte(_) => {}
-                Read::Idle => break,
-            }
+        // Discard queued keys even when no paste is in progress. An
+        // interrupt typed while the terminal painted must survive promotion
+        // to the new input epoch, and paste framing must settle before flush.
+        if self.pending_interrupt()? {
+            self.interrupted_boundary = true;
+            return Err(terminal_refusal("interrupted at input boundary"));
         }
         if self.decoder.paste_unfinished() {
             return Err(terminal_refusal("unfinished registration paste"));

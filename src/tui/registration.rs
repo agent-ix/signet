@@ -50,10 +50,18 @@ impl<'a> Display<'a> {
         })
     }
 
-    fn boundary(&mut self) -> Result<()> {
+    fn boundary(&mut self) -> FlowResult<()> {
         self.scroll = 0;
         self.size = None;
-        self.input.boundary()
+        let cleared = self.input.boundary();
+        self.boundary_result(cleared)
+    }
+
+    fn boundary_result(&self, result: Result<()>) -> FlowResult<()> {
+        if self.input.interrupted_boundary {
+            return Err(FlowError::Quit);
+        }
+        Ok(result?)
     }
 
     fn present(
@@ -147,10 +155,7 @@ impl<'a> Display<'a> {
         warning: Option<&str>,
     ) -> FlowResult<Command> {
         let presented = self.present(summary, action, None, warning);
-        if self.input.interrupted_boundary {
-            return Err(FlowError::Quit);
-        }
-        presented?;
+        self.boundary_result(presented)?;
         loop {
             self.draw(summary, action, None, warning)?;
             let key = self.input.next()?;
@@ -299,7 +304,8 @@ fn complete(
                 confirmed = warning.is_none();
             }
             (Action::Publish | Action::ContinuePublication, Command::Accept) => {
-                display.present(&summary, Action::Publishing, None, None)?;
+                let presented = display.present(&summary, Action::Publishing, None, None);
+                display.boundary_result(presented)?;
                 warning = display
                     .after_work(session.publish(tool))?
                     .err()
