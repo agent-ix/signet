@@ -22,6 +22,7 @@ use crate::tui::owner::{terminal_error, terminal_refusal};
 use crate::Result;
 
 const ESCAPE_WAIT: Duration = Duration::from_millis(40);
+const BOUNDARY_DRAIN_LIMIT: usize = 8192;
 pub(super) enum Key {
     Cancel,
     Interrupt,
@@ -71,8 +72,11 @@ impl Decoder {
         self.epoch = self.epoch.wrapping_add(1);
         self.bytes.as_mut_slice().zeroize();
         // Preserve only enough framing to reject an incomplete old event.
-        // Quarantine paste through its closing marker even across a flush.
         self.length = 0;
+    }
+
+    fn paste_unfinished(&self) -> bool {
+        self.paste || self.paste_start != 0 || matches!(self.fragment, Some(Fragment::Escape(_)))
     }
 
     fn reset(&mut self) {
@@ -92,6 +96,11 @@ impl Decoder {
     }
 
     fn byte(&mut self, byte: u8, now: Instant) -> Option<Key> {
+        if byte == 3 {
+            self.reset();
+            self.paste_end = 0;
+            return Some(Key::Interrupt);
+        }
         if self.paste {
             const END: &[u8] = b"\x1b[201~";
             if byte == END[self.paste_end] {
@@ -104,10 +113,6 @@ impl Decoder {
                 self.paste_end = usize::from(byte == END[0]);
             }
             return None;
-        }
-        if byte == 3 {
-            self.reset();
-            return Some(Key::Interrupt);
         }
         if byte == 27 {
             self.reset();
@@ -204,7 +209,14 @@ pub(super) struct Input {
     stdin: Stdin,
     decoder: Decoder,
     raw: LockedBytes,
+    pub(super) interrupted_boundary: bool,
 }
+
+enum Read {
+    Idle,
+    Byte(Option<Key>),
+}
+
 impl Input {
     pub(super) fn enter() -> Result<Self> {
         let raw = LockedBytes::new(1)
@@ -213,6 +225,7 @@ impl Input {
             stdin: io::stdin(),
             decoder: Decoder::new()?,
             raw,
+            interrupted_boundary: false,
         };
         input.boundary()?;
         execute!(
@@ -225,7 +238,35 @@ impl Input {
     }
 
     #[implements("FR-007-AC-27")]
+    pub(super) fn present(&mut self, render: impl FnOnce() -> Result<()>) -> Result<()> {
+        render()?;
+        self.boundary()
+    }
+
+    #[implements("FR-007-AC-27")]
     pub(super) fn boundary(&mut self) -> Result<()> {
+        // If a paste has already entered the decoder, drain its framing
+        // before a flush can discard the closing marker.
+        for _ in 0..BOUNDARY_DRAIN_LIMIT {
+            if !self.decoder.paste_unfinished() {
+                break;
+            }
+            match self.read(0)? {
+                Read::Byte(Some(Key::Interrupt)) => {
+                    self.interrupted_boundary = true;
+                    return Err(terminal_refusal(
+                        "registration input interrupted at a boundary",
+                    ));
+                }
+                Read::Byte(_) => {}
+                Read::Idle => break,
+            }
+        }
+        if self.decoder.paste_unfinished() {
+            return Err(terminal_refusal(
+                "cannot restore registration input framing",
+            ));
+        }
         self.decoder.advance();
         tcflush(&self.stdin, QueueSelector::IFlush)
             .map_err(|_| terminal_refusal("cannot discard queued registration input"))
@@ -233,26 +274,25 @@ impl Input {
 
     #[implements("FR-007-AC-27")]
     pub(super) fn next(&mut self) -> Result<Option<Key>> {
+        match self.read(25_000_000)? {
+            Read::Idle => Ok(self.decoder.expire(Instant::now())),
+            Read::Byte(key) => Ok(key),
+        }
+    }
+
+    fn read(&mut self, tv_nsec: rustix::event::Nsecs) -> Result<Read> {
         let mut fds = [PollFd::new(&self.stdin, PollFlags::IN)];
-        let ready = poll(
-            &mut fds,
-            Some(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 25_000_000,
-            }),
-        );
+        let ready = poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec }));
         match ready {
-            Ok(0) | Err(rustix::io::Errno::INTR) => {
-                return Ok(self.decoder.expire(Instant::now()));
-            }
+            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(Read::Idle),
             Ok(_) if fds[0].revents().contains(PollFlags::IN) => {}
             _ => return Err(terminal_refusal("registration input is unavailable")),
         }
         let bytes = self.raw.as_mut_slice();
         let read = read(&self.stdin, &mut *bytes);
         let key = match read {
-            Ok(1) => Ok(self.decoder.byte(bytes[0], Instant::now())),
-            Err(rustix::io::Errno::INTR) => Ok(None),
+            Ok(1) => Ok(Read::Byte(self.decoder.byte(bytes[0], Instant::now()))),
+            Err(rustix::io::Errno::INTR) => Ok(Read::Idle),
             _ => Err(terminal_refusal("registration input ended")),
         };
         bytes.zeroize();
@@ -261,7 +301,7 @@ impl Input {
 }
 impl Drop for Input {
     fn drop(&mut self) {
-        let _ = self.boundary();
+        let _ = tcflush(&self.stdin, QueueSelector::IFlush);
         let _ = execute!(
             io::stdout(),
             DisableBracketedPaste,
@@ -300,5 +340,18 @@ mod tests {
             &send(&mut decoder, "π\r".as_bytes())[..],
             [Key::Character('π'), Key::Enter]
         ));
+    }
+
+    #[test]
+    #[trace("FR-007-AC-27")]
+    fn incomplete_paste_preserves_interrupt_and_quarantines_payload() {
+        let mut decoder = Decoder::new().unwrap();
+        assert!(send(&mut decoder, b"\x1b[20").is_empty());
+        assert!(decoder.paste_unfinished());
+        assert!(send(&mut decoder, b"0~partial").is_empty());
+        assert!(matches!(&send(&mut decoder, b"\x03")[..], [Key::Interrupt]));
+        assert!(decoder.paste_unfinished());
+        assert!(send(&mut decoder, b"payload\r\x1b[201~").is_empty());
+        assert!(!decoder.paste_unfinished());
     }
 }

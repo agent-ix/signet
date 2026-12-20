@@ -125,7 +125,8 @@ fn registration_pty_child() {
     let mut display = Display::new(&mut owner, false).unwrap();
     let summary = fixture();
     let result = attempt(&mut display, &summary, |interact, cancel| {
-        match interact(Event::RequestPassphrase) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        match interact(Event::RequestPassphrase, deadline) {
             Reply::Secret(value) if !value.is_empty() => {}
             _ => {
                 return Err(terminal_refusal(
@@ -134,22 +135,21 @@ fn registration_pty_child() {
             }
         }
         assert!(matches!(
-            interact(Event::ConfirmPassphrase),
+            interact(Event::ConfirmPassphrase, deadline),
             Reply::Secret(_)
         ));
         for marker in ["first", "second"] {
             assert!(matches!(
-                interact(Event::ProviderCallStarted),
+                interact(Event::ProviderCallStarted, deadline),
                 Reply::Continue
             ));
-            let deadline = Instant::now() + Duration::from_secs(10);
             while !directory.join(marker).exists() && !cancel.load(Ordering::Acquire) {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(10));
             }
             if marker == "first" {
                 assert!(
-                    matches!(interact(Event::RequestPin), Reply::Secret(value) if value.len() == 3)
+                    matches!(interact(Event::RequestPin, deadline), Reply::Secret(value) if value.len() == 3)
                 );
             }
         }
@@ -159,9 +159,8 @@ fn registration_pty_child() {
             ErrorLayer::Device,
             "cancelled",
         ))
-    })
-    .unwrap();
-    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+    });
+    assert!(matches!(result, Err(FlowError::Quit)));
     assert_eq!(summary.plan.keys().primary().role(), KeyRole::Primary);
 }
 
@@ -198,6 +197,103 @@ fn registration_discards_paste_and_pretyped_input_before_pin_activation() {
     assert!(!view.emitted("file-test-phrase"));
     assert!(!view.emitted("queued-input"));
     assert!(!view.emitted("pasted-"));
-    view.send(driver::ESCAPE);
+    view.send("\x1b[200~unfinished-paste\x03");
+    assert!(view.ended());
+}
+
+#[test]
+#[ignore = "run in the registration PTY"]
+fn registration_deadline_pty_child() {
+    let mut owner = TerminalOwner::enter().unwrap();
+    let mut display = Display::new(&mut owner, false).unwrap();
+    let summary = fixture();
+    let result = attempt(&mut display, &summary, |interact, cancel| {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        assert!(matches!(
+            interact(Event::RequestPassphrase, deadline),
+            Reply::Cancel
+        ));
+        assert!(Instant::now() >= deadline);
+        assert!(!cancel.load(Ordering::Acquire));
+        Err(Error::new(
+            ErrorCode::Timeout,
+            ErrorLayer::Tool,
+            "fixture deadline elapsed",
+        ))
+    })
+    .unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::Timeout);
+}
+
+#[test]
+#[trace("FR-007-AC-27", "FR-007-AC-28")]
+fn an_unanswered_credential_prompt_releases_its_worker_at_the_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut view = driver::ViewDriver::launch_fixture(
+        &binary,
+        temp.path(),
+        &[
+            "--ignored",
+            "--exact",
+            "tui::registration::tests::registration_deadline_pty_child",
+        ],
+    );
+    view.see("File passphrase");
+    assert!(
+        view.ended(),
+        "the broker must finish without operator input"
+    );
+}
+
+#[test]
+#[ignore = "run in the registration PTY"]
+fn registration_boundary_pty_child() {
+    let _owner = TerminalOwner::enter().unwrap();
+    let mut input = Input::enter().unwrap();
+    input
+        .present(|| {
+            println!("FIXTURE_PAINTING");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !std::path::Path::new("painted").exists() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        })
+        .unwrap();
+    println!("FIXTURE_FOCUSED");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(key) = input.next().unwrap() {
+            assert!(
+                matches!(key, Key::Character('f')),
+                "input queued during rendering reached the field"
+            );
+            break;
+        }
+    }
+}
+
+#[test]
+#[trace("FR-007-AC-27")]
+fn input_queued_while_the_field_is_painted_is_discarded() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut view = driver::ViewDriver::launch_fixture(
+        &binary,
+        temp.path(),
+        &[
+            "--ignored",
+            "--exact",
+            "tui::registration::tests::registration_boundary_pty_child",
+        ],
+    );
+    view.see_prompt("FIXTURE_PAINTING");
+    view.send("queued-input\r");
+    std::fs::write(temp.path().join("painted"), []).unwrap();
+    view.see_prompt("FIXTURE_FOCUSED");
+    view.send("f");
     assert!(view.ended());
 }

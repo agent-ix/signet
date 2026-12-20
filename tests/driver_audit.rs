@@ -74,14 +74,14 @@ const fn repeated(
 }
 const ALLOWED: &[Allowed] = &[
     allowed(
-        "src/tui/flows/enroll.rs",
-        "Err(crate::Error::new(",
-        "compile-time refusal on a host without a registration terminal",
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"registration input interrupted at a boundary\")",
+        "the operator interrupted terminal framing",
     ),
     allowed(
-        "src/tui/flows/enroll.rs",
-        "crate::ErrorCode::Unqualified,",
-        "compile-time refusal on a host without a registration terminal",
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot restore registration input framing\")",
+        "the terminal still has an unfinished paste frame",
     ),
     allowed(
         "src/tui/registration/input.rs",

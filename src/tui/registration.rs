@@ -8,7 +8,7 @@ mod render;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use uuid::Uuid;
@@ -56,12 +56,35 @@ impl<'a> Display<'a> {
         self.input.boundary()
     }
 
+    fn present(
+        &mut self,
+        summary: &RegistrationSummary,
+        action: Action,
+        mask: Option<usize>,
+        warning: Option<&str>,
+    ) -> Result<()> {
+        self.scroll = 0;
+        self.size = None;
+        self.frame(summary, action, mask, warning, true)
+    }
+
     fn draw(
         &mut self,
         summary: &RegistrationSummary,
         action: Action,
         mask: Option<usize>,
         warning: Option<&str>,
+    ) -> Result<()> {
+        self.frame(summary, action, mask, warning, false)
+    }
+
+    fn frame(
+        &mut self,
+        summary: &RegistrationSummary,
+        action: Action,
+        mask: Option<usize>,
+        warning: Option<&str>,
+        new_epoch: bool,
     ) -> Result<()> {
         let size = self.owner.registration_size()?;
         if self.size == Some(size) {
@@ -75,23 +98,25 @@ impl<'a> Display<'a> {
                 policy_status(proof.enrollment),
             )
         });
-        self.owner.registration_frame(|frame| {
-            render::draw(
-                frame,
-                &Page {
-                    plan: &summary.plan,
-                    recorded: &summary.recorded,
-                    destination: &summary.destination.to_string_lossy(),
-                    observation: observation.as_deref(),
-                    action,
-                    mask,
-                    warning,
-                    details: self.details,
-                    scroll: self.scroll,
-                    color: self.color,
-                },
-            );
-        })
+        let page = Page {
+            plan: &summary.plan,
+            recorded: &summary.recorded,
+            destination: &summary.destination.to_string_lossy(),
+            observation: observation.as_deref(),
+            action,
+            mask,
+            warning,
+            details: self.details,
+            scroll: self.scroll,
+            color: self.color,
+        };
+        let owner = &mut self.owner;
+        let mut paint = || owner.registration_frame(|frame| render::draw(frame, &page));
+        if new_epoch {
+            self.input.present(paint)
+        } else {
+            paint()
+        }
     }
 
     fn navigate(&mut self, key: Option<Key>) {
@@ -113,7 +138,11 @@ impl<'a> Display<'a> {
         action: Action,
         warning: Option<&str>,
     ) -> FlowResult<Command> {
-        self.boundary()?;
+        let presented = self.present(summary, action, None, warning);
+        if self.input.interrupted_boundary {
+            return Err(FlowError::Quit);
+        }
+        presented?;
         loop {
             self.draw(summary, action, None, warning)?;
             let key = self.input.next()?;
@@ -261,8 +290,7 @@ fn complete(
                 confirmed = warning.is_none();
             }
             (Action::Publish | Action::ContinuePublication, Command::Accept) => {
-                display.boundary()?;
-                display.draw(&summary, Action::Publishing, None, None)?;
+                display.present(&summary, Action::Publishing, None, None)?;
                 warning = session.publish(tool).err().map(|error| refusal(&error));
             }
             (_, Command::Reconcile) => {
@@ -326,18 +354,40 @@ fn refusal(error: &Error) -> &'static str {
 
 struct Prompt {
     event: Event,
+    deadline: Instant,
     reply: SyncSender<Reply>,
 }
 
-fn ask_worker_ui(requests: &SyncSender<Prompt>, event: Event, cancelled: &AtomicBool) -> Reply {
+fn ask_worker_ui(
+    requests: &SyncSender<Prompt>,
+    event: Event,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Reply {
     let (reply, response) = mpsc::sync_channel(1);
-    if !cancelled.load(Ordering::Acquire) && requests.send(Prompt { event, reply }).is_ok() {
-        while !cancelled.load(Ordering::Acquire) {
-            match response.recv_timeout(Duration::from_millis(25)) {
-                Ok(reply) => return reply,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+    if cancelled.load(Ordering::Acquire)
+        || Instant::now() >= deadline
+        || requests
+            .try_send(Prompt {
+                event,
+                deadline,
+                reply,
+            })
+            .is_err()
+    {
+        return Reply::Cancel;
+    }
+    while !cancelled.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match response.recv_timeout(remaining.min(Duration::from_millis(25))) {
+            Ok(reply) if Instant::now() < deadline && !cancelled.load(Ordering::Acquire) => {
+                return reply;
             }
+            Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
     Reply::Cancel
@@ -347,17 +397,20 @@ fn ask_worker_ui(requests: &SyncSender<Prompt>, event: Event, cancelled: &Atomic
 fn attempt(
     display: &mut Display<'_>,
     summary: &RegistrationSummary,
-    run: impl FnOnce(&mut dyn FnMut(Event) -> Reply, &AtomicBool) -> Result<()> + Send,
+    run: impl FnOnce(&mut dyn FnMut(Event, Instant) -> Reply, &AtomicBool) -> Result<()> + Send,
 ) -> FlowResult<Result<()>> {
     display.boundary()?;
     let cancelled = AtomicBool::new(false);
     let attempt = Attempt::new(display, summary, &cancelled)?;
-    let user_cancel = std::thread::scope(|scope| -> Result<Result<()>> {
+    let outcome = std::thread::scope(|scope| {
         let (requests, prompts) = mpsc::sync_channel(1);
         let (finish, result) = mpsc::sync_channel(1);
         let token = &cancelled;
         scope.spawn(move || {
-            let outcome = run(&mut |event| ask_worker_ui(&requests, event, token), token);
+            let outcome = run(
+                &mut |event, deadline| ask_worker_ui(&requests, event, deadline, token),
+                token,
+            );
             let _ = finish.send(outcome);
         });
 
@@ -367,7 +420,10 @@ fn attempt(
         outcome
     });
     // Scope exit waits for the core's teardown even if the terminal failed.
-    Ok(user_cancel?)
+    if display.input.interrupted_boundary {
+        return Err(FlowError::Quit);
+    }
+    outcome
 }
 
 fn locked_secret() -> Result<Secret> {
@@ -379,8 +435,10 @@ struct Attempt<'v, 'a> {
     summary: &'v RegistrationSummary,
     cancelled: &'v AtomicBool,
     action: Action,
+    quit: bool,
     warning: Option<&'static str>,
     prompt: Option<SyncSender<Reply>>,
+    deadline: Option<Instant>,
     first: Option<Secret>,
     confirmation: Option<Secret>,
     secret: Secret,
@@ -396,8 +454,10 @@ impl<'v, 'a> Attempt<'v, 'a> {
             summary,
             cancelled,
             action: Action::Prepare,
+            quit: false,
             warning: None,
             prompt: None,
+            deadline: None,
             first: None,
             confirmation: None,
             secret: locked_secret()?,
@@ -405,19 +465,23 @@ impl<'v, 'a> Attempt<'v, 'a> {
     }
 
     fn transition(&mut self, action: Action, warning: Option<&'static str>) -> Result<()> {
-        self.display.boundary()?;
         self.action = action;
         self.warning = warning;
         self.secret.clear();
-        self.draw()
+        self.display
+            .present(self.summary, action, self.mask(), warning)
     }
 
-    fn draw(&mut self) -> Result<()> {
-        let mask = matches!(
+    fn mask(&self) -> Option<usize> {
+        matches!(
             self.action,
             Action::FilePassphrase | Action::ConfirmPassphrase | Action::Pin
         )
-        .then(|| self.secret.len());
+        .then(|| self.secret.len())
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let mask = self.mask();
         self.display
             .draw(self.summary, self.action, mask, self.warning)
     }
@@ -426,27 +490,54 @@ impl<'v, 'a> Attempt<'v, 'a> {
         mut self,
         prompts: &Receiver<Prompt>,
         result: &Receiver<Result<()>>,
-    ) -> Result<Result<()>> {
+    ) -> FlowResult<Result<()>> {
         loop {
             match result.try_recv() {
+                Ok(_) if self.quit => return Err(FlowError::Quit),
                 Ok(result) => return Ok(result),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    return Err(terminal_refusal("registration ended without a result"));
+                    return Err(terminal_refusal("registration ended without a result").into());
                 }
             }
             if let Ok(prompt) = prompts.try_recv() {
-                if self.cancelled.load(Ordering::Acquire) {
+                self.deadline = Some(prompt.deadline);
+                if self.cancelled.load(Ordering::Acquire) || self.expired() {
                     let _ = prompt.reply.send(Reply::Cancel);
                 } else {
                     self.event(prompt)?;
                 }
             }
             self.draw()?;
-            if let Some(key) = self.display.input.next()? {
+            let key = self.display.input.next()?;
+            if matches!(key, Some(Key::Interrupt)) {
+                self.quit = true;
+                self.cancelled.store(true, Ordering::Release);
+                self.stop(None)?;
+            } else if self.expired() && self.action != Action::Cancelling {
+                self.stop(Some("Registration timed out."))?;
+            } else if let Some(key) = key {
                 self.key(key)?;
             }
         }
+    }
+
+    fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn stop(&mut self, warning: Option<&'static str>) -> Result<()> {
+        self.first = None;
+        self.confirmation = None;
+        self.secret.clear();
+        self.action = Action::Cancelling;
+        self.warning = warning;
+        if let Some(prompt) = self.prompt.take() {
+            let _ = prompt.send(Reply::Cancel);
+        }
+        self.display.size = None;
+        self.draw()
     }
 
     fn event(&mut self, prompt: Prompt) -> Result<()> {
@@ -480,14 +571,9 @@ impl<'v, 'a> Attempt<'v, 'a> {
 
     fn key(&mut self, key: Key) -> Result<()> {
         match key {
-            Key::Cancel | Key::Interrupt if self.action != Action::Cancelling => {
+            Key::Cancel if self.action != Action::Cancelling => {
                 self.cancelled.store(true, Ordering::Release);
-                self.first = None;
-                self.confirmation = None;
-                self.transition(Action::Cancelling, None)?;
-                if let Some(prompt) = self.prompt.take() {
-                    let _ = prompt.send(Reply::Cancel);
-                }
+                self.stop(None)?;
             }
             Key::Pin if self.action == Action::PinReady => self.transition(Action::Pin, None)?,
             key if matches!(

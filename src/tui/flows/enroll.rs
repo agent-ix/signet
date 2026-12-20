@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Choose a route and enroll its keys, or continue a saved enrollment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 
 use ix_trace_rs::implements;
@@ -14,7 +15,8 @@ use super::super::view::{Screen, Section, Tone};
 use super::View;
 use crate::authenticator::AuthenticatorClass;
 use crate::capability::KeyCapability;
-use crate::enrollment::EnrollmentRoute;
+use crate::enrollment::{EnrollmentPlan, EnrollmentRoute};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::identity::NativeImport;
 use crate::keys::{CompanionRule, KeyType, SignerMode, Tier};
 use crate::openssh::OpenSsh;
@@ -376,9 +378,10 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
-    let choices = platform_methods(platform(), &report);
+    let host = platform();
+    let choices = platform_methods(host, &report);
     let mut draft = Setup {
-        details: screens::setup_details(&report, platform()),
+        details: screens::setup_details(&report, host),
         methods: choices,
         report,
         method: 0,
@@ -388,59 +391,57 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         name: String::new(),
         native: Default::default(),
     };
-    view.edit(&mut draft)?;
-    let plan = draft.selected().plan(&draft.name)?;
-    let native = if draft.selected().mode == SignerMode::MacosNative {
-        let [handle, public, reference, fingerprint] = &draft.native;
-        NativeImport::from_fields(
-            Some(Path::new(handle)),
-            Some(Path::new(public)),
-            Some(reference),
-            Some(fingerprint),
-        )?
-    } else {
-        None
-    };
-    #[cfg(all(test, target_os = "linux"))]
-    if super::super::host::SIMULATED.get().is_some() {
-        return provision_platform_fixture(view, &tool, &plan, native.as_ref());
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return super::super::registration::start(view, &tool, &plan, native.as_ref());
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (plan, native);
-        Err(crate::Error::new(
-            crate::ErrorCode::Unqualified,
-            crate::ErrorLayer::Tool,
-            "Integrated registration is unavailable for this terminal",
-        )
-        .into())
+    loop {
+        view.edit(&mut draft)?;
+        let route = draft.selected();
+        let plan = route.plan(&draft.name)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if integrated_route(host, &route) {
+            let native = if route.mode == SignerMode::MacosNative {
+                let [handle, public, reference, fingerprint] = &draft.native;
+                NativeImport::from_fields(
+                    Some(Path::new(handle)),
+                    Some(Path::new(public)),
+                    Some(reference),
+                    Some(fingerprint),
+                )?
+            } else {
+                None
+            };
+            return super::super::registration::start(view, &tool, &plan, native.as_ref());
+        }
+        if view.review(legacy_confirmation(&plan))? {
+            let root = view.selected.sessions();
+            let policy = &view.selected.policy;
+            let mut session = view
+                .progress("Checking the plan and creating its session…", || {
+                    workflow::begin_enrollment(&root, &tool, &plan, policy, None)
+                })?;
+            return complete(view, &tool, &mut session);
+        }
     }
 }
 
-// The Docker platform story children use the legacy provider harness to
-// provision a v2 fixture before exercising native signing and recovery.
-#[cfg(all(test, target_os = "linux"))]
-fn provision_platform_fixture(
-    view: &mut View<'_, '_>,
-    tool: &OpenSsh,
-    plan: &crate::enrollment::EnrollmentPlan,
-    native: Option<&NativeImport<'_>>,
-) -> FlowResult<Screen> {
-    view.confirm(Screen::choice(
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[implements("FR-018-AC-2", "FR-018-AC-6", "FR-018-AC-15")]
+fn integrated_route(host: Platform, route: &EnrollmentRoute) -> bool {
+    matches!(host, Platform::Mac | Platform::Linux)
+        && !matches!(
+            route.mode,
+            SignerMode::LinuxFingerprint | SignerMode::WindowsHello
+        )
+        && route.declared_class() != AuthenticatorClass::WindowsHelloTpm
+}
+
+fn legacy_confirmation(plan: &EnrollmentPlan) -> Screen {
+    let mut sections = vec![field("Signer name", plan.principal())];
+    sections.extend(plan.statement().into_iter().map(Section::Text));
+    Screen::choice(
         super::ScreenKind::Confirm,
         "Review signer setup",
-        plan.statement().into_iter().map(Section::Text).collect(),
-        &["Continue to OpenSSH", "Back"],
-    ))?;
-    let root = view.selected.sessions();
-    let policy = &view.selected.policy;
-    let mut session = view.progress("Preparing the platform fixture…", || {
-        workflow::begin_enrollment(&root, tool, plan, policy, native)
-    })?;
-    complete(view, tool, &mut session)
+        sections,
+        &["Continue to OpenSSH", "Edit setup"],
+    )
 }
 
 /// Enroll every remaining key of a confirmed enrollment and publish it.
@@ -525,6 +526,27 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-018-AC-2", "FR-018-AC-6", "FR-018-AC-15")]
+    fn routes_for_platform_enrollment_are_selected_before_registration_admission() {
+        for (host, mode, class, integrated) in [
+            (Platform::Linux, SignerMode::Software, None, true),
+            (Platform::Linux, SignerMode::YubikeyTouch, None, true),
+            (Platform::Mac, SignerMode::MacosNative, None, true),
+            (Platform::Linux, SignerMode::LinuxFingerprint, None, false),
+            (Platform::Windows, SignerMode::Software, None, false),
+            (Platform::Windows, SignerMode::WindowsHello, None, false),
+            (
+                Platform::Windows,
+                SignerMode::YubikeyUv,
+                Some(AuthenticatorClass::WindowsHelloTpm),
+                false,
+            ),
+        ] {
+            assert_eq!(integrated_route(host, &route(mode, class)), integrated);
+        }
+    }
 
     #[test]
     #[trace("FR-007-AC-5", "FR-007-AC-6")]
