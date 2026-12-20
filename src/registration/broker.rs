@@ -306,3 +306,145 @@ fn execute_worker() -> Result<()> {
         WorkerPhase::Verification => engine::verify(&mut channel, request),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use ix_trace_rs::trace;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::enrollment::EnrollmentRoute;
+    use crate::keys::KeyType;
+
+    fn synthetic() -> Secret {
+        let mut secret = Secret::new();
+        for ch in "ephemeral-worker-contract-entry".chars() {
+            assert!(secret.push(ch));
+        }
+        secret
+    }
+
+    fn fixture() -> (QualifiedWorker, Request) {
+        let executable = std::env::var_os("SIGNET_REGISTRATION_TEST_IMAGE")
+            .expect("provide the freshly linked Signet executable");
+        let mut route = EnrollmentRoute::new(SignerMode::Software);
+        route.key_type = Some(KeyType::Mldsa44Ed25519);
+        let plan = route.plan("worker-contract").unwrap();
+        let request = Request {
+            attempt: Uuid::new_v4(),
+            scope: Uuid::new_v4(),
+            choice: *plan.keys().primary(),
+            timeout: Duration::from_secs(20),
+        };
+        let package = Package {
+            executable: executable.into(),
+            selected: PathBuf::new(),
+            root: PathBuf::new(),
+        };
+        (QualifiedWorker { package, plan }, request)
+    }
+
+    #[test]
+    #[ignore = "requires a freshly built registration-worker Signet executable"]
+    #[trace("FR-007-AC-27", "NFR-001-AC-2")]
+    fn actual_workers_generate_and_verify_composite() {
+        let (worker, request) = fixture();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scope");
+        let file = File::create_new(&path).unwrap();
+        assert!(scope::lock(&file));
+        let cancelled = AtomicBool::new(false);
+        let deadline = Instant::now() + request.timeout;
+        let context = Launch {
+            worker: &worker,
+            request,
+            scope_lock: &file,
+            deadline,
+            cancelled: &cancelled,
+        };
+        let mut bindings = Vec::new();
+        let mut bind = |binding| {
+            assert!(!crate::registration::scope_empty(
+                &File::open(&path).unwrap(),
+                &[]
+            ));
+            bindings.push(binding);
+            Ok(())
+        };
+        let (mut channel, generator) = context.start(WorkerPhase::Generation, &mut bind).unwrap();
+        let secret = collect_pair(&mut channel, &mut |event| match event {
+            Event::RequestPassphrase | Event::ConfirmPassphrase => Reply::Secret(synthetic()),
+            _ => panic!("unexpected worker prompt"),
+        })
+        .unwrap();
+        let candidate = channel.expect(Kind::Candidate).unwrap();
+        generator.reap(&cancelled, deadline).unwrap();
+        let mut candidate = candidate.as_slice();
+        let private = string(&mut candidate).unwrap();
+        let public = string(&mut candidate).unwrap();
+        assert!(candidate.is_empty());
+        engine::validate_envelope(private, public, KeyType::Mldsa44Ed25519).unwrap();
+        let (mut channel, verifier) = context.start(WorkerPhase::Verification, &mut bind).unwrap();
+        verify(&mut channel, secret, private, public).unwrap();
+        verifier.reap(&cancelled, deadline).unwrap();
+        drop(file);
+        assert_eq!(bindings.len(), 2);
+        assert_ne!(bindings[0].process_group, bindings[1].process_group);
+        assert!(crate::registration::scope_empty(
+            &File::open(&path).unwrap(),
+            &bindings
+        ));
+        assert_eq!(
+            directory.path().read_dir().unwrap().count(),
+            1,
+            "worker received no output path"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a freshly built registration-worker Signet executable"]
+    #[trace("FR-007-AC-28", "NFR-001-AC-3")]
+    fn actual_worker_aborts_on_lost_gate_and_broker() {
+        let (worker, request) = fixture();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scope");
+        let file = File::create_new(&path).unwrap();
+        assert!(scope::lock(&file));
+        let cancelled = AtomicBool::new(false);
+        let deadline = Instant::now() + request.timeout;
+        let (broker, peer) = UnixStream::pair().unwrap();
+        let gated =
+            ChildGroup::spawn(&mut Command::new(&worker.package.executable), peer, &file).unwrap();
+        drop(broker);
+        assert!(gated
+            .reap(&cancelled, Instant::now() + Duration::from_secs(2))
+            .is_err());
+
+        let context = Launch {
+            worker: &worker,
+            request,
+            scope_lock: &file,
+            deadline,
+            cancelled: &cancelled,
+        };
+        let mut bindings = Vec::new();
+        let (mut channel, released) = context
+            .start(WorkerPhase::Generation, &mut |binding| {
+                bindings.push(binding);
+                Ok(())
+            })
+            .unwrap();
+        channel.expect_empty(Kind::Passphrase).unwrap();
+        drop(channel);
+        assert!(released
+            .reap(&cancelled, Instant::now() + Duration::from_secs(2))
+            .is_err());
+        drop(file);
+        assert!(crate::registration::scope_empty(
+            &File::open(&path).unwrap(),
+            &bindings
+        ));
+    }
+}
