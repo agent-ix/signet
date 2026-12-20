@@ -169,6 +169,10 @@ impl Draft for Setup {
     fn submit_hint(&self) -> &'static str {
         "Review your choices before registering."
     }
+    #[implements("FR-007-AC-29")]
+    fn uses_yubikey(&self) -> bool {
+        self.selected().declared_class() == AuthenticatorClass::YubikeyFido2
+    }
     #[implements(
         "FR-007-AC-5",
         "FR-005-AC-17",
@@ -327,6 +331,7 @@ impl Draft for Setup {
                 "Choose a supported signing method. F2 shows the tool details.".into()
             }));
         } else {
+            rows.push(Section::Text(String::new()));
             rows.push(screens::status(
                 "Compatibility",
                 if selected.companion {
@@ -406,7 +411,7 @@ fn run_plan(
         native: Default::default(),
     };
     loop {
-        view.edit(&mut draft)?;
+        view.owner.edit(view.app, &mut draft, Some(&tool))?;
         let route = draft.selected();
         let plan = route.plan(&draft.name)?;
         let native = if route.mode == SignerMode::MacosNative {
@@ -562,8 +567,9 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-007-AC-5", "FR-007-AC-6")]
+    #[trace("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-26", "FR-007-AC-29")]
     fn setup_rows_stay_fixed_while_the_bottom_panel_tracks_focus() {
+        use crate::tui::host::{Usb, UsbStatus};
         use crate::tui::view::{form::Editor, Dashboard};
         use crossterm::event::KeyCode;
         use ratatui::{backend::TestBackend, style::Color, Terminal};
@@ -586,7 +592,16 @@ mod tests {
                 "Your public name",
                 "Review your choices",
             ] {
-                terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
+                terminal
+                    .draw(|f| {
+                        editor.draw(
+                            f,
+                            &app,
+                            &mut form,
+                            Some(UsbStatus::Observed(Usb::YubiKeyFido)),
+                        )
+                    })
+                    .unwrap();
                 let buffer = terminal.backend().buffer();
                 let rows: Vec<String> = buffer
                     .content()
@@ -614,15 +629,34 @@ mod tests {
                 .map(row);
                 assert_eq!(positions, *initial.get_or_insert(positions));
                 assert!(row(hint) > positions[5]);
+                assert_eq!(row("YubiKey connected"), 1);
+                assert!((height - 3..height - 1).contains(&row("Esc  Home")));
+                assert!(rows[usize::from(height - 1)].trim().is_empty());
+                assert!(!rows[row(hint) as usize].contains(['╭', '│', '╰']));
+                assert_eq!(buffer[(1, row(hint))].bg, buffer[(1, height - 1)].bg);
+                assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(24, 37, 51));
                 assert!(!rows.join("").contains("Both keys must sign"));
                 if width >= 80 {
-                    assert!(row("Compatibility") > row("Companion key"));
-                    assert!(
-                        row("Compatibility") < row("╭")
-                            && row("╭") < row(hint)
-                            && row(hint) < row("╰")
+                    let compatibility = row("Compatibility");
+                    let primary = rows
+                        .iter()
+                        .rposition(|line| line.contains("Primary key"))
+                        .unwrap();
+                    assert_eq!(usize::from(compatibility), primary + 2);
+                    assert!(rows[usize::from(compatibility - 1)].trim().is_empty());
+                    let check = rows[usize::from(compatibility)]
+                        .chars()
+                        .position(|ch| ch == '✓')
+                        .unwrap() as u16;
+                    assert_eq!(buffer[(check, compatibility)].fg, Color::Indexed(78));
+                    assert_eq!(
+                        buffer[(check + 2, compatibility)].fg,
+                        Color::Rgb(163, 182, 200)
                     );
-                    assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(24, 37, 51));
+                    assert_eq!(
+                        buffer[(check + 2, compatibility)].bg,
+                        Color::Rgb(23, 32, 40)
+                    );
                     assert_eq!(buffer[(1, positions[5] - 1)].bg, Color::Rgb(23, 32, 40));
                 }
                 editor.key(&mut form, &mut app, KeyCode::Down);
@@ -632,7 +666,14 @@ mod tests {
             app.color = false;
             form.name.clear();
             editor.key(&mut form, &mut app, KeyCode::Enter);
-            terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, Some(UsbStatus::Observed(Usb::Absent))))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert!(buffer
+                .content()
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset));
             let plain: String = terminal
                 .backend()
                 .buffer()
@@ -641,7 +682,84 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect();
             assert!(plain.contains("× Check  Enter signer name."));
+            assert!(plain.contains("YubiKey disconnected"));
+            form.method = 0;
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, Some(UsbStatus::Observed(Usb::Absent))))
+                .unwrap();
+            assert!(!terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(usize::from(width))
+                .nth(1)
+                .unwrap()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("YubiKey"));
         }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-6", "FR-007-AC-26")]
+    fn one_row_setup_summary_scrolls_through_both_key_details() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut form = draft(Platform::Mac);
+        form.method = 1;
+        form.companion = 1;
+        let mut app = Dashboard::default();
+        let mut editor = Editor::default();
+        let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..12 {
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, None))
+                .unwrap();
+            let frame = terminal.backend().buffer();
+            assert!(frame.content()[11 * 48..]
+                .iter()
+                .all(|cell| cell.symbol() == " "));
+            frames.push(
+                frame.content()[7 * 48..8 * 48]
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>(),
+            );
+            editor.key(&mut form, &mut app, KeyCode::PageDown);
+        }
+        assert!(frames[0].contains("Keys to register") && frames[0].ends_with('↓'));
+        for (index, detail) in [
+            "Companion key",
+            "mldsa44-ed25519",
+            "Primary key",
+            "ed25519-sk",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                frames[index + 1..]
+                    .iter()
+                    .any(|row| row.contains(detail) && row.ends_with('↕')),
+                "Missing {detail} in {frames:#?}"
+            );
+        }
+        assert!(frames[11].contains("Compatibility") && frames[11].ends_with('↑'));
+        for _ in 0..12 {
+            editor.key(&mut form, &mut app, KeyCode::PageUp);
+        }
+        terminal
+            .draw(|f| editor.draw(f, &app, &mut form, None))
+            .unwrap();
+        let returned: String = terminal.backend().buffer().content()[7 * 48..8 * 48]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(returned, frames[0]);
     }
 
     fn draft(platform: Platform) -> Setup {

@@ -16,10 +16,12 @@ use crossterm::{
 use ix_trace_rs::implements;
 use ratatui::{backend::CrosstermBackend, Terminal};
 
+use super::host::{UsbMonitor, UsbStatus};
 use super::machine::{Facts, Machine, State};
 use super::view::form::{Draft, Editor};
 use super::view::{draw, Controls, Dashboard, Interaction, Screen, ScreenKind, Section};
 use crate::interrupt::SurviveInterrupt;
+use crate::openssh::OpenSsh;
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(100);
@@ -72,6 +74,7 @@ pub struct TerminalOwner {
     clock: AnimationClock,
     machine: Machine,
     facts: Facts,
+    usb: UsbMonitor,
 }
 impl TerminalOwner {
     /// Enter alternate-screen/raw mode, retaining a restoration guard.
@@ -94,6 +97,7 @@ impl TerminalOwner {
                 },
                 machine: Machine::default(),
                 facts: Facts::default(),
+                usb: UsbMonitor::default(),
             }),
             Err(error) => {
                 let _ = terminal::disable_raw_mode();
@@ -250,14 +254,38 @@ impl TerminalOwner {
             Controls::Menu | Controls::Choices { .. } | Controls::Wait => Err(FlowError::Back),
         }
     }
-    #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7", "FR-007-AC-13")]
-    pub(super) fn edit(&mut self, app: &mut Dashboard, draft: &mut impl Draft) -> FlowResult<()> {
+    #[implements("FR-007-AC-29")]
+    pub(super) fn usb_status(&mut self, tool: &OpenSsh) -> UsbStatus {
+        self.usb.refresh(tool)
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn set_usb_inventory(&mut self, inventory: fn(&OpenSsh) -> super::host::Usb) {
+        self.usb = UsbMonitor::with_inventory(inventory);
+    }
+
+    #[implements(
+        "FR-007-AC-5",
+        "FR-007-AC-6",
+        "FR-007-AC-7",
+        "FR-007-AC-13",
+        "FR-007-AC-29"
+    )]
+    pub(super) fn edit(
+        &mut self,
+        app: &mut Dashboard,
+        draft: &mut impl Draft,
+        tool: Option<&OpenSsh>,
+    ) -> FlowResult<()> {
         self.machine.go(State::Entering, self.facts)?;
         app.scroll = 0;
         let mut editor = Editor::default();
         loop {
+            let usb = tool
+                .filter(|_| editor.shows_yubikey(draft))
+                .map(|tool| self.usb_status(tool));
             self.terminal
-                .draw(|frame| editor.draw(frame, app, draft))
+                .draw(|frame| editor.draw(frame, app, draft, usb))
                 .map_err(terminal_error)?;
             let Some(Event::Key(key)) = self.read_event(app)? else {
                 continue;

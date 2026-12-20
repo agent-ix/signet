@@ -16,6 +16,7 @@ use uuid::Uuid;
 use self::input::{Input, Key};
 use self::render::{Action, Page};
 use super::flows::View;
+use super::host::UsbStatus;
 use super::owner::{terminal_refusal, FlowError, FlowResult, TerminalOwner};
 use super::screens;
 use super::view::{Screen, ScreenKind, Section};
@@ -32,27 +33,29 @@ struct Display<'a> {
     owner: &'a mut TerminalOwner,
     input: Input,
     color: bool,
+    probe: Option<&'a OpenSsh>,
     details: bool,
     scroll: u16,
-    size: Option<ratatui::layout::Size>,
+    painted: Option<(ratatui::layout::Size, Option<UsbStatus>)>,
 }
 
 impl<'a> Display<'a> {
-    fn new(owner: &'a mut TerminalOwner, color: bool) -> Result<Self> {
+    fn new(owner: &'a mut TerminalOwner, color: bool, probe: Option<&'a OpenSsh>) -> Result<Self> {
         owner.discard_public_input()?;
         Ok(Self {
             owner,
             input: Input::enter()?,
             color,
+            probe,
             details: false,
             scroll: 0,
-            size: None,
+            painted: None,
         })
     }
 
     fn boundary(&mut self) -> FlowResult<()> {
         self.scroll = 0;
-        self.size = None;
+        self.painted = None;
         let cleared = self.input.boundary();
         self.boundary_result(cleared)
     }
@@ -72,7 +75,7 @@ impl<'a> Display<'a> {
         warning: Option<&str>,
     ) -> Result<()> {
         self.scroll = 0;
-        self.size = None;
+        self.painted = None;
         self.frame(summary, action, mask, warning, true)
     }
 
@@ -86,6 +89,7 @@ impl<'a> Display<'a> {
         self.frame(summary, action, mask, warning, false)
     }
 
+    #[implements("FR-007-AC-29")]
     fn frame(
         &mut self,
         summary: &RegistrationSummary,
@@ -94,11 +98,15 @@ impl<'a> Display<'a> {
         warning: Option<&str>,
         new_epoch: bool,
     ) -> Result<()> {
-        let size = self.owner.registration_size()?;
-        if self.size == Some(size) {
+        let usb = self
+            .probe
+            .filter(|_| render::shows_yubikey(&summary.plan, &summary.recorded, action))
+            .map(|tool| self.owner.usb_status(tool));
+        let snapshot = (self.owner.registration_size()?, usb);
+        if self.painted == Some(snapshot) {
             return Ok(());
         }
-        self.size = Some(size);
+        self.painted = Some(snapshot);
         let observation = summary.publication.as_ref().map(|proof| {
             format!(
                 "Allowed-signers  {}\nEnrollment  {}",
@@ -111,6 +119,7 @@ impl<'a> Display<'a> {
             recorded: &summary.recorded,
             destination: &summary.destination.to_string_lossy(),
             observation: observation.as_deref(),
+            usb,
             action,
             mask,
             warning,
@@ -137,7 +146,7 @@ impl<'a> Display<'a> {
             Some(Key::Down) => self.scroll = self.scroll.saturating_add(1),
             _ => return,
         }
-        self.size = None;
+        self.painted = None;
     }
 
     #[implements("FR-007-AC-13")]
@@ -228,7 +237,7 @@ pub(super) fn start(
         }
     };
 
-    let mut display = Display::new(view.owner, view.app.color)?;
+    let mut display = Display::new(view.owner, view.app.color, Some(tool))?;
     let draft = RegistrationSummary {
         id: Uuid::nil(),
         plan: plan.clone(),
@@ -253,7 +262,7 @@ pub(super) fn start(
 pub(super) fn resume(view: &mut View<'_, '_>, id: Uuid) -> FlowResult<Screen> {
     let tool = view.selected.tool()?;
     let mut session = Registration::open(view.selected.home, id)?;
-    let mut display = Display::new(view.owner, view.app.color)?;
+    let mut display = Display::new(view.owner, view.app.color, Some(&tool))?;
     complete(&mut display, &tool, &mut session, false)
 }
 
@@ -562,7 +571,7 @@ impl<'v, 'a> Attempt<'v, 'a> {
         if let Some(prompt) = self.prompt.take() {
             let _ = prompt.send(Reply::Cancel);
         }
-        self.display.size = None;
+        self.display.painted = None;
         self.draw()
     }
 
@@ -629,7 +638,7 @@ impl<'v, 'a> Attempt<'v, 'a> {
             Key::Enter => self.submit()?,
             _ => return Ok(()),
         }
-        self.display.size = None;
+        self.display.painted = None;
         Ok(())
     }
 

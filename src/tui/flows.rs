@@ -59,7 +59,7 @@ pub(super) struct View<'v, 'a> {
 impl View<'_, '_> {
     #[implements("FR-007-AC-5", "FR-007-AC-7")]
     fn edit(&mut self, draft: &mut impl super::view::form::Draft) -> FlowResult<()> {
-        self.owner.edit(self.app, draft)
+        self.owner.edit(self.app, draft, None)
     }
     #[implements("FR-007-AC-5")]
     fn ask(&mut self, label: &str, hint: &str) -> FlowResult<String> {

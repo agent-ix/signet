@@ -9,11 +9,16 @@ mod driver;
 use std::time::Instant;
 
 use ix_trace_rs::trace;
-use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+use ratatui::{
+    backend::TestBackend,
+    style::{Color, Modifier},
+    Terminal,
+};
 
 use super::*;
 use crate::enrollment::EnrollmentRoute;
 use crate::keys::{KeyRole, SignerMode};
+use crate::tui::host::{Usb, UsbMonitor};
 
 fn fixture() -> RegistrationSummary {
     let plan = EnrollmentRoute {
@@ -33,7 +38,7 @@ fn fixture() -> RegistrationSummary {
 }
 
 #[test]
-#[trace("FR-007-AC-26", "FR-007-AC-27")]
+#[trace("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28", "FR-007-AC-29")]
 fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
     let summary = fixture();
     let companion = *summary.plan.keys().companion().unwrap();
@@ -55,7 +60,7 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
                 .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
                 .collect::<Vec<_>>()
         };
-        let render = |term: &mut Terminal<TestBackend>, action, mask| {
+        let render = |term: &mut Terminal<TestBackend>, action, mask, status| {
             term.draw(|frame| {
                 render::draw(
                     frame,
@@ -64,6 +69,7 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
                         recorded: &recorded,
                         destination: "/example/signet/policy",
                         observation: None,
+                        usb: Some(status),
                         action,
                         warning: None,
                         mask,
@@ -76,7 +82,8 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
             .unwrap();
         };
 
-        render(&mut term, Action::FilePassphrase, Some(6));
+        let connected = UsbStatus::Observed(Usb::YubiKeyFido);
+        render(&mut term, Action::FilePassphrase, Some(6), connected);
         let masked = snapshot(&term);
         assert!(masked[0].contains("Register signer  attest"));
         assert!(masked[2].contains("Companion"));
@@ -100,12 +107,26 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
         if !color {
             assert!(cell.modifier.contains(Modifier::REVERSED));
         }
-        render(&mut term, Action::Device, None);
+        render(&mut term, Action::Device, None, connected);
         let device = snapshot(&term);
         assert_eq!(&masked[..4], &device[..4]);
         assert!(device
             .iter()
-            .any(|row| row.contains("│ Touch your YubiKey if it flashes.")));
+            .any(|row| row.starts_with("   Touch your YubiKey if it flashes.")));
+        assert!(device[usize::from(height - 1)].trim().is_empty());
+        assert!(!device.iter().any(|row| row.contains(['┌', '└', '│'])));
+        let help = device
+            .iter()
+            .position(|line| line.contains("Touch your"))
+            .unwrap() as u16;
+        let buffer = term.backend().buffer();
+        assert_eq!(buffer[(1, help)].bg, buffer[(1, height - 1)].bg);
+        if !color {
+            assert!(buffer
+                .content()
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset));
+        }
         assert!(!device.iter().any(|row| row.contains('•')));
         assert!(device[2].contains("✓"));
         assert!(device[3].contains("›") && !device[3].contains("✓"));
@@ -114,7 +135,142 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
             masked.join("\n"),
             device.join("\n")
         );
+
+        let now = Instant::now();
+        let mut monitor = UsbMonitor::default();
+        let (mut tx, rx) = mpsc::channel();
+        let checking = monitor.sample(now, || rx);
+        render(&mut term, Action::Review, None, checking);
+        assert!(snapshot(&term)[1].contains("Checking for YubiKey"));
+        assert!(!snapshot(&term).join("\n").contains("Touch your"));
+        for (offset, observation, badge) in [
+            (1, Usb::YubiKeyFido, "YubiKey connected"),
+            (2, Usb::Absent, "YubiKey disconnected"),
+            (3, Usb::Yubico, "YubiKey status unclear"),
+            (4, Usb::Unknown, "YubiKey status unavailable"),
+        ] {
+            let (next_tx, next_rx) = mpsc::channel();
+            let at = now + Duration::from_secs(offset);
+            tx.send((at, observation)).unwrap();
+            let status = monitor.sample(at, || next_rx);
+            render(&mut term, Action::Review, None, status);
+            let review = snapshot(&term);
+            assert!(review[1].contains(badge));
+            assert_eq!(
+                review.join("\n").contains("Connect your YubiKey"),
+                observation == Usb::Absent
+            );
+            render(&mut term, Action::Device, None, status);
+            let wait = snapshot(&term);
+            assert!(wait[1].contains(badge));
+            assert!(wait
+                .join("\n")
+                .contains("Touch your YubiKey if it flashes."));
+            assert_eq!(
+                wait.join("\n").contains("Reconnect your YubiKey."),
+                observation == Usb::Absent
+            );
+            assert!(wait.iter().any(|line| line.contains("Esc  Cancel")));
+            render(&mut term, Action::Registered, None, status);
+            assert!(snapshot(&term)[1].trim().is_empty());
+            tx = next_tx;
+            // Keep the next request pending while each near-term frame renders.
+            assert_eq!(monitor.sample(at, || panic!("duplicate inventory")), status);
+        }
     }
+}
+
+#[test]
+#[ignore = "run in the registration PTY"]
+fn registration_hotplug_pty_child() {
+    use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
+
+    fn inventory(_: &OpenSsh) -> Usb {
+        static NEXT_SCAN: AtomicUsize = AtomicUsize::new(0);
+        let scan = NEXT_SCAN.fetch_add(1, Ordering::Relaxed);
+        std::fs::write(format!("scan-{scan}-started"), []).unwrap();
+        let result = format!("scan-{scan}-result");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match std::fs::read_to_string(&result).as_deref() {
+                Ok("disconnected") => return Usb::Absent,
+                Ok("connected") => return Usb::YubiKeyFido,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        Usb::Unknown
+    }
+
+    let tool = OpenSsh::new(&std::env::current_exe().unwrap()).unwrap();
+    let mut owner = TerminalOwner::enter().unwrap();
+    owner.set_usb_inventory(inventory);
+    let mut display = Display::new(&mut owner, false, Some(&tool)).unwrap();
+    let result = attempt(&mut display, &fixture(), |interact, cancelled| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(matches!(
+            interact(Event::ProviderCallStarted, deadline),
+            Reply::Continue
+        ));
+        while !cancelled.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "the UI did not cancel the provider wait"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(Path::new("scan-3-started").exists());
+        assert!(!Path::new("scan-3-result").exists());
+        Err(Error::new(
+            ErrorCode::Cancelled,
+            ErrorLayer::Device,
+            "cancelled",
+        ))
+    });
+    assert_eq!(result.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+}
+
+#[test]
+#[trace("FR-007-AC-27", "FR-007-AC-28", "FR-007-AC-29")]
+fn registration_repaints_on_idle_hotplug_and_cancels_with_inventory_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut view = driver::ViewDriver::launch_fixture(
+        &binary,
+        temp.path(),
+        &[
+            "--ignored",
+            "--exact",
+            "tui::registration::tests::registration_hotplug_pty_child",
+        ],
+    );
+    let seeing_badge = |screen: &str, badge: &str| {
+        screen.contains("Waiting for your security key") && screen.contains(badge)
+    };
+    view.see_when("idle provider wait with inventory pending", |screen| {
+        seeing_badge(screen, "Checking for YubiKey")
+    });
+    for (scan, observation, badge) in [
+        (0, "disconnected", "YubiKey disconnected"),
+        (1, "connected", "YubiKey connected"),
+        (2, "disconnected", "YubiKey disconnected"),
+    ] {
+        std::fs::write(temp.path().join(format!("scan-{scan}-result")), observation).unwrap();
+        view.see_when(badge, |screen| seeing_badge(screen, badge));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !temp.path().join("scan-3-started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the next inventory scan did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.send(driver::ESCAPE);
+    assert!(
+        view.ended(),
+        "Esc must cancel before the USB inventory returns"
+    );
 }
 
 #[test]
@@ -122,7 +278,7 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
 fn registration_pty_child() {
     let directory = std::env::current_dir().unwrap();
     let mut owner = TerminalOwner::enter().unwrap();
-    let mut display = Display::new(&mut owner, false).unwrap();
+    let mut display = Display::new(&mut owner, false, None).unwrap();
     let summary = fixture();
     let result = attempt(&mut display, &summary, |interact, cancel| {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -205,7 +361,7 @@ fn registration_discards_paste_and_pretyped_input_before_pin_activation() {
 #[ignore = "run in the registration PTY"]
 fn registration_deadline_pty_child() {
     let mut owner = TerminalOwner::enter().unwrap();
-    let mut display = Display::new(&mut owner, false).unwrap();
+    let mut display = Display::new(&mut owner, false, None).unwrap();
     let summary = fixture();
     let result = attempt(&mut display, &summary, |interact, cancel| {
         let deadline = Instant::now() + Duration::from_millis(300);

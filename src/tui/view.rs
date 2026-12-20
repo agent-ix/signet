@@ -5,12 +5,14 @@
 use crossterm::event::KeyCode;
 use ix_trace_rs::implements;
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
+
+use super::host::{Usb, UsbStatus};
 
 pub(super) mod form;
 
@@ -479,7 +481,12 @@ pub fn safe_text(text: &str) -> String {
         .collect()
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
-fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Line<'static>> {
+fn section_lines(
+    sections: &[Section],
+    palette: &Palette,
+    width: u16,
+    quiet_positive: bool,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let label_width = sections
         .iter()
@@ -495,6 +502,10 @@ fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Lin
     for section in sections {
         match section {
             Section::SigningStep { .. } => continue,
+            Section::Text(text) if text.is_empty() => {
+                lines.push(Line::raw(""));
+                continue;
+            }
             Section::Heading(text) => lines.extend(
                 safe_text(text)
                     .split('\n')
@@ -516,7 +527,12 @@ fn section_lines(sections: &[Section], palette: &Palette, width: u16) -> Vec<Lin
                 let start = lines.len();
                 row_lines(&mut lines, label, value, glyph, style, label_width);
                 for line in &mut lines[start..] {
-                    line.style = palette.band(*tone);
+                    if quiet_positive && *tone == Tone::Positive {
+                        line.style = palette.label();
+                        line.spans[1].style = palette.label();
+                    } else {
+                        line.style = palette.band(*tone);
+                    }
                 }
             }
         }
@@ -543,7 +559,8 @@ fn row_lines(
         let label = if i == 0 { label.as_str() } else { "" };
         let glyph = if i == 0 { glyph } else { " " };
         lines.push(Line::from(vec![
-            Span::styled(format!("{glyph} {label:width$}  "), style),
+            Span::styled(glyph.to_owned(), style),
+            Span::styled(format!(" {label:width$}  "), style),
             Span::raw(value.to_owned()),
         ]));
     }
@@ -580,21 +597,54 @@ fn help(frame: &mut Frame<'_>, area: Rect, app: &Dashboard, palette: &Palette) {
 }
 #[implements("FR-007-AC-1", "FR-007-AC-5")]
 fn draw_keys(frame: &mut Frame<'_>, area: Rect, keys: Vec<(&str, &str)>, palette: &Palette) {
+    frame.render_widget(
+        Paragraph::new(key_lines(area.width, keys, palette)).style(palette.panel()),
+        area,
+    );
+}
+
+#[implements("FR-007-AC-5", "FR-007-AC-26")]
+pub(super) fn key_lines(
+    width: u16,
+    keys: Vec<(&str, &str)>,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut spans = Vec::new();
     let mut used = 0;
     for (key, label) in keys {
-        let width = key.chars().count() + label.len() + 5;
-        if used + width > usize::from(area.width) && !spans.is_empty() {
+        let item_width = key.chars().count() + label.chars().count() + 4;
+        if used + item_width > usize::from(width) && !spans.is_empty() {
             lines.push(Line::from(std::mem::take(&mut spans)));
             used = 0;
         }
         spans.push(Span::styled(format!(" {key} "), palette.keycap()));
-        spans.push(Span::raw(format!(" {label}  ")));
-        used += width;
+        spans.push(Span::raw(format!(" {label} ")));
+        used += item_width;
     }
     lines.push(Line::from(spans));
-    frame.render_widget(Paragraph::new(lines).style(palette.panel()), area);
+    lines
+}
+
+#[implements("FR-007-AC-5", "FR-007-AC-26")]
+pub(super) fn footer_surface(frame: &mut Frame<'_>, area: Rect, palette: &Palette) -> Rect {
+    frame.render_widget(Block::default().style(palette.band(Tone::Neutral)), area);
+    area.inner(Margin::new(2, 0))
+}
+
+#[implements("FR-007-AC-29")]
+pub(super) fn usb_badge(status: UsbStatus, palette: &Palette) -> Span<'static> {
+    let (label, tone) = match status {
+        UsbStatus::Checking => ("Checking for YubiKey…", Tone::Neutral),
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        UsbStatus::Observed(Usb::YubiKey | Usb::YubiKeyFido) => {
+            ("YubiKey connected", Tone::Positive)
+        }
+        UsbStatus::Observed(Usb::Absent) => ("YubiKey disconnected", Tone::Neutral),
+        UsbStatus::Observed(Usb::Unknown) => ("YubiKey status unavailable", Tone::Neutral),
+        UsbStatus::Observed(Usb::Yubico) => ("YubiKey status unclear", Tone::Caution),
+    };
+    Span::styled(format!(" {label} "), palette.band(tone))
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
 fn draw_controls(
@@ -864,6 +914,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         &app.screen.sections,
         &palette,
         detail.width.saturating_sub(2),
+        false,
     ))
     .wrap(Wrap { trim: false });
     let panels = if matches!(app.screen.controls, Controls::Input { .. }) {

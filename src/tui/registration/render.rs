@@ -5,11 +5,13 @@ use ix_trace_rs::implements;
 use ratatui::{
     layout::Rect,
     text::{Line, Span},
-    widgets::{Padding, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 
-use super::super::view::{safe_text, Palette, Tone};
+use super::super::host::{Usb, UsbStatus};
+use super::super::view::{footer_surface, key_lines, safe_text, usb_badge, Palette, Tone};
+use crate::authenticator::AuthenticatorClass;
 use crate::enrollment::{EnrollmentPlan, PublicKey};
 use crate::keys::{KeyChoice, KeyRole, SignerMode, Tier};
 
@@ -102,6 +104,7 @@ pub(super) struct Page<'a> {
     pub(super) recorded: &'a [PublicKey],
     pub(super) destination: &'a str,
     pub(super) observation: Option<&'a str>,
+    pub(super) usb: Option<UsbStatus>,
     pub(super) action: Action,
     pub(super) warning: Option<&'a str>,
     pub(super) mask: Option<usize>,
@@ -177,7 +180,25 @@ fn visible_evidence(page: &Page<'_>) -> Vec<Line<'static>> {
     lines
 }
 
-#[implements("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28")]
+#[implements("FR-007-AC-29")]
+pub(super) fn shows_yubikey(plan: &EnrollmentPlan, recorded: &[PublicKey], action: Action) -> bool {
+    plan.keys().primary().declared_class() == AuthenticatorClass::YubikeyFido2
+        && !recorded.iter().any(|key| key.role == KeyRole::Primary)
+        && matches!(
+            action,
+            Action::Review
+                | Action::Resume
+                | Action::Prepare
+                | Action::FilePassphrase
+                | Action::ConfirmPassphrase
+                | Action::PinReady
+                | Action::Pin
+                | Action::Device
+                | Action::Checking
+        )
+}
+
+#[implements("FR-007-AC-26", "FR-007-AC-27", "FR-007-AC-28", "FR-007-AC-29")]
 pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
     let area = frame.area();
     let palette = Palette { color: page.color };
@@ -196,6 +217,15 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         ])),
         line(0),
     );
+    if let Some(usb) = page
+        .usb
+        .filter(|_| shows_yubikey(page.plan, page.recorded, page.action))
+    {
+        frame.render_widget(
+            Paragraph::new(Line::from(usb_badge(usb, &palette))),
+            line(1),
+        );
+    }
 
     for (index, key) in (0_u16..).zip(page.plan.keys().iter()) {
         let recorded = page.recorded.iter().any(|saved| saved.role == key.role());
@@ -232,9 +262,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         Paragraph::new(page.action.title()).style(palette.heading()),
         line(action_row),
     );
-    let footer_row = area.height - 1;
-    let help_height = if compact { 4 } else { 5 };
-    let help_row = footer_row - help_height;
+    let footer_height = if compact { 5.min(area.height - 6) } else { 6 };
+    let help_row = area.height - footer_height;
     if let Some(length) = page.mask {
         let full = (area.width - 6).min(42);
         let count = (usize::from(full) - 1).min(length);
@@ -274,35 +303,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
         );
     }
 
-    let help = Rect::new(area.x + 1, area.y + help_row, area.width - 2, help_height);
-    let guidance = if page.action == Action::Review
-        && matches!(
-            page.plan.keys().primary().mode(),
-            SignerMode::YubikeyTouch | SignerMode::YubikeyUv | SignerMode::YubikeyNoTouch
-        ) {
-        "Connect your YubiKey before continuing."
-    } else {
-        page.action.guidance()
-    };
-    let (copy, style) = page.warning.map_or((guidance, palette.panel()), |warning| {
-        (warning, palette.band(Tone::Caution))
-    });
-    let vertical = u16::from(!compact);
-    let padding = Padding::new(1, 1, vertical, vertical);
-    let block = palette.block(String::new()).padding(padding).style(style);
-    frame.render_widget(
-        Paragraph::new(copy).block(block).wrap(Wrap { trim: true }),
-        help,
+    let shelf = footer_surface(
+        frame,
+        Rect::new(area.x + 1, area.y + help_row, area.width - 2, footer_height),
+        &palette,
     );
-
     let actions = page.action.controls();
-    let mut footer = Vec::new();
-    for (key, label) in actions {
-        footer.extend([
-            Span::styled(*key, palette.keycap()),
-            Span::raw(format!(" {label}  ")),
-        ]);
-    }
+    let mut keys = actions.to_vec();
     if page.mask.is_none()
         && actions.len() < 3
         && !matches!(
@@ -315,7 +322,43 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
                 | Action::Stopping
         )
     {
-        footer.extend([Span::styled("F3", palette.keycap()), Span::raw(" Details")]);
+        keys.push(("F3", "Details"));
     }
-    frame.render_widget(Paragraph::new(Line::from(footer)), line(footer_row));
+    let key_rows = if keys.is_empty() {
+        Vec::new()
+    } else {
+        key_lines(shelf.width, keys, &palette)
+    };
+    let key_height = u16::try_from(key_rows.len()).unwrap_or(0);
+    let key_top = shelf.bottom() - 1 - key_height;
+    frame.render_widget(
+        Paragraph::new(key_rows),
+        Rect::new(shelf.x, key_top, shelf.width, key_height),
+    );
+    let guidance = match (page.action, page.usb) {
+        (Action::Review | Action::Resume, Some(UsbStatus::Observed(Usb::Absent))) => {
+            "Connect your YubiKey before continuing."
+        }
+        (Action::Device, Some(UsbStatus::Observed(Usb::Absent))) => {
+            "Reconnect your YubiKey.\nTouch your YubiKey if it flashes."
+        }
+        _ => page.action.guidance(),
+    };
+    let help = match page.warning {
+        Some(warning) => Paragraph::new(Line::styled(
+            format!("! {warning}"),
+            palette.tone(Tone::Caution).1,
+        )),
+        None => Paragraph::new(guidance),
+    }
+    .wrap(Wrap { trim: true });
+    let available = key_top - shelf.y;
+    let rows = u16::try_from(help.line_count(shelf.width))
+        .unwrap_or(u16::MAX)
+        .min(available);
+    let gap = u16::from(key_height > 0 && available > rows);
+    frame.render_widget(
+        help,
+        Rect::new(shelf.x, key_top - gap - rows, shelf.width, rows),
+    );
 }
