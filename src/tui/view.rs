@@ -524,6 +524,15 @@ fn section_lines(
             }
             Section::Status { label, value, tone } => {
                 let (glyph, style) = palette.tone(*tone);
+                if quiet_positive && *tone == Tone::Positive && label.is_empty() {
+                    // Standalone status starts in the same column as the key names.
+                    lines.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(glyph, style),
+                        Span::styled(format!(" {}", safe_text(value)), palette.label()),
+                    ]));
+                    continue;
+                }
                 let start = lines.len();
                 row_lines(&mut lines, label, value, glyph, style, label_width);
                 for line in &mut lines[start..] {

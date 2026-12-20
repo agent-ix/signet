@@ -781,7 +781,7 @@ fn simulated_registration_package_tui() {
         let home = temporary.path().join(name);
         let mut view = ViewDriver::launch_at(SIGNET, &home, &["--keygen", KEYGEN], 32, 100);
         view.step("Not configured", ENTER);
-        view.step("Signing method", &format!("\x1b[C\r\x1b[C\r\r{name}\r\r"));
+        view.step("Signing method", &format!("\x1b[C\r\r\x1b[C\r{name}\r\r"));
         let plan = view.see("Review registration");
         assert!(plan.contains("Companion") && plan.contains("Primary"));
         view.send(ENTER);
