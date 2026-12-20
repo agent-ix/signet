@@ -148,6 +148,7 @@ impl Dir {
         self.lock_file(&self.file)
     }
 
+    #[implements("FR-004-AC-30")]
     pub(crate) fn policy_lock(&self) -> Result<File> {
         let file: File = fs::openat(
             &self.file,
@@ -159,6 +160,10 @@ impl Dir {
         .into();
         checked(&file, false, self.layer)?;
         self.lock_file(&file)?;
+        // Recovery opens this lock without creating it. Make its directory
+        // entry durable before the session can reference the destination.
+        file.sync_all().map_err(Error::io_at(self.layer))?;
+        self.sync()?;
         Ok(file)
     }
 

@@ -751,7 +751,7 @@ impl Registration {
         }
     }
 
-    #[implements("FR-004-AC-30", "FR-015-AC-6")]
+    #[implements("FR-004-AC-14", "FR-004-AC-19", "FR-004-AC-30", "FR-015-AC-6")]
     pub(crate) fn publish(&mut self, tool: &OpenSsh) -> Result<Enrollment> {
         self.usable()?;
         if !matches!(
@@ -760,8 +760,13 @@ impl Registration {
         ) {
             return Err(interrupted("registration is not ready to publish"));
         }
-        let plan = self.record.plan()?;
-        self.worker(tool, &plan)?;
+        if !super::same_tool(&self.record.tool, tool) {
+            return Err(Error::new(
+                ErrorCode::Unavailable,
+                ErrorLayer::Tool,
+                "selected tool differs from registration provenance",
+            ));
+        }
         let enrollment = self.enrollment()?;
         crate::identity::check_identity(&enrollment, tool)?;
         let fresh = self.record.publication.is_none();

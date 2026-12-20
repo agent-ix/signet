@@ -298,3 +298,70 @@ fn partial_publication_is_observed_and_continued_without_replacement() {
     fixture.session.archive().unwrap();
     assert_eq!(fs::read(handle).unwrap(), b"encrypted fixture");
 }
+
+#[test]
+#[trace("FR-004-AC-14", "FR-004-AC-19", "FR-004-AC-30")]
+fn publication_waits_for_a_durable_lock_and_continues_without_a_worker() {
+    let mut fixture = fixture();
+    let tool = OpenSsh::new(Path::new("/usr/bin/ssh-keygen")).unwrap();
+    let mut next = fixture.session.record.clone();
+    next.tool = provenance(&tool, false);
+    fixture.session.save(next).unwrap();
+    let choice = arm(&mut fixture.session, true);
+    let (seal, public) = seal(&fixture.session, choice);
+    fixture
+        .session
+        .commit_seal(choice, &seal, b"encrypted fixture", &public)
+        .unwrap();
+    fixture.session.reconcile(&tool).unwrap();
+    let plan = fixture.session.record.plan().unwrap();
+    assert!(fixture.session.worker(&tool, &plan).is_err());
+    let error = fixture.session.publish(&fixture.tool).unwrap_err();
+    assert_eq!(
+        (error.code, error.layer),
+        (ErrorCode::Unavailable, ErrorLayer::Tool)
+    );
+
+    let id = fixture.session.record.id;
+    let path = fixture.session.record.destination.clone();
+    Dir::provision(&path, ErrorLayer::Policy).unwrap();
+
+    // A failed policy directory sync leaves the session checkpoint untouched.
+    fault::fail_from(0);
+    let result = fixture.session.publish(&tool);
+    fault::clear();
+    let error = result.unwrap_err();
+    assert_eq!(
+        (error.code, error.layer),
+        (ErrorCode::Storage, ErrorLayer::Policy)
+    );
+    assert_eq!(
+        fixture.session.summary().unwrap().phase,
+        Phase::ReadyToPublish
+    );
+    // Model a crash losing the lock entry whose directory sync failed.
+    fs::remove_file(path.join("lock")).unwrap();
+    drop(fixture.session);
+    let mut session = Registration::open(&fixture.home, id).unwrap();
+    assert_eq!(session.summary().unwrap().phase, Phase::ReadyToPublish);
+
+    // The next run syncs the lock, writes and syncs the intent, then
+    // interrupts before writing the first policy artifact.
+    fault::fail_from(3);
+    let result = session.publish(&tool);
+    fault::clear();
+    assert_eq!(result.unwrap_err().code, ErrorCode::Storage);
+    drop(session);
+    let mut session = Registration::open(&fixture.home, id).unwrap();
+    let summary = session.summary().unwrap();
+    assert_eq!(summary.phase, Phase::Publishing);
+    assert_eq!(
+        summary.publication,
+        Some(PublicationObservation {
+            allowed_signers: PolicyFile::Missing,
+            enrollment: PolicyFile::Missing,
+        })
+    );
+    assert_eq!(session.publish(&tool).unwrap().principal(), "fixture-user");
+    assert_eq!(session.summary().unwrap().phase, Phase::Published);
+}
