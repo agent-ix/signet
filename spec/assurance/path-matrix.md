@@ -107,6 +107,8 @@ The version 3 sequence and qualification boundaries are in
 | PM-294 | + Observe both exact files or authorize completing missing files | published | - | version 2 policy pair | show Registered | exact identity, destination and policy pair | FR-004-AC-30, FR-007-AC-26 | D |
 | PM-295 | - Changed destination, identity, digest or policy file | publishing or recovery | artifact/session | existing files intact | inspect or archive | immutable intent and independent file observations | FR-004-AC-30 | U |
 | PM-296 | + Archive after verified cessation or durable publication | archived | - | metadata saved in place, referenced keys accessible | new registration | cessation and stable key paths | FR-004-AC-27, FR-004-AC-28 | U |
+| PM-297 | - Cancel after plan confirmation but before arming a role | unstarted | cancelled/session | plan and earlier seals, no attempt for the role | resume after confirmation | durable attempt boundary | FR-004-AC-28, FR-007-AC-28 | U |
+| PM-298 | - Inspect a policy with only missing or exact artifacts after an interruption | publishing | - | unchanged | explicitly continue original intent | separate file observations | FR-004-AC-30 | F |
 
 ### Request creation
 
