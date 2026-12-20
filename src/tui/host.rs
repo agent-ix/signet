@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Read-only observations for Check OpenSSH. No device is opened, no
+//! Read-only observations for the terminal. No device is opened, no
 //! credential is inspected and none of these facts grants a capability.
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 #[cfg(any(target_os = "macos", windows))]
 use std::process::{Command, Stdio};
-#[cfg(any(target_os = "macos", windows))]
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 
@@ -145,10 +145,10 @@ fn windows_usb(output: &str) -> Usb {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-#[implements("FR-007-AC-16")]
+#[implements("FR-007-AC-16", "FR-007-AC-29")]
 fn inventory(tool: &OpenSsh, program: &str, args: &[&str], parse: fn(&str) -> Usb) -> Usb {
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null());
+    command.args(args).env_clear().stdin(Stdio::null());
     match tool
         .clone()
         .with_limits(Duration::from_secs(2), 2_097_152)
@@ -159,7 +159,7 @@ fn inventory(tool: &OpenSsh, program: &str, args: &[&str], parse: fn(&str) -> Us
     }
 }
 
-#[implements("FR-007-AC-16")]
+#[implements("FR-007-AC-16", "FR-007-AC-29")]
 fn usb(_tool: &OpenSsh) -> Usb {
     #[cfg(all(test, target_os = "linux"))]
     match SIMULATED.get() {
@@ -187,6 +187,72 @@ fn usb(_tool: &OpenSsh) -> Usb {
     return linux_usb(Path::new("/sys/bus/usb/devices"));
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     Usb::Unknown
+}
+
+const USB_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UsbStatus {
+    Checking,
+    Observed(Usb),
+}
+
+/// At most one background inventory per terminal. The UI never waits for the
+/// worker to finish, and a dropped receiver discards the worker's observation.
+#[derive(Default)]
+pub(super) struct UsbMonitor {
+    pending: Option<Receiver<(Instant, Usb)>>,
+    started: Option<Instant>,
+    observed: Option<(Instant, Usb)>,
+}
+
+impl UsbMonitor {
+    #[implements("FR-007-AC-29")]
+    pub(super) fn refresh(&mut self, tool: &OpenSsh) -> UsbStatus {
+        self.sample(Instant::now(), || {
+            let tool = tool.clone();
+            let (tx, rx) = mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("usb-inventory".into())
+                .spawn(move || {
+                    let observed = usb(&tool);
+                    let _ = tx.send((Instant::now(), observed));
+                });
+            rx
+        })
+    }
+
+    #[implements("FR-007-AC-29")]
+    pub(super) fn sample(
+        &mut self,
+        now: Instant,
+        start: impl FnOnce() -> Receiver<(Instant, Usb)>,
+    ) -> UsbStatus {
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(observed) => {
+                    self.observed = Some(observed);
+                    self.pending = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.observed = Some((now, Usb::Unknown));
+                    self.pending = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if self.pending.is_none()
+            && self
+                .started
+                .is_none_or(|last| now.duration_since(last) >= USB_INTERVAL)
+        {
+            self.started = Some(now);
+            self.pending = Some(start());
+        }
+        self.observed
+            .filter(|(at, _)| now.saturating_duration_since(*at) < USB_INTERVAL * 3)
+            .map_or(UsbStatus::Checking, |(_, state)| UsbStatus::Observed(state))
+    }
 }
 
 pub(super) struct Observations {

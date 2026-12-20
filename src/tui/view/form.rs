@@ -23,6 +23,9 @@ pub(in crate::tui) trait Draft {
     fn details(&self) -> Option<&Screen> {
         None
     }
+    fn uses_yubikey(&self) -> bool {
+        false
+    }
 }
 
 enum Value<'a> {
@@ -151,6 +154,11 @@ pub(in crate::tui) struct Editor {
 }
 
 impl Editor {
+    #[implements("FR-007-AC-29")]
+    pub(in crate::tui) fn shows_yubikey(&self, draft: &impl Draft) -> bool {
+        !self.detail && draft.uses_yubikey()
+    }
+
     #[implements("FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-7", "FR-018-AC-2")]
     pub(in crate::tui) fn key(
         &mut self,
@@ -236,12 +244,20 @@ impl Editor {
         Interaction::Pending
     }
 
-    #[implements("FR-007-AC-1", "FR-007-AC-5", "FR-007-AC-6", "FR-007-AC-8")]
+    #[implements(
+        "FR-007-AC-1",
+        "FR-007-AC-5",
+        "FR-007-AC-6",
+        "FR-007-AC-8",
+        "FR-007-AC-26",
+        "FR-007-AC-29"
+    )]
     pub(in crate::tui) fn draw(
         &self,
         frame: &mut Frame<'_>,
         app: &Dashboard,
         draft: &mut impl Draft,
+        usb: Option<UsbStatus>,
     ) {
         let palette = Palette { color: app.color };
         let area = frame.area();
@@ -263,14 +279,21 @@ impl Editor {
             Paragraph::new(format!(" S I G N E T  /  {title}")).style(palette.heading()),
             header,
         );
-        let body = body.inner(ratatui::layout::Margin::new(1, 0));
+        let body = body.inner(Margin::new(1, 0));
         if let Some(screen) = draft.details().filter(|_| self.detail) {
-            details(frame, body, &screen.sections, &palette, app.scroll);
+            let lines = section_lines(&screen.sections, &palette, body.width, false);
+            details(frame, body, lines, &palette, app.scroll);
             frame.render_widget(
                 Paragraph::new(" PgUp/Dn Scroll   Esc Return to setup").style(palette.keycap()),
                 footer,
             );
             return;
+        }
+        if let Some(usb) = usb.filter(|_| self.shows_yubikey(draft)) {
+            frame.render_widget(
+                Paragraph::new(Line::from(usb_badge(usb, &palette))),
+                Rect::new(header.x + 1, header.y + 1, header.width - 2, 1),
+            );
         }
         let summary = draft.summary(body.width);
         let submit_hint = draft.submit_hint();
@@ -326,12 +349,23 @@ impl Editor {
         };
         let max_form = body.height.saturating_sub(status_height + 2).max(1);
         let height = rows_height.saturating_add(1).min(max_form);
-        let [form, description, status] = Layout::vertical([
+        let [form, mut description, mut status] = Layout::vertical([
             Constraint::Length(height),
             Constraint::Min(0),
             Constraint::Length(status_height),
         ])
         .areas(body);
+        // Keep the keycaps above a blank bottom row. In the compact layout,
+        // take that row from the summary so the field list stays in place.
+        let bottom_inset = status.height >= 2 || description.height >= 2;
+        if bottom_inset {
+            if status.height >= 2 {
+                status.height -= 1;
+            } else {
+                description.height -= 1;
+                status.y -= 1;
+            }
+        }
         frame.render_stateful_widget(
             List::new(rows)
                 .highlight_symbol("› ")
@@ -343,37 +377,30 @@ impl Editor {
         let hint = fields
             .get(self.focus)
             .map_or(submit_hint, |field| field.hint);
-        draw_status(
-            frame,
-            status,
-            &palette,
-            hint,
-            self.error.as_deref(),
-            app.scroll,
-        );
         if !summary.is_empty() {
             let padded = description.height >= 7;
-            let gap = u16::from(padded);
+            let vertical = u16::from(padded);
             let inset = if padded { 2 } else { 0 };
             let width = description.width.saturating_sub(inset * 2);
-            let count = Paragraph::new(section_lines(&summary, &palette, width))
+            let lines = section_lines(&summary, &palette, width, true);
+            let count = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
                 .line_count(width);
+            let padded_count = u16::try_from(count)
+                .unwrap_or(u16::MAX)
+                .saturating_add(2 * vertical);
+            let gap = u16::from(padded && description.height > padded_count);
             let panel = Rect::new(
                 description.x,
                 description.y + gap,
                 description.width,
-                description.height.saturating_sub(gap).min(
-                    u16::try_from(count)
-                        .unwrap_or(u16::MAX)
-                        .saturating_add(2 * gap),
-                ),
+                description.height.saturating_sub(gap).min(padded_count),
             );
             frame.render_widget(Block::default().style(palette.panel()), panel);
             details(
                 frame,
-                panel.inner(ratatui::layout::Margin::new(inset, gap)),
-                &summary,
+                panel.inner(Margin::new(inset, vertical)),
+                lines,
                 &palette,
                 app.scroll,
             );
@@ -397,7 +424,23 @@ impl Editor {
             keys.push(("F2", "Details"));
         }
         keys.extend([("PgUp/Dn", "Scroll"), ("Esc", "Home")]);
-        draw_keys(frame, footer, keys, &palette);
+        let shelf = footer_surface(
+            frame,
+            Rect::new(status.x, status.y, status.width, footer.bottom() - status.y),
+            &palette,
+        );
+        draw_status(
+            frame,
+            Rect::new(shelf.x, shelf.y, shelf.width, status.height),
+            &palette,
+            hint,
+            self.error.as_deref(),
+            app.scroll,
+        );
+        frame.render_widget(
+            Paragraph::new(key_lines(shelf.width, keys, &palette)),
+            Rect::new(shelf.x, status.bottom(), shelf.width, footer.height),
+        );
     }
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
@@ -413,28 +456,15 @@ fn draw_status(
         Some(issue) => (format!("× Check  {}", safe_text(issue)), Tone::Negative),
         None => (safe_text(hint), Tone::Neutral),
     };
-    let bordered = area.height >= 3;
-    let block = Block::default()
-        .borders(if bordered {
-            Borders::ALL
-        } else {
-            Borders::LEFT
-        })
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(if error.is_some() {
-            palette.tone(tone).1
-        } else {
-            palette.ink(Color::Indexed(60))
-        })
-        .style(palette.band(tone))
-        .padding(ratatui::widgets::Padding::horizontal(if bordered {
-            2
-        } else {
-            1
-        }));
-    let mut inner = block.inner(area);
-    frame.render_widget(block, area);
-    let text = Paragraph::new(message).wrap(Wrap { trim: true });
+    let mut inner = area;
+    let style = if error.is_some() {
+        palette.tone(tone).1
+    } else {
+        Style::default()
+    };
+    let text = Paragraph::new(message)
+        .style(style)
+        .wrap(Wrap { trim: true });
     let count = u16::try_from(text.line_count(inner.width)).unwrap_or(u16::MAX);
     if count < inner.height {
         inner.y += (inner.height - count) / 2;
@@ -462,12 +492,11 @@ fn draw_status(
 fn details(
     frame: &mut Frame<'_>,
     area: Rect,
-    sections: &[Section],
+    lines: Vec<Line<'static>>,
     palette: &Palette,
     offset: u16,
 ) {
-    let mut text =
-        Paragraph::new(section_lines(sections, palette, area.width)).wrap(Wrap { trim: false });
+    let mut text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let count = text.line_count(area.width);
     let mut body = area;
     if count > usize::from(area.height) && area.height > 1 {
