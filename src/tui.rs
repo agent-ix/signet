@@ -96,6 +96,27 @@ fn refresh_menu(app: &mut Dashboard, policy: &LocalPolicy) {
     "FR-007-AC-13"
 )]
 pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) -> Result<()> {
+    run_with_enrollment(home, keygen, policy, verifier, flows::enroll)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn native_fixture(home: &Path, keygen: &Path, policy: &Path) -> Result<()> {
+    run_with_enrollment(
+        home,
+        keygen,
+        policy,
+        &PolicySources::default(),
+        flows::enroll_native_fixture,
+    )
+}
+
+fn run_with_enrollment(
+    home: &Path,
+    keygen: &Path,
+    policy: &Path,
+    verifier: &PolicySources,
+    enroll: impl Fn(&mut View<'_, '_>) -> FlowResult<Screen>,
+) -> Result<()> {
     let mut selected = Selected {
         set: crate::workflow::key_sets::KeySet::for_policy(home, policy),
         home,
@@ -146,6 +167,7 @@ pub fn run(home: &Path, keygen: &Path, policy: &Path, verifier: &PolicySources) 
                     selected: &selected,
                 },
                 action,
+                &enroll,
             )
         };
         if matches!(result, Err(FlowError::Quit)) {

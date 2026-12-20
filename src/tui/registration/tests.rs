@@ -288,6 +288,7 @@ fn input_queued_while_the_field_is_painted_is_discarded() {
             "--ignored",
             "--exact",
             "tui::registration::tests::registration_boundary_pty_child",
+            "--nocapture",
         ],
     );
     view.see_prompt("FIXTURE_PAINTING");

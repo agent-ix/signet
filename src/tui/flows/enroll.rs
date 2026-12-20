@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Choose a route and enroll its keys, or continue a saved enrollment.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 
 use ix_trace_rs::implements;
@@ -16,7 +15,6 @@ use super::View;
 use crate::authenticator::AuthenticatorClass;
 use crate::capability::KeyCapability;
 use crate::enrollment::{EnrollmentPlan, EnrollmentRoute};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::identity::NativeImport;
 use crate::keys::{CompanionRule, KeyType, SignerMode, Tier};
 use crate::openssh::OpenSsh;
@@ -374,7 +372,23 @@ impl Draft for Setup {
     "FR-007-AC-10",
     "FR-007-AC-16"
 )]
-pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
+pub(in crate::tui) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
+    run_plan(view, integrated_route)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::tui) fn run_native_fixture(view: &mut View<'_, '_>) -> FlowResult<Screen> {
+    run_plan(view, |_, _| false)
+}
+
+fn run_plan(
+    view: &mut View<'_, '_>,
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        allow(unused_variables)
+    )]
+    use_integration: impl Fn(Platform, &EnrollmentRoute) -> bool,
+) -> FlowResult<Screen> {
     view.require(HomeOperation::Enroll)?;
     let tool = view.selected.tool()?;
     let report = view.progress("Checking OpenSSH support…", || workflow::setup(&tool))?;
@@ -395,19 +409,19 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
         view.edit(&mut draft)?;
         let route = draft.selected();
         let plan = route.plan(&draft.name)?;
+        let native = if route.mode == SignerMode::MacosNative {
+            let [handle, public, reference, fingerprint] = &draft.native;
+            NativeImport::from_fields(
+                Some(Path::new(handle)),
+                Some(Path::new(public)),
+                Some(reference),
+                Some(fingerprint),
+            )?
+        } else {
+            None
+        };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if integrated_route(host, &route) {
-            let native = if route.mode == SignerMode::MacosNative {
-                let [handle, public, reference, fingerprint] = &draft.native;
-                NativeImport::from_fields(
-                    Some(Path::new(handle)),
-                    Some(Path::new(public)),
-                    Some(reference),
-                    Some(fingerprint),
-                )?
-            } else {
-                None
-            };
+        if use_integration(host, &route) {
             return super::super::registration::start(view, &tool, &plan, native.as_ref());
         }
         if view.review(legacy_confirmation(&plan))? {
@@ -415,14 +429,13 @@ pub(super) fn run(view: &mut View<'_, '_>) -> FlowResult<Screen> {
             let policy = &view.selected.policy;
             let mut session = view
                 .progress("Checking the plan and creating its session…", || {
-                    workflow::begin_enrollment(&root, &tool, &plan, policy, None)
+                    workflow::begin_enrollment(&root, &tool, &plan, policy, native.as_ref())
                 })?;
             return complete(view, &tool, &mut session);
         }
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[implements("FR-018-AC-2", "FR-018-AC-6", "FR-018-AC-15")]
 fn integrated_route(host: Platform, route: &EnrollmentRoute) -> bool {
     matches!(host, Platform::Mac | Platform::Linux)

@@ -4,6 +4,9 @@
 //! One flow per menu action. A flow collects public input, asks the core what
 //! is offered and calls it; it decides no admission.
 mod enroll;
+pub(super) use enroll::run as enroll;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use enroll::run_native_fixture as enroll_native_fixture;
 mod manage;
 pub(super) use manage::manage;
 mod request;
@@ -173,10 +176,14 @@ fn read_response(path: &str) -> Result<Response> {
 
 /// Run the flow of one menu action.
 #[implements("FR-007-AC-5", "FR-007-AC-7", "FR-007-AC-10")]
-pub(super) fn run(view: &mut View<'_, '_>, action: MenuAction) -> FlowResult<Screen> {
+pub(super) fn run(
+    view: &mut View<'_, '_>,
+    action: MenuAction,
+    enroll: impl FnOnce(&mut View<'_, '_>) -> FlowResult<Screen>,
+) -> FlowResult<Screen> {
     match action {
         MenuAction::Setup => setup(view),
-        MenuAction::Enroll => enroll::run(view),
+        MenuAction::Enroll => enroll(view),
         MenuAction::CreateRequest => request::run(view),
         MenuAction::Sign => sign::run(view),
         MenuAction::Verify => verify::run(view),
