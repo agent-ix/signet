@@ -214,12 +214,13 @@ fn dual_mode_from_the_view() {
     menu(&mut view, ENROLL);
     view.step("Signing method", &format!("{RIGHT}{ENTER}"));
     let choices = view.see("YubiKey only");
-    row(&choices, &["›", "Post-quantum"]);
-    assert!(row(&choices, &["Post-quantum"]) < row(&choices, &["Primary key type"]));
-    view.send(&format!("{RIGHT}{ENTER}"));
+    row(&choices, &["›", "Primary key type", "ed25519-sk"]);
+    assert!(row(&choices, &["Primary key type"]) < row(&choices, &["Post-quantum"]));
+    view.send(&format!("{ENTER}{RIGHT}"));
     let screen = view.see("Companion key");
-    row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
-    row(&screen, &["›", "Primary key type", "ed25519-sk"]);
+    let companion = row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
+    assert!(row(&screen, &["Primary key", "YubiKey", "ed25519-sk"]) < companion);
+    row(&screen, &["›", "Post-quantum", "On"]);
     view.send(ENTER);
     view.step("Your public name", "attest\r\r");
     view.see("Registration unavailable");
