@@ -455,3 +455,98 @@ fn public_blob(public: &[u8], kind: KeyType) -> Option<Vec<u8>> {
     let decoded = BASE64_STANDARD.decode(encoded).ok()?;
     (string(&mut decoded.as_slice()) == Some(name.as_bytes())).then_some(decoded)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use ix_trace_rs::trace;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::enrollment::EnrollmentRoute;
+    use crate::registration::WorkerPhase;
+
+    #[test]
+    #[trace("NFR-001-AC-5")]
+    fn verifier_requires_approved_encryption_and_the_exact_pair() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let plan = EnrollmentRoute::new(SignerMode::Software)
+            .plan("encrypted-envelope-test")
+            .unwrap();
+        let request = Request {
+            attempt: Uuid::new_v4(),
+            scope: Uuid::new_v4(),
+            choice: *plan.keys().primary(),
+            deadline,
+        };
+        let secret = Secret::from_wire(b"synthetic-verifier-entry").unwrap();
+        let wrong = Secret::from_wire(b"synthetic-wrong-entry").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let (broker, worker) = UnixStream::pair().unwrap();
+        let build_channel = |stream| {
+            Channel::new(
+                stream,
+                request,
+                WorkerPhase::Generation,
+                deadline,
+                &cancelled,
+            )
+            .unwrap()
+        };
+        let mut broker = build_channel(broker);
+        let mut worker = build_channel(worker);
+        let candidate = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| generate(&mut worker, request));
+            for prompt in [Kind::Passphrase, Kind::Confirm] {
+                broker.expect_empty(prompt).unwrap();
+                broker.send(Kind::Secret, secret.wire()).unwrap();
+            }
+            let bytes = broker.expect(Kind::Candidate).unwrap();
+            worker.join().unwrap().unwrap();
+            bytes
+        });
+        let mut fields = candidate.as_slice();
+        let private = string(&mut fields).unwrap();
+        let public = string(&mut fields).unwrap();
+        assert!(fields.is_empty());
+        assert!(open_verified(request, &secret, private, public).is_ok());
+        assert!(open_verified(request, &wrong, private, public).is_err());
+
+        let original_blob = public_blob(public, request.choice.key_type()).unwrap();
+        let mut changed_blob = original_blob;
+        *changed_blob.last_mut().unwrap() ^= 1;
+        let wrong_public = format!(
+            "{} {}\n",
+            request.choice.key_type().public_names()[0],
+            BASE64_STANDARD.encode(changed_blob),
+        );
+        assert!(open_verified(request, &secret, private, wrong_public.as_bytes()).is_err());
+
+        let encoded = private
+            .strip_prefix(BEGIN)
+            .unwrap()
+            .strip_suffix(END)
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|&byte| byte != b'\n')
+            .collect::<Vec<_>>();
+        let decoded = BASE64_STANDARD.decode(encoded).unwrap();
+        let mut parameters = decoded.strip_prefix(MAGIC).unwrap();
+        assert_eq!(string(&mut parameters), Some(b"aes256-ctr".as_slice()));
+        let mut refused = MAGIC.to_vec();
+        put_string(&mut refused, b"none").unwrap();
+        refused.extend_from_slice(parameters);
+        let refused = [
+            BEGIN,
+            BASE64_STANDARD.encode(refused).as_bytes(),
+            b"\n",
+            END,
+        ]
+        .concat();
+        assert!(open_verified(request, &secret, &refused, public).is_err());
+    }
+}

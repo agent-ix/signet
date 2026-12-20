@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use ix_trace_rs::implements;
+#[cfg(test)]
+use ix_trace_rs::trace;
 
 use super::super::memory::LockedBytes;
 
@@ -212,12 +214,18 @@ fn protected_swap() -> bool {
     if rc != 0 || size != mem::size_of_val(&value) {
         return false;
     }
-    if value == 0 {
-        return true;
+    macos_paging_protected(value, encrypted_swap)
+}
+
+fn macos_paging_protected(status: c_int, encrypted: impl FnOnce() -> Option<bool>) -> bool {
+    match status {
+        0 => true,
+        1 => encrypted() == Some(true),
+        _ => false,
     }
-    if value != 1 {
-        return false;
-    }
+}
+
+fn encrypted_swap() -> Option<bool> {
     let mut usage = MaybeUninit::<libc::xsw_usage>::uninit();
     let mut size = mem::size_of::<libc::xsw_usage>();
     // SAFETY: the output and length are valid for this kernel struct query.
@@ -231,9 +239,20 @@ fn protected_swap() -> bool {
         )
     };
     if rc != 0 || size != mem::size_of::<libc::xsw_usage>() {
-        return false;
+        return None;
     }
     // SAFETY: a successful call returned the whole host swap usage record.
     let usage = unsafe { usage.assume_init() };
-    usage.xsu_encrypted == 1
+    Some(usage.xsu_encrypted == 1)
+}
+
+#[cfg(test)]
+#[trace("NFR-001-AC-6")]
+#[test]
+fn macos_paging_requires_known_disabled_or_encrypted_swap() {
+    assert!(macos_paging_protected(0, || None));
+    assert!(macos_paging_protected(1, || Some(true)));
+    assert!(!macos_paging_protected(1, || Some(false)));
+    assert!(!macos_paging_protected(1, || None));
+    assert!(!macos_paging_protected(-1, || Some(true)));
 }

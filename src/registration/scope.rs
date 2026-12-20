@@ -3,6 +3,11 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(all(signet_registration_linked, target_os = "linux"))]
+use ix_trace_rs::implements;
+#[cfg(all(test, signet_registration_linked, target_os = "linux"))]
+use ix_trace_rs::trace;
+
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -312,7 +317,7 @@ pub(super) fn watchdog(socket: UnixStream, deadline: Instant) -> io::Result<()> 
 }
 
 #[cfg(all(signet_registration_linked, target_os = "linux"))]
-#[ix_trace_rs::implements("NFR-001-AC-4", "NFR-001-AC-6")]
+#[implements("NFR-001-AC-4", "NFR-001-AC-6")]
 pub(super) fn package_is_bound(root: &std::path::Path, artifacts: [&std::path::Path; 3]) -> bool {
     use std::os::unix::fs::MetadataExt;
 
@@ -375,10 +380,51 @@ fn read_only(path: &std::path::Path) -> bool {
 
 #[cfg(all(signet_registration_linked, target_os = "linux"))]
 fn no_swap() -> bool {
-    std::fs::read_to_string("/proc/swaps").is_ok_and(|swaps| swaps.lines().count() == 1)
-        || (std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|group| group.trim() == "0::/")
-            && std::fs::read_to_string("/sys/fs/cgroup/memory.swap.max")
-                .is_ok_and(|limit| limit.trim() == "0"))
+    linux_paging_protected(
+        std::fs::read_to_string("/proc/swaps").ok().as_deref(),
+        std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
+        std::fs::read_to_string("/sys/fs/cgroup/memory.swap.max")
+            .ok()
+            .as_deref(),
+    )
+}
+
+#[cfg(all(signet_registration_linked, target_os = "linux"))]
+fn linux_paging_protected(swaps: Option<&str>, cgroup: Option<&str>, limit: Option<&str>) -> bool {
+    swaps.is_some_and(|table| {
+        let mut lines = table.lines();
+        lines.next().is_some_and(|header| {
+            header
+                .split_ascii_whitespace()
+                .eq(["Filename", "Type", "Size", "Used", "Priority"])
+        }) && lines.next().is_none()
+    }) || (cgroup.map(str::trim) == Some("0::/") && limit.map(str::trim) == Some("0"))
+}
+
+#[cfg(all(test, signet_registration_linked, target_os = "linux"))]
+#[trace("NFR-001-AC-6")]
+#[test]
+fn linux_paging_requires_proof_from_kernel_or_active_cgroup() {
+    let header = "Filename\tType\tSize\tUsed\tPriority\n";
+    let active = format!("{header}/dev/device\tpartition\t10\t1\t1\n");
+    assert!(linux_paging_protected(Some(header), None, None));
+    assert!(linux_paging_protected(
+        Some(&active),
+        Some("0::/\n"),
+        Some("0\n")
+    ));
+    assert!(!linux_paging_protected(
+        Some(&active),
+        Some("0::/\n"),
+        Some("max")
+    ));
+    assert!(!linux_paging_protected(
+        Some(&active),
+        Some("0::/other\n"),
+        Some("0")
+    ));
+    assert!(!linux_paging_protected(Some("malformed\n"), None, None));
+    assert!(!linux_paging_protected(None, None, None));
 }
 
 #[cfg(all(signet_registration_linked, target_os = "macos"))]

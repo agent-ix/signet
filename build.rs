@@ -69,15 +69,48 @@ fn registration_link() {
     for lib in ["signet_registration_ssh", "ssh", "openbsd-compat"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
-    for variable in [
-        "SIGNET_REGISTRATION_CRYPTO_LIB",
-        "SIGNET_REGISTRATION_FIDO_LIB",
+    let macos_package = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("SIGNET_REGISTRATION_PACKAGE_POLICY").as_deref()
+            == Ok("macos-readonly-v1");
+    for (variable, artifacts) in [
+        ("SIGNET_REGISTRATION_CRYPTO_LIB", &["libcrypto.a"][..]),
+        (
+            "SIGNET_REGISTRATION_FIDO_LIB",
+            &["libfido2.a", "libcbor.a"][..],
+        ),
     ] {
-        if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
+        let path = std::env::var_os(variable).map(PathBuf::from);
+        if macos_package {
+            let path = path
+                .as_ref()
+                .expect("macOS package requires static dependency inputs");
+            for artifact in artifacts {
+                let archive = path.join(artifact);
+                assert!(
+                    archive.is_file(),
+                    "missing static package input {}",
+                    archive.display()
+                );
+                println!("cargo:rerun-if-changed={}", archive.display());
+            }
+        }
+        if let Some(path) = path {
             println!("cargo:rustc-link-search=native={}", path.display());
         }
     }
-    for lib in ["fido2", "crypto", "z", "resolv"] {
+    if macos_package {
+        for lib in ["fido2", "cbor", "crypto"] {
+            println!("cargo:rustc-link-lib=static={lib}");
+        }
+        for framework in ["CoreFoundation", "IOKit"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    } else {
+        for lib in ["fido2", "crypto"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
+    for lib in ["z", "resolv"] {
         println!("cargo:rustc-link-lib={lib}");
     }
     println!("cargo:rustc-cfg=signet_registration_linked");
