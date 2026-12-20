@@ -325,11 +325,11 @@ impl Draft for Setup {
             }));
         } else {
             rows.push(screens::status(
-                "OpenSSH",
+                "Compatibility",
                 if selected.companion {
-                    "Supports both key types"
+                    "Both key types supported"
                 } else {
-                    "Supports this key type"
+                    "Key type supported"
                 },
                 Tone::Positive,
             ));
@@ -540,7 +540,20 @@ mod tests {
                         && row("YubiKey         ") < row("Companion key")
                 );
                 assert_eq!(buffer[(1, header - 1)].bg, Color::Rgb(23, 32, 40));
+                assert!(row("Compatibility") > row("Companion key"));
             }
+            app.color = false;
+            form.name.clear();
+            editor.key(&mut form, &mut app, KeyCode::Enter);
+            terminal.draw(|f| editor.draw(f, &app, &mut form)).unwrap();
+            let plain: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(plain.contains("× Check  Enter signer name."));
         }
     }
 

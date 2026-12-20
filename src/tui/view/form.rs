@@ -334,7 +334,11 @@ impl Editor {
             } else {
                 2
             };
-            let text = Paragraph::new(safe_text(message)).wrap(Wrap { trim: true });
+            let mut content = safe_text(message);
+            if self.error.is_some() {
+                content.insert_str(0, "× Check  ");
+            }
+            let text = Paragraph::new(content).wrap(Wrap { trim: true });
             let text_width = body.width.saturating_sub(inset + 6).max(1);
             let lines = u16::try_from(text.line_count(text_width)).unwrap_or(u16::MAX);
             let padding = u16::from(roomy);
