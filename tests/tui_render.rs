@@ -145,9 +145,14 @@ fn every_screen_uses_the_same_palette_and_accessible_monochrome() {
                 };
                 let buffer = render(&app, width, height);
                 let visible = text(&buffer);
-                assert!(
-                    visible.contains("S I G N E T"),
-                    "{name}/{width}: header missing"
+                assert_eq!(
+                    visible
+                        .chars()
+                        .take(usize::from(width))
+                        .collect::<String>()
+                        .trim(),
+                    "⊖ S I G N E T",
+                    "{name}/{width}: unexpected header"
                 );
                 if screen.kind == ScreenKind::Setup {
                     assert!(visible.contains("Toggle details"));
@@ -364,9 +369,10 @@ fn exact_details_scroll_without_mutation_and_tiny_rectangles_are_safe() {
             app.tick = tick;
             let header = text(&render(&app, width, height))
                 .chars()
+                .skip(usize::from(width))
                 .take(usize::from(width))
                 .collect::<String>();
-            assert!(header.trim_end().ends_with(suffix), "{header}");
+            assert_eq!(header.split_whitespace().next(), Some(suffix), "{header}");
         }
     }
     assert_eq!(

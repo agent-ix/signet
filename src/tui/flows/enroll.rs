@@ -158,10 +158,6 @@ impl Draft for Setup {
         }
     }
     #[implements("FR-007-AC-5")]
-    fn title(&self) -> &'static str {
-        "Set up signing"
-    }
-    #[implements("FR-007-AC-5")]
     fn submit(&self) -> &'static str {
         "Next →"
     }
@@ -632,8 +628,9 @@ mod tests {
                 ]
                 .map(row);
                 assert_eq!(positions, *initial.get_or_insert(positions));
-                assert!(rows[0].contains("🪐") && rows[0].contains("S I G N E T"));
-                assert_eq!(buffer[(4, 0)].fg, Color::Indexed(75));
+                assert_eq!(rows[0].trim(), "⊖ S I G N E T");
+                assert!(!rows[1].contains("Set up signing"));
+                assert_eq!(buffer[(3, 0)].fg, Color::Indexed(75));
                 assert_eq!(buffer[(1, 0)].fg, Color::Indexed(117));
                 for &y in &positions[..2] {
                     let line = &rows[usize::from(y)];

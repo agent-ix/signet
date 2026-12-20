@@ -6,7 +6,9 @@
 use super::*;
 
 pub(in crate::tui) trait Draft {
-    fn title(&self) -> &'static str;
+    fn title(&self) -> &'static str {
+        ""
+    }
     fn submit(&self) -> &'static str;
     fn submit_button(&self) -> bool {
         false
@@ -280,7 +282,10 @@ impl Editor {
         let button = draft.submit_button();
         let has_details = draft.details().is_some();
         frame.render_widget(
-            Paragraph::new(title_line(title, header.width, &palette)),
+            Paragraph::new(vec![
+                wordmark(&palette),
+                Line::styled(format!(" {title}"), palette.heading()),
+            ]),
             header,
         );
         let body = body.inner(Margin::new(1, 0));
