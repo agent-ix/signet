@@ -66,7 +66,14 @@ fn registration_link() {
     for path in [&destination, &source, &source.join("openbsd-compat")] {
         println!("cargo:rustc-link-search=native={}", path.display());
     }
-    for lib in ["signet_registration_ssh", "ssh", "openbsd-compat"] {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // Keep the provider support objects available for later references
+        // from libssh, including when only verifier tests link the worker.
+        println!("cargo:rustc-link-lib=static:+whole-archive=signet_registration_ssh");
+    } else {
+        println!("cargo:rustc-link-lib=static=signet_registration_ssh");
+    }
+    for lib in ["ssh", "openbsd-compat"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
     let macos_package = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
