@@ -10,6 +10,20 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+const CS_OPS_STATUS: libc::c_uint = 0;
+const CS_OPS_CDHASH: libc::c_uint = 5;
+const CS_VALID: u32 = 0x0001;
+const CS_RUNTIME: u32 = 0x1_0000;
+
+unsafe extern "C" {
+    fn csops(
+        pid: libc::pid_t,
+        action: libc::c_uint,
+        address: *mut libc::c_void,
+        size: usize,
+    ) -> c_int;
+}
+
 pub(in crate::registration) fn package_is_bound(root: &Path, artifacts: [&Path; 3]) -> bool {
     if option_env!("SIGNET_REGISTRATION_PACKAGE_POLICY") != Some("macos-readonly-v1")
         || !root.starts_with("/Volumes")
@@ -30,7 +44,10 @@ pub(in crate::registration) fn package_is_bound(root: &Path, artifacts: [&Path; 
     let Ok(root_device) = fs::metadata(root).map(|meta| meta.dev()) else {
         return false;
     };
-    if running != artifacts[0] || !mounted_read_only(root, root_device) {
+    if running != artifacts[0]
+        || !mounted_read_only(root, root_device)
+        || !gated_image_matches(std::process::id(), artifacts[0])
+    {
         return false;
     }
 
@@ -58,6 +75,58 @@ pub(in crate::registration) fn package_is_bound(root: &Path, artifacts: [&Path; 
         visited.insert(path);
     }
     true
+}
+
+pub(in crate::registration) fn gated_image_matches(pid: u32, expected: &Path) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    let Some(expected) = signed_cdhash(expected) else {
+        return false;
+    };
+    let mut actual = [0_u8; 20];
+    let mut flags = 0_u32;
+    // SAFETY: the XNU operations write to fixed, correctly sized local outputs
+    // and only query the running code-sign identity of the specified PID.
+    let (hash_result, flag_result) = unsafe {
+        (
+            csops(pid, CS_OPS_CDHASH, actual.as_mut_ptr().cast(), actual.len()),
+            csops(
+                pid,
+                CS_OPS_STATUS,
+                std::ptr::from_mut(&mut flags).cast(),
+                mem::size_of::<u32>(),
+            ),
+        )
+    };
+    hash_result == 0
+        && flag_result == 0
+        && actual == expected
+        && flags & (CS_VALID | CS_RUNTIME) == (CS_VALID | CS_RUNTIME)
+}
+
+fn signed_cdhash(path: &Path) -> Option<[u8; 20]> {
+    let display = Command::new("/usr/bin/codesign")
+        .env_clear()
+        .args(["--display", "--verbose=4"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !display.status.success() || display.stderr.len() > 16_384 {
+        return None;
+    }
+    let output = std::str::from_utf8(&display.stderr).ok()?;
+    let hash = output
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))?;
+    if hash.len() != 40 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 20];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hash.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(bytes)
 }
 
 fn ordinary_component(part: Component<'_>) -> bool {

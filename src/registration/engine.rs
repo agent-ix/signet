@@ -231,7 +231,7 @@ const fn provider_flags(mode: SignerMode) -> Option<u8> {
     }
 }
 
-#[implements("NFR-001-AC-2", "FR-007-AC-27")]
+#[implements("NFR-001-AC-4", "NFR-001-AC-5", "FR-007-AC-27")]
 pub(super) fn generate(channel: &mut Channel<'_>, request: Request) -> Result<()> {
     let first = prompt(channel, Kind::Passphrase)?;
     let second = prompt(channel, Kind::Confirm)?;
@@ -361,7 +361,7 @@ fn provider_call(
     Ok((rc, key, outcome))
 }
 
-#[implements("NFR-001-AC-2")]
+#[implements("NFR-001-AC-5")]
 pub(super) fn verify(channel: &mut Channel<'_>, request: Request) -> Result<()> {
     let payload = channel.expect(Kind::Verify)?;
     let mut fields = payload.as_slice();

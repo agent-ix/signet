@@ -50,7 +50,7 @@ impl Package {
     }
 }
 
-#[implements("FR-007-AC-26", "NFR-001-AC-2")]
+#[implements("FR-007-AC-26", "NFR-001-AC-4")]
 pub(super) fn qualify(
     tool: &OpenSsh,
     plan: &EnrollmentPlan,
@@ -76,7 +76,7 @@ pub(super) fn qualify(
     })
 }
 
-#[implements("NFR-001-AC-2", "NFR-001-AC-3")]
+#[implements("NFR-001-AC-3", "NFR-001-AC-4", "NFR-001-AC-5")]
 pub(super) fn run(
     worker: &QualifiedWorker,
     request: Request,
@@ -85,6 +85,9 @@ pub(super) fn run(
     mut interact: impl FnMut(Event) -> Reply,
     cancelled: &AtomicBool,
 ) -> Result<VerifiedCandidate> {
+    let deadline = Instant::now()
+        .checked_add(request.timeout)
+        .ok_or_else(protocol::timeout)?;
     if request.attempt.is_nil()
         || request.scope.is_nil()
         || !worker
@@ -102,9 +105,6 @@ pub(super) fn run(
     if !scope::protect_process() || !scope::lock(scope_lock) {
         return Err(failed());
     }
-    let deadline = Instant::now()
-        .checked_add(request.timeout)
-        .ok_or_else(protocol::timeout)?;
     let context = Launch {
         worker,
         request,
@@ -169,11 +169,16 @@ impl Launch<'_> {
             self.scope_lock,
         )
         .map_err(|_| failed())?;
+        #[cfg(target_os = "macos")]
+        if !cfg!(test) && !scope::gated_image_matches(child.id(), &self.worker.package.executable) {
+            return Err(failed());
+        }
         let mut channel = Channel::new(local, self.request, phase, self.deadline, self.cancelled)?;
         bind(ScopeBinding {
             scope: self.request.scope,
             phase,
             process_group: child.id(),
+            birth: scope::process_birth(child.id()),
         })?;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         let millis = u64::try_from(remaining.as_millis()).map_err(|_| protocol::timeout())?;
@@ -348,7 +353,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a freshly built registration-worker Signet executable"]
-    #[trace("FR-007-AC-27", "NFR-001-AC-2")]
+    #[trace("FR-007-AC-27", "NFR-001-AC-4", "NFR-001-AC-5")]
     fn actual_workers_generate_and_verify_composite() {
         let (worker, request) = fixture();
         let directory = tempfile::tempdir().unwrap();

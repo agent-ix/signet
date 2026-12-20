@@ -186,6 +186,8 @@ pub(crate) struct ScopeBinding {
     pub phase: WorkerPhase,
     /// Kernel process group containing the image and provider descendants.
     pub process_group: u32,
+    /// Kernel start stamp of the singleton worker, if the host reports one.
+    pub birth: Option<[u64; 2]>,
 }
 
 /// True only when an independently opened scope file and every bound group

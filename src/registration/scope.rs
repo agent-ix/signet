@@ -32,9 +32,13 @@ pub(super) fn stop_proof(scope: &File, bindings: &[ScopeBinding]) -> bool {
     if !lock(scope) {
         return false;
     }
-    let stopped = bindings
-        .iter()
-        .all(|binding| group_empty(binding.process_group));
+    let stopped = bindings.iter().all(|binding| {
+        group_empty(binding.process_group)
+            || binding
+                .birth
+                .zip(process_birth(binding.process_group))
+                .is_some_and(|(original, current)| original != current)
+    });
     // SAFETY: scope is a borrowed live descriptor with the lock held above.
     let unlocked = unsafe { libc::flock(scope.as_raw_fd(), libc::LOCK_UN) } == 0;
     stopped && unlocked
@@ -55,6 +59,47 @@ pub(super) fn group_empty(group: u32) -> bool {
     // SAFETY: signal zero queries a specific process group without modifying it.
     let result = unsafe { libc::kill(-group, 0) };
     result == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn process_birth(pid: u32) -> Option<[u64; 2]> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 2 is parenthesized and can itself contain spaces and parentheses.
+    let (_, fields) = stat.rsplit_once(')')?;
+    let started = fields
+        .split_ascii_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()?;
+    (started != 0).then_some([started, 0])
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn process_birth(pid: u32) -> Option<[u64; 2]> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer and size exactly match the BSDINFO flavor.
+    if unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    } != size
+    {
+        return None;
+    }
+    // SAFETY: a full BSDINFO result initialized the output.
+    let info = unsafe { info.assume_init() };
+    (info.pbi_start_tvsec != 0).then_some([info.pbi_start_tvsec, info.pbi_start_tvusec])
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn process_birth(_pid: u32) -> Option<[u64; 2]> {
+    None
 }
 
 #[cfg(signet_registration_linked)]
@@ -346,7 +391,7 @@ fn no_swap() -> bool {
 mod macos;
 
 #[cfg(all(signet_registration_linked, target_os = "macos"))]
-pub(super) use macos::package_is_bound;
+pub(super) use macos::{gated_image_matches, package_is_bound};
 
 #[cfg(all(
     signet_registration_linked,
