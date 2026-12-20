@@ -41,6 +41,84 @@ fn json_and_plain_contracts_keep_results_and_diagnostics_separate() {
     assert_eq!(invalid.status.code(), Some(3));
     assert!(invalid.stdout.is_empty());
 }
+// Keep resolver environment cases isolated from other tests and the user's profile.
+#[test]
+#[trace("FR-006-AC-3", "FR-007-AC-12")]
+fn guided_host_uses_cli_path_precedence_without_creating_state() {
+    use ix_signet::settings::{resolve, Overrides};
+    const CHILD: &str = "SIGNET_TEST_RESOLVER_PROFILE";
+    if let Some(profile) = std::env::var_os(CHILD) {
+        let profile = Path::new(&profile);
+        let explicit = profile.join("selected.json");
+        let from_env = std::env::var_os("SIGNET_KEYGEN").is_some();
+        let paths = resolve(Default::default()).unwrap();
+        let source = if from_env { "env" } else { "auto" };
+        assert_eq!(paths.home, profile.join(source).join("state"));
+        assert_eq!(paths.keygen, profile.join(source).join("tool"));
+        let named = resolve(Overrides {
+            config: Some(&explicit),
+            ..Default::default()
+        })
+        .unwrap();
+        let source = if from_env { "env" } else { "named" };
+        assert_eq!(named.home, profile.join(source).join("state"));
+        assert_eq!(named.keygen, profile.join(source).join("tool"));
+        let overrides = Overrides {
+            home: Some(Path::new("chosen-home")),
+            keygen: Some(Path::new("chosen-tool")),
+            config: Some(&explicit),
+        };
+        let chosen = resolve(overrides).unwrap();
+        assert_eq!(chosen.home, Path::new("chosen-home"));
+        assert_eq!(chosen.keygen, Path::new("chosen-tool"));
+        assert!(resolve(Overrides {
+            config: Some(Path::new("missing.json")),
+            ..overrides
+        })
+        .is_err());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let folder = profile.join(".ix/signet");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (file, source) in [
+        (folder.join("config.json"), "auto"),
+        (profile.join("selected.json"), "named"),
+    ] {
+        let base = profile.join(source);
+        let settings = serde_json::json!({"home":base.join("state"),"keygen":base.join("tool"),"verifier_policy":base.join("algorithm.json")});
+        std::fs::write(file, settings.to_string()).unwrap();
+    }
+    for environment in [false, true] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .current_dir(profile)
+            .env(CHILD, profile)
+            .env("HOME", profile)
+            .env("USERPROFILE", profile)
+            .env_remove("SIGNET_HOME")
+            .env_remove("SIGNET_KEYGEN")
+            .args([
+                "--exact",
+                "guided_host_uses_cli_path_precedence_without_creating_state",
+                "--test-threads=1",
+            ]);
+        if environment {
+            child
+                .env("SIGNET_HOME", profile.join("env/state"))
+                .env("SIGNET_KEYGEN", profile.join("env/tool"));
+        }
+        let result = child.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+    assert_eq!(std::fs::read_dir(profile).unwrap().count(), 2);
+}
+
 #[test]
 #[trace("FR-006-AC-3", "FR-006-AC-4")]
 fn flags_environment_file_defaults_and_version_agree() {

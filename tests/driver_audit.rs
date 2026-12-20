@@ -84,12 +84,12 @@ const ALLOWED: &[Allowed] = &[
         "refusal of the command line's own arguments or config file",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "fn oversized(message: &'static str) -> Error {",
         "defines the config file bound",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "Error::new(ErrorCode::Oversized, ErrorLayer::Request, message)",
         "the config file bound",
     ),
@@ -104,39 +104,49 @@ const ALLOWED: &[Allowed] = &[
         "its own result failed to encode",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"named config is missing\")",
         "the config file named on the command line",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "oversized(\"config exceeds input bound\")",
         "the config file named on the command line",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"cannot inspect ~/.ix/signet/config.json\")",
         "loading local settings",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"config must be a regular JSON file\")",
         "loading local settings",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"invalid JSON config (default ~/.ix/signet/config.json)\")",
         "loading local settings",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"use absolute paths in ~/.ix/signet/config.json\")",
         "loading local settings",
     ),
     allowed(
-        "src/main.rs",
+        "src/settings.rs",
         "invalid(\"Set --home or SIGNET_HOME for local state\")",
         "refuse an unresolved state directory while loading local settings",
+    ),
+    allowed(
+        "src/settings.rs",
+        "fn invalid(message: &'static str) -> Error {",
+        "defines the refusal of the settings input",
+    ),
+    allowed(
+        "src/settings.rs",
+        "Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)",
+        "refusal of the command line's own arguments or config file",
     ),
     allowed(
         "src/main.rs",
@@ -302,7 +312,11 @@ fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 fn drivers(root: &Path) -> Vec<PathBuf> {
-    let mut files = vec![root.join("src/main.rs"), root.join("src/tui.rs")];
+    let mut files = vec![
+        root.join("src/main.rs"),
+        root.join("src/settings.rs"),
+        root.join("src/tui.rs"),
+    ];
     rust_files(&root.join("src/tui"), &mut files);
     files.sort();
     files

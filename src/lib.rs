@@ -34,6 +34,8 @@ pub mod openssh;
 pub mod replay;
 #[cfg(feature = "runtime")]
 pub mod session;
+#[cfg(feature = "cli")]
+pub mod settings;
 #[cfg(feature = "runtime")]
 pub mod statement;
 #[cfg(feature = "cli")]
