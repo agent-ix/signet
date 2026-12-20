@@ -4,11 +4,13 @@
 //! Public drafts live in their flow. Rebuild the visible rows after each change
 //! so dependent choices never point at hidden controls.
 use super::*;
-use crate::tui::screens;
 
 pub(in crate::tui) trait Draft {
     fn title(&self) -> &'static str;
     fn submit(&self) -> &'static str;
+    fn submit_hint(&self) -> &'static str {
+        "Press Enter to continue."
+    }
     fn fields(&mut self) -> Vec<Field<'_>>;
     /// Invalidate dependent selections after the field borrow ends.
     fn choice_changed(&mut self, _field: usize) {}
@@ -257,9 +259,8 @@ impl Editor {
         let title = draft.title();
         let submit = draft.submit();
         let has_details = draft.details().is_some();
-        let (orbit, _) = ORBIT[app.tick % ORBIT.len()];
         frame.render_widget(
-            Paragraph::new(format!(" {orbit} S I G N E T  /  {title}")).style(palette.heading()),
+            Paragraph::new(format!(" S I G N E T  /  {title}")).style(palette.heading()),
             header,
         );
         let body = body.inner(ratatui::layout::Margin::new(1, 0));
@@ -271,7 +272,8 @@ impl Editor {
             );
             return;
         }
-        let mut summary = draft.summary(body.width);
+        let summary = draft.summary(body.width);
+        let submit_hint = draft.submit_hint();
         let fields = draft.fields();
         let mut rows = Vec::new();
         let width = usize::from(body.width);
@@ -312,54 +314,24 @@ impl Editor {
         }
         rows.push(ListItem::new(submit).style(palette.heading()));
         let mut state = ListState::default().with_selected(Some(selected));
-        // The field owns its help. Only insert it into the list when every
-        // wrapped row fits, so focus and the submit action stay reachable.
-        let guidance = self
-            .error
-            .as_deref()
-            .map(|error| (error, Tone::Negative))
-            .or_else(|| {
-                fields
-                    .get(self.focus)
-                    .map(|field| (field.hint, Tone::Neutral))
-            });
-        let row_count = |rows: &[ListItem<'_>]| {
-            u16::try_from(rows.iter().map(ListItem::height).sum::<usize>()).unwrap_or(u16::MAX)
+        // Reserve the same space for every hint, including submission and errors.
+        let rows_height =
+            u16::try_from(rows.iter().map(ListItem::height).sum::<usize>()).unwrap_or(u16::MAX);
+        let status_height = match body.height {
+            24.. => 5,
+            21.. => 4,
+            12.. => 3,
+            9.. => 2,
+            _ => 1,
         };
-        let mut inline = None;
-        let max_form = body.height.saturating_sub(2).max(1);
-        if let Some((message, tone)) = guidance {
-            let inset = if width >= 74 {
-                label_width as u16 + 2
-            } else {
-                2
-            };
-            let mut content = safe_text(message);
-            if self.error.is_some() {
-                content.insert_str(0, "× Check  ");
-            }
-            let text = Paragraph::new(content).wrap(Wrap { trim: true });
-            let text_width = body.width.saturating_sub(inset + 6).max(1);
-            let lines = u16::try_from(text.line_count(text_width)).unwrap_or(u16::MAX);
-            let padding = u16::from(roomy);
-            let height = lines.saturating_add(padding * 2);
-            if row_count(&rows).saturating_add(height) <= max_form {
-                let y = body.y + row_count(&rows[..=selected]);
-                rows.insert(
-                    selected + 1,
-                    ListItem::new(vec![Line::raw(""); usize::from(height)]),
-                );
-                let area = Rect::new(body.x + inset, y, text_width + 4, height);
-                inline = Some((area, padding, text, tone));
-            } else if self.error.is_some() {
-                summary.insert(0, screens::status("Check", message, tone));
-            } else {
-                summary.insert(0, Section::Note(message.into()));
-            }
-        }
-        let height = row_count(&rows).saturating_add(1).min(max_form);
-        let [form, description] =
-            Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
+        let max_form = body.height.saturating_sub(status_height + 2).max(1);
+        let height = rows_height.saturating_add(1).min(max_form);
+        let [form, description, status] = Layout::vertical([
+            Constraint::Length(height),
+            Constraint::Min(0),
+            Constraint::Length(status_height),
+        ])
+        .areas(body);
         frame.render_stateful_widget(
             List::new(rows)
                 .highlight_symbol("› ")
@@ -368,11 +340,17 @@ impl Editor {
             form,
             &mut state,
         );
-        if let Some((area, padding, text, tone)) = inline {
-            frame.render_widget(Block::default().style(palette.band(tone)), area);
-            let inner = area.inner(ratatui::layout::Margin::new(2, padding));
-            frame.render_widget(text, inner);
-        }
+        let hint = fields
+            .get(self.focus)
+            .map_or(submit_hint, |field| field.hint);
+        draw_status(
+            frame,
+            status,
+            &palette,
+            hint,
+            self.error.as_deref(),
+            app.scroll,
+        );
         if !summary.is_empty() {
             let padded = description.height >= 7;
             let gap = u16::from(padded);
@@ -410,7 +388,7 @@ impl Editor {
         keys.push((
             "Enter",
             if self.focus == fields.len() {
-                "Submit"
+                "Continue"
             } else {
                 "Next"
             },
@@ -422,6 +400,64 @@ impl Editor {
         draw_keys(frame, footer, keys, &palette);
     }
 }
+#[implements("FR-007-AC-5", "FR-007-AC-6")]
+fn draw_status(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    palette: &Palette,
+    hint: &str,
+    error: Option<&str>,
+    offset: u16,
+) {
+    let (message, tone) = match error {
+        Some(issue) => (format!("× Check  {}", safe_text(issue)), Tone::Negative),
+        None => (safe_text(hint), Tone::Neutral),
+    };
+    let bordered = area.height >= 3;
+    let block = Block::default()
+        .borders(if bordered {
+            Borders::ALL
+        } else {
+            Borders::LEFT
+        })
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(if error.is_some() {
+            palette.tone(tone).1
+        } else {
+            palette.ink(Color::Indexed(60))
+        })
+        .style(palette.band(tone))
+        .padding(ratatui::widgets::Padding::horizontal(if bordered {
+            2
+        } else {
+            1
+        }));
+    let mut inner = block.inner(area);
+    frame.render_widget(block, area);
+    let text = Paragraph::new(message).wrap(Wrap { trim: true });
+    let count = u16::try_from(text.line_count(inner.width)).unwrap_or(u16::MAX);
+    if count < inner.height {
+        inner.y += (inner.height - count) / 2;
+        inner.height = count;
+    }
+    let max = count.saturating_sub(inner.height);
+    let pos = offset.min(max);
+    frame.render_widget(text.scroll((pos, 0)), inner);
+    if max > 0 {
+        let arrow = if pos == 0 {
+            "↓"
+        } else if pos == max {
+            "↑"
+        } else {
+            "↕"
+        };
+        frame.render_widget(
+            Paragraph::new(arrow).style(palette.heading()),
+            Rect::new(inner.right(), inner.y, 1, 1),
+        );
+    }
+}
+
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
 fn details(
     frame: &mut Frame<'_>,

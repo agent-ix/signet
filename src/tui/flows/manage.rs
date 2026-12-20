@@ -46,17 +46,7 @@ pub(in crate::tui) fn manage(
         app,
         selected,
     };
-    let choice = view.pick_from(
-        ScreenKind::Choice,
-        "Manage keys",
-        vec![
-            Section::Text("Select a key set to inspect its fingerprints or switch to it.".into()),
-            Section::Note(
-                "Switching lasts until you quit. Each set keeps its own saved sessions.".into(),
-            ),
-        ],
-        choices,
-    )?;
+    let choice = view.pick_from(ScreenKind::Choice, "Manage keys", vec![], choices)?;
     let set = choice.unwrap_or_else(KeySet::fresh);
     let candidate = Selected {
         home: selected.home,
@@ -93,9 +83,11 @@ pub(in crate::tui) fn manage(
         } else {
             "Use this key set"
         };
-        details.sections.push(Section::Note(
-            "Only this window changes. Your other keys stay in place.".into(),
-        ));
+        if set != selected.set {
+            details.sections.push(Section::Note(
+                "Switching lasts until you quit. Each set keeps its own saved sessions.".into(),
+            ));
+        }
         if owner.choose_screen(
             app,
             Screen::choice(

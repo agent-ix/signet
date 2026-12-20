@@ -985,7 +985,7 @@ fn setup_edits_stay_local_until_confirmation() {
     let hybrid = view.see("On · hybrid key");
     row(&hybrid, &["Primary", "mldsa44-ed25519"]);
     assert!(!hybrid.contains("Companion"));
-    view.step("Review setup", DETAILS);
+    view.step("Next →", DETAILS);
     view.step("SSH-KEYGEN KEY TYPES", ESCAPE);
     view.step("On · hybrid key", ENTER);
     view.step("Your public name", "two words\r");

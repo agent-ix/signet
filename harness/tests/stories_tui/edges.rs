@@ -965,7 +965,7 @@ fn interrupt_each_public_form_without_creating_or_mutating_durable_state() {
     let fresh = Installation::new();
     let configured = enrolled(false);
     for (installation, action, marker) in [
-        (&fresh, ENROLL, "Review setup"),
+        (&fresh, ENROLL, "Next →"),
         (&fresh, TRUST, "Compare with enrollment"),
         (&configured, CREATE, "Review request"),
         (&configured, VERIFY, "Check response"),
