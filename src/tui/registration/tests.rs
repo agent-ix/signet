@@ -251,14 +251,17 @@ fn an_unanswered_credential_prompt_releases_its_worker_at_the_deadline() {
 fn registration_boundary_pty_child() {
     let _owner = TerminalOwner::enter().unwrap();
     let mut input = Input::enter().unwrap();
+    let wait_for_file = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::path::Path::new(name).exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
     input
         .present(|| {
             println!("FIXTURE_PAINTING");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !std::path::Path::new("painted").exists() {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for_file("painted");
             Ok(())
         })
         .unwrap();
@@ -271,6 +274,23 @@ fn registration_boundary_pty_child() {
                 matches!(key, Key::Character('f')),
                 "input queued during rendering reached the field"
             );
+            break;
+        }
+    }
+    println!("FIXTURE_INCOMPLETE_PASTE");
+    wait_for_file("pasted");
+    assert!(!input.pending_interrupt().unwrap());
+    assert_eq!(
+        input.present(|| Ok(())).unwrap_err().code,
+        ErrorCode::Terminal,
+        "an unfinished paste must block entry into the new epoch"
+    );
+    println!("FIXTURE_QUARANTINED");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(key) = input.next().unwrap() {
+            assert!(matches!(key, Key::Interrupt));
             break;
         }
     }
@@ -296,5 +316,10 @@ fn input_queued_while_the_field_is_painted_is_discarded() {
     std::fs::write(temp.path().join("painted"), []).unwrap();
     view.see_prompt("FIXTURE_FOCUSED");
     view.send("f");
+    view.see_prompt("FIXTURE_INCOMPLETE_PASTE");
+    view.send("\x1b[200~unfinished-paste");
+    std::fs::write(temp.path().join("pasted"), []).unwrap();
+    view.see_prompt("FIXTURE_QUARANTINED");
+    view.send("\x03");
     assert!(view.ended());
 }

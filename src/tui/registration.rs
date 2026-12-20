@@ -438,7 +438,9 @@ fn attempt(
         outcome
     });
     // Scope exit waits for the core's teardown even if the terminal failed.
-    if display.input.interrupted_boundary {
+    if display.input.interrupted_boundary
+        || (outcome.is_ok() && display.input.pending_interrupt()?)
+    {
         return Err(FlowError::Quit);
     }
     outcome
