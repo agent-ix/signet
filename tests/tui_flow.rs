@@ -757,8 +757,21 @@ fn add_cancel_and_switch_preserve_both_signers() {
         .unwrap()
         .path();
     let policy = set.join("policy");
+    let preserved = snapshot(&home);
+    assert!(original.iter().all(|entry| preserved.contains(entry)));
+    let first = ix_signet::workflow::list(&home.join("sessions")).unwrap()[0].session_id;
+    let second = ix_signet::workflow::list(&set.join("sessions")).unwrap()[0].session_id;
+    let check_sessions = |view: &mut ViewDriver, expected: uuid::Uuid, other: uuid::Uuid| {
+        view.send("jjj\r");
+        let rows = view.see("Choose a session");
+        assert!(rows.contains(&expected.to_string()[..8]), "{rows}");
+        assert!(!rows.contains(&other.to_string()[..8]), "{rows}");
+        view.send(ESCAPE);
+        view.see("Configured as");
+    };
     let mut explicit = ViewDriver::launch(SIGNET, &home, &["--policy", policy.to_str().unwrap()]);
     assert!(explicit.see("Configured as").contains("second"));
+    check_sessions(&mut explicit, second, first);
     explicit.send("m");
     let listing = explicit.see("Register a new key set");
     assert_eq!(listing.matches("second").count(), 1, "{listing}");
@@ -766,6 +779,7 @@ fn add_cancel_and_switch_preserve_both_signers() {
     explicit.send(ENTER);
     explicit.step("Use this key set", ENTER);
     assert!(explicit.see("Configured as").contains("first"));
+    check_sessions(&mut explicit, first, second);
     explicit.send(ESCAPE);
     assert!(explicit.ended());
     let mut reopened = ViewDriver::launch(SIGNET, &home, &[]);
