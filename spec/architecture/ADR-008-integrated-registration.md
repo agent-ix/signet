@@ -157,10 +157,15 @@ this integration. Show a typed unavailable reason in the public plan review.
   independent of the file passphrase. Discard it after the provider call.
   Require an explicit input event on the newly focused secret field, with
   paste and pretyped keys dropped across prompt boundaries.
-- The generation worker and a separate, short-lived verification worker
-  are the only processes that handle clear generated key material. Both
-  have no private-file writer, receive no filesystem output path and use
-  separately bound private IPC endpoints. Once the generation worker and
+- Clear software private material is confined to the generation worker
+  and a separate, short-lived verification worker. For FIDO, the provider
+  and verified OpenSSH helper also handle the clear local handle and its
+  metadata while constructing and passing the OpenSSH response. The
+  authenticator's private key remains on the device. Qualify the helper,
+  provider and private response channel as part of handle custody. The
+  generation and verification workers have no private-file writer, receive
+  no filesystem output path and use separately bound private IPC endpoints.
+  Once the generation worker and
   provider have completed and been reaped, the broker passes the encrypted
   candidate and transient confirmed file passphrase to the verifier.
   The verifier first checks approved nonempty encryption metadata and
@@ -173,6 +178,7 @@ this integration. Show a typed unavailable reason in the public plan review.
   protection. Check dump, swap, abort and process-tree behavior for both
   workers. Clear the verifier's private material and every remaining
   passphrase buffer on completion or abort.
+  [OpenSSH helper enrollment and response serialization](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-sk-helper.c#L187-L198).
 - Stage only the validated encrypted candidate under the private session.
   Bind the private/public pair and operation/provenance in a durable sealed
   role record. Establish a single commit point for the pair, for example
@@ -190,10 +196,15 @@ Give integrated enrollment its own immutable profile discriminator and
 incompatible private session record version. Use version 3 with an exact
 `integrated_registration` profile only after allocating those values in
 the normative schema. Keep version 2 for current sessions and do not
-migrate an attempt between prompt routes. The current reader checks its
-version before inspecting session artifacts, so older clients refuse the
-new record before attempting legacy reconciliation. Keep unsealed staging
-under private profile-specific paths outside the legacy artifact names.
+migrate an attempt between prompt routes. Store integrated sessions in a
+separate private root alongside the legacy session root, with profile-prefixed
+directory names that the legacy UUID resolver cannot address. Version checks
+alone are insufficient: the legacy archive path can move an unreadable
+record. Keep integrated staging and durable roles outside every legacy
+session discovery, open and archive root, including per-managed-set roots.
+Retain the UUID inside the versioned record. Keep published key paths stable
+when recording an archive outcome. Archive metadata without moving or
+deleting artifacts still referenced by a policy.
 Every current entry point that opens this version must use the seal-aware
 reader and legal transitions or explicitly refuse. CLI enrollment and
 legacy library operation keep version 2 and explicitly refuse integrated
@@ -355,7 +366,7 @@ stateDiagram-v2
     Checking --> Sealed: exact protected role durably staged
     Sealed --> Unstarted: record role, next planned step
     Sealed --> Ready: record final role
-    Armed --> Recovery: interrupted or failed
+    Armed --> Stopping: interrupted before binding
     Supervised --> Stopping: interrupted before release
     SecretEntry --> Stopping: interrupted
     DeviceWait --> Stopping: interrupted

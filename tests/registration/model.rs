@@ -228,7 +228,7 @@ impl Model {
     }
 
     pub(super) fn scope_outstanding(self) -> bool {
-        self.worker_running() || matches!(self.phase, Phase::Bound | Phase::Stopping)
+        self.worker_running() || matches!(self.phase, Phase::Armed | Phase::Bound | Phase::Stopping)
     }
 
     fn clear_attempt(&mut self) {

@@ -118,7 +118,10 @@ impl History {
 
     fn check_scope(&mut self, before: Model, event: Event, after: Model, effect: Effect) {
         assert_eq!(before.scope_outstanding(), self.scope_outstanding);
-        if before.phase == Phase::Armed && event == Event::Bind {
+        if before.phase == Phase::Next
+            && after.phase == Phase::Armed
+            && event == (Event::Arm { qualified: true })
+        {
             self.scope_outstanding = true;
         }
         if matches!(event, Event::Reap { .. }) {

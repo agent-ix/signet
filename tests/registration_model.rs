@@ -117,6 +117,13 @@ fn touch_input_cannot_cross_focus_and_archive_waits_for_reap() {
     assert_eq!(archived.phase, Phase::Archived);
     assert!(!archived.scope_outstanding());
 
+    let before_binding = run(b"1CAZFJ").unwrap();
+    assert_eq!(before_binding.phase, Phase::Stopping);
+    assert_eq!(before_binding.launched, 0);
+    assert!(before_binding.scope_outstanding());
+    let proven_empty = run(b"1CAZFJxF").unwrap();
+    assert_eq!(proven_empty.phase, Phase::Archived);
+
     let pre_release = run(b"1CAbZFJ").unwrap();
     assert_eq!(pre_release.phase, Phase::Stopping);
     assert_eq!(pre_release.launched, 0);
