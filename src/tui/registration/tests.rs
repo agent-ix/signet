@@ -182,6 +182,99 @@ fn renders_fixed_rows_and_padded_help_with_or_without_a_mask() {
 
 #[test]
 #[ignore = "run in the registration PTY"]
+fn registration_hotplug_pty_child() {
+    use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
+
+    fn inventory(_: &OpenSsh) -> Usb {
+        static NEXT_SCAN: AtomicUsize = AtomicUsize::new(0);
+        let scan = NEXT_SCAN.fetch_add(1, Ordering::Relaxed);
+        std::fs::write(format!("scan-{scan}-started"), []).unwrap();
+        let result = format!("scan-{scan}-result");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match std::fs::read_to_string(&result).as_deref() {
+                Ok("disconnected") => return Usb::Absent,
+                Ok("connected") => return Usb::YubiKeyFido,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        Usb::Unknown
+    }
+
+    let tool = OpenSsh::new(&std::env::current_exe().unwrap()).unwrap();
+    let mut owner = TerminalOwner::enter().unwrap();
+    owner.set_usb_inventory(inventory);
+    let mut display = Display::new(&mut owner, false, Some(&tool)).unwrap();
+    let result = attempt(&mut display, &fixture(), |interact, cancelled| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(matches!(
+            interact(Event::ProviderCallStarted, deadline),
+            Reply::Continue
+        ));
+        while !cancelled.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "the UI did not cancel the provider wait"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(Path::new("scan-3-started").exists());
+        assert!(!Path::new("scan-3-result").exists());
+        Err(Error::new(
+            ErrorCode::Cancelled,
+            ErrorLayer::Device,
+            "cancelled",
+        ))
+    });
+    assert_eq!(result.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+}
+
+#[test]
+#[trace("FR-007-AC-27", "FR-007-AC-28", "FR-007-AC-29")]
+fn registration_repaints_on_idle_hotplug_and_cancels_with_inventory_pending() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut view = driver::ViewDriver::launch_fixture(
+        &binary,
+        temp.path(),
+        &[
+            "--ignored",
+            "--exact",
+            "tui::registration::tests::registration_hotplug_pty_child",
+        ],
+    );
+    let seeing_badge = |screen: &str, badge: &str| {
+        screen.contains("Waiting for your security key") && screen.contains(badge)
+    };
+    view.see_when("idle provider wait with inventory pending", |screen| {
+        seeing_badge(screen, "Checking for YubiKey")
+    });
+    for (scan, observation, badge) in [
+        (0, "disconnected", "YubiKey disconnected"),
+        (1, "connected", "YubiKey connected"),
+        (2, "disconnected", "YubiKey disconnected"),
+    ] {
+        std::fs::write(temp.path().join(format!("scan-{scan}-result")), observation).unwrap();
+        view.see_when(badge, |screen| seeing_badge(screen, badge));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !temp.path().join("scan-3-started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the next inventory scan did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.send(driver::ESCAPE);
+    assert!(
+        view.ended(),
+        "Esc must cancel before the USB inventory returns"
+    );
+}
+
+#[test]
+#[ignore = "run in the registration PTY"]
 fn registration_pty_child() {
     let directory = std::env::current_dir().unwrap();
     let mut owner = TerminalOwner::enter().unwrap();

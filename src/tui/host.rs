@@ -201,21 +201,36 @@ pub(super) enum UsbStatus {
 /// worker to finish, and a dropped receiver discards the worker's observation.
 #[derive(Default)]
 pub(super) struct UsbMonitor {
+    #[cfg(test)]
+    inventory: Option<fn(&OpenSsh) -> Usb>,
     pending: Option<Receiver<(Instant, Usb)>>,
     started: Option<Instant>,
     observed: Option<(Instant, Usb)>,
 }
 
 impl UsbMonitor {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn with_inventory(inventory: fn(&OpenSsh) -> Usb) -> Self {
+        Self {
+            inventory: Some(inventory),
+            ..Self::default()
+        }
+    }
+
     #[implements("FR-007-AC-29")]
     pub(super) fn refresh(&mut self, tool: &OpenSsh) -> UsbStatus {
+        #[cfg(test)]
+        let inventory = self.inventory.unwrap_or(usb);
         self.sample(Instant::now(), || {
             let tool = tool.clone();
             let (tx, rx) = mpsc::channel();
             let _ = std::thread::Builder::new()
                 .name("usb-inventory".into())
                 .spawn(move || {
+                    #[cfg(not(test))]
                     let observed = usb(&tool);
+                    #[cfg(test)]
+                    let observed = inventory(&tool);
                     let _ = tx.send((Instant::now(), observed));
                 });
             rx
@@ -323,10 +338,39 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-007-AC-16", "NFR-002-AC-2")]
+    #[trace("FR-007-AC-16", "FR-007-AC-29", "NFR-002-AC-2")]
     fn windows_usb_uses_pnp_ids_without_assuming_a_model() {
-        assert_eq!(windows_usb("unsupported arguments"), Usb::Unknown);
-        assert_eq!(windows_usb(r"USB\VID_0000&PID_0407 YubiKey"), Usb::Absent);
-        assert_eq!(windows_usb(r"USB\vid_1050&pid_0407"), Usb::Yubico);
+        use crate::tui::view::{usb_badge, Palette};
+
+        let palette = Palette { color: false };
+        for (inventory, observation, badge) in [
+            (
+                "unsupported arguments",
+                Usb::Unknown,
+                "YubiKey status unavailable",
+            ),
+            (
+                r"USB\VID_0000&PID_0407 YubiKey",
+                Usb::Absent,
+                "YubiKey disconnected",
+            ),
+            (
+                r"USB\vid_1050&pid_0407",
+                Usb::Yubico,
+                "YubiKey status unclear",
+            ),
+            (
+                r"USB\vid_1050&pid_0407 YubiKey",
+                Usb::Yubico,
+                "YubiKey status unclear",
+            ),
+        ] {
+            let usb = windows_usb(inventory);
+            assert_eq!(usb, observation, "inventory {inventory}");
+            assert_eq!(
+                usb_badge(UsbStatus::Observed(usb), &palette).content.trim(),
+                badge
+            );
+        }
     }
 }

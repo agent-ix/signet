@@ -259,6 +259,11 @@ impl TerminalOwner {
         self.usb.refresh(tool)
     }
 
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn set_usb_inventory(&mut self, inventory: fn(&OpenSsh) -> super::host::Usb) {
+        self.usb = UsbMonitor::with_inventory(inventory);
+    }
+
     #[implements(
         "FR-007-AC-5",
         "FR-007-AC-6",
