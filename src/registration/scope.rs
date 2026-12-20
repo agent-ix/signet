@@ -319,6 +319,7 @@ pub(super) fn watchdog(socket: UnixStream, deadline: Instant) -> io::Result<()> 
 }
 
 #[cfg(all(signet_registration_linked, target_os = "linux"))]
+#[ix_trace_rs::implements("NFR-001-AC-4", "NFR-001-AC-6")]
 pub(super) fn package_is_bound(root: &std::path::Path, artifacts: [&std::path::Path; 3]) -> bool {
     use std::os::unix::fs::MetadataExt;
 

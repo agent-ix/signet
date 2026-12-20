@@ -8,11 +8,8 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use ix_trace_rs::implements;
-use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
-
-use super::protocol::{self, put_string, string, Channel, Kind};
+use super::memory::LockedBytes;
+use super::protocol::{self, string, Channel, Kind};
 use super::scope::{self, ChildGroup};
 use super::{
     engine, failed, Event, QualifiedWorker, Reply, Request, ScopeBinding, Secret, Unavailable,
@@ -22,6 +19,8 @@ use crate::enrollment::EnrollmentPlan;
 use crate::keys::SignerMode;
 use crate::openssh::OpenSsh;
 use crate::{Error, ErrorCode, ErrorLayer, Result};
+use ix_trace_rs::implements;
+use sha2::{Digest, Sha256};
 
 pub(super) struct Package {
     executable: PathBuf,
@@ -234,7 +233,7 @@ fn continue_after(interact: &mut impl FnMut(Event) -> Reply, event: Event) -> Re
 fn provider(
     channel: &mut Channel<'_>,
     interact: &mut impl FnMut(Event) -> Reply,
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<LockedBytes> {
     begin_provider(channel, interact)?;
     let (mut status, mut body) = channel.receive()?;
     let requested_pin = status == Kind::Pin as u8 && body.is_empty();
@@ -267,15 +266,23 @@ fn begin_provider(
 }
 
 fn verify(channel: &mut Channel<'_>, secret: Secret, private: &[u8], public: &[u8]) -> Result<()> {
-    let mut proof = Zeroizing::new(Vec::with_capacity(
-        12 + secret.wire().len() + private.len() + public.len(),
-    ));
-    put_string(&mut proof, secret.wire())?;
-    put_string(&mut proof, private)?;
-    put_string(&mut proof, public)?;
+    let length = |bytes: &[u8]| {
+        u32::try_from(bytes.len())
+            .map(u32::to_be_bytes)
+            .map_err(|_| failed())
+    };
+    channel.send_parts(
+        Kind::Verify,
+        &[
+            &length(secret.wire())?,
+            secret.wire(),
+            &length(private)?,
+            private,
+            &length(public)?,
+            public,
+        ],
+    )?;
     drop(secret);
-    channel.send(Kind::Verify, &proof)?;
-    drop(proof);
     let result = channel.expect(Kind::Verified)?;
     let digest = Sha256::digest(private);
     if result.get(..digest.len()) != Some(&digest[..]) || result.get(digest.len()..) != Some(public)

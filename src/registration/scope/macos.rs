@@ -10,6 +10,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use ix_trace_rs::implements;
+
+use super::super::memory::LockedBytes;
+
 const CS_OPS_STATUS: libc::c_uint = 0;
 const CS_OPS_CDHASH: libc::c_uint = 5;
 const CS_VALID: u32 = 0x0001;
@@ -24,11 +28,13 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+#[implements("NFR-001-AC-4", "NFR-001-AC-6")]
 pub(in crate::registration) fn package_is_bound(root: &Path, artifacts: [&Path; 3]) -> bool {
     if option_env!("SIGNET_REGISTRATION_PACKAGE_POLICY") != Some("macos-readonly-v1")
         || !root.starts_with("/Volumes")
         || !root.components().all(ordinary_component)
-        || !swap_disabled()
+        || !protected_swap()
+        || LockedBytes::new(32_768).is_none()
         || std::env::vars_os().any(|(key, _)| key.to_string_lossy().starts_with("DYLD_"))
     {
         return false;
@@ -189,7 +195,7 @@ fn dependencies(path: &Path) -> Option<Vec<PathBuf>> {
         .collect()
 }
 
-fn swap_disabled() -> bool {
+fn protected_swap() -> bool {
     let mut value: c_int = -1;
     let mut size = mem::size_of_val(&value);
     // SAFETY: the input is a constant sysctl name. The initialized output and
@@ -203,5 +209,31 @@ fn swap_disabled() -> bool {
             0,
         )
     };
-    rc == 0 && size == mem::size_of_val(&value) && value == 0
+    if rc != 0 || size != mem::size_of_val(&value) {
+        return false;
+    }
+    if value == 0 {
+        return true;
+    }
+    if value != 1 {
+        return false;
+    }
+    let mut usage = MaybeUninit::<libc::xsw_usage>::uninit();
+    let mut size = mem::size_of::<libc::xsw_usage>();
+    // SAFETY: the output and length are valid for this kernel struct query.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"vm.swapusage".as_ptr(),
+            usage.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size != mem::size_of::<libc::xsw_usage>() {
+        return false;
+    }
+    // SAFETY: a successful call returned the whole host swap usage record.
+    let usage = unsafe { usage.assume_init() };
+    usage.xsu_encrypted == 1
 }

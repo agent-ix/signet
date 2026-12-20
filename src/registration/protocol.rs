@@ -8,15 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use uuid::Uuid;
-use zeroize::Zeroizing;
-
+use super::memory::LockedBytes;
 use super::{failed, Request, WorkerPhase};
 use crate::{
     authenticator::AuthenticatorClass,
     keys::{self, KeyRole, KeyType, SignerMode},
     Error, ErrorCode, ErrorLayer, Result,
 };
+use uuid::Uuid;
 
 pub(super) const MAX_CANDIDATE: usize = 16_384;
 pub(super) const MAX_PUBLIC: usize = 8_192;
@@ -158,10 +157,18 @@ impl<'a> Channel<'a> {
     }
 
     pub(super) fn send(&mut self, kind: Kind, payload: &[u8]) -> Result<()> {
-        if payload.len() > MAX_PAYLOAD {
+        self.send_parts(kind, &[payload])
+    }
+
+    pub(super) fn send_parts(&mut self, kind: Kind, payload: &[&[u8]]) -> Result<()> {
+        let size = payload
+            .iter()
+            .map(|part| part.len())
+            .try_fold(0usize, usize::checked_add);
+        let Some(size) = size.filter(|&len| len <= MAX_PAYLOAD) else {
             return Err(failed());
-        }
-        let len = u32::try_from(HEADER + payload.len())
+        };
+        let len = u32::try_from(HEADER + size)
             .map_err(|_| failed())?
             .to_be_bytes();
         let mut header = [0; HEADER];
@@ -170,11 +177,13 @@ impl<'a> Channel<'a> {
         header[HEADER - 1] = kind as u8;
         self.write(&len)?;
         self.write(&header)?;
-        self.write(payload)?;
+        for part in payload {
+            self.write(part)?;
+        }
         self.advance()
     }
 
-    pub(super) fn expect(&mut self, kind: Kind) -> Result<Zeroizing<Vec<u8>>> {
+    pub(super) fn expect(&mut self, kind: Kind) -> Result<LockedBytes> {
         let (actual, payload) = self.receive()?;
         if actual == kind as u8 {
             Ok(payload)
@@ -190,7 +199,7 @@ impl<'a> Channel<'a> {
             .ok_or_else(failed)
     }
 
-    pub(super) fn receive(&mut self) -> Result<(u8, Zeroizing<Vec<u8>>)> {
+    pub(super) fn receive(&mut self) -> Result<(u8, LockedBytes)> {
         let mut header = [0; HEADER];
         let payload = self.read_frame(&mut header)?;
         if header[..BINDING] != self.binding
@@ -205,7 +214,7 @@ impl<'a> Channel<'a> {
         Ok((header[HEADER - 1], payload))
     }
 
-    fn read_frame(&mut self, header: &mut [u8; HEADER]) -> Result<Zeroizing<Vec<u8>>> {
+    fn read_frame(&mut self, header: &mut [u8; HEADER]) -> Result<LockedBytes> {
         let mut length = [0; 4];
         self.read(&mut length)?;
         let len = usize::try_from(u32::from_be_bytes(length)).map_err(|_| failed())?;
@@ -214,8 +223,8 @@ impl<'a> Channel<'a> {
             .filter(|&len| len <= MAX_PAYLOAD)
             .ok_or_else(failed)?;
         self.read(header)?;
-        let mut payload = Zeroizing::new(vec![0; len]);
-        self.read(&mut payload)?;
+        let mut payload = LockedBytes::new(len).ok_or_else(failed)?;
+        self.read(payload.as_mut_slice())?;
         Ok(payload)
     }
 

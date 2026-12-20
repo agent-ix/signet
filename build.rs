@@ -32,7 +32,12 @@ fn registration_link() {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    if !cfg!(feature = "registration-worker") || std::env::var_os("CARGO_CFG_UNIX").is_none() {
+    if !cfg!(feature = "registration-worker")
+        || !matches!(
+            std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+            Ok("linux" | "macos")
+        )
+    {
         return;
     }
     let Some(source) = std::env::var_os("SIGNET_REGISTRATION_OPENSSH_BUILD").map(PathBuf::from)

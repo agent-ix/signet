@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use crate::enrollment::EnrollmentPlan;
 use crate::keys::{KeyChoice, KeyRole, KeyType};
@@ -19,6 +19,7 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 mod broker;
 #[cfg(signet_registration_linked)]
 mod engine;
+pub(crate) mod memory;
 #[cfg(signet_registration_linked)]
 mod protocol;
 #[cfg(unix)]
@@ -55,15 +56,23 @@ pub enum Reply {
 
 /// A bounded UTF-8 credential buffer which clears bytes on editing and drop.
 pub struct Secret {
-    bytes: Zeroizing<Vec<u8>>,
+    bytes: Option<memory::LockedBytes>,
     len: usize,
 }
 
 impl Secret {
+    /// Allocate protected space before enabling a terminal editor.
+    pub fn try_new() -> Option<Self> {
+        Some(Self {
+            bytes: Some(memory::LockedBytes::new(MAX_SECRET + 1)?),
+            len: 0,
+        })
+    }
+
     /// Create an empty buffer with a fixed allocation.
     pub fn new() -> Self {
         Self {
-            bytes: Zeroizing::new(vec![0; MAX_SECRET + 1]),
+            bytes: memory::LockedBytes::new(MAX_SECRET + 1),
             len: 0,
         }
     }
@@ -74,33 +83,42 @@ impl Secret {
         if ch.is_control() || end > MAX_SECRET {
             return false;
         }
-        ch.encode_utf8(&mut self.bytes[self.len..end]);
+        let Some(bytes) = self.bytes.as_mut() else {
+            return false;
+        };
+        ch.encode_utf8(&mut bytes.as_mut_slice()[self.len..end]);
         self.len = end;
         true
     }
 
     /// Erase the last character if present.
     pub fn pop(&mut self) {
-        if self.is_empty() {
+        let Some(bytes) = self.bytes.as_mut() else {
+            return;
+        };
+        if self.len == 0 {
             return;
         }
+        let bytes = bytes.as_mut_slice();
         let mut start = self.len - 1;
-        while start > 0 && self.bytes[start] & 0xc0 == 0x80 {
+        while start > 0 && bytes[start] & 0xc0 == 0x80 {
             start -= 1;
         }
-        self.bytes[start..self.len].zeroize();
+        bytes[start..self.len].zeroize();
         self.len = start;
     }
 
     /// Erase the current value.
     pub fn clear(&mut self) {
-        self.bytes[..self.len].zeroize();
+        if let Some(bytes) = self.bytes.as_mut() {
+            bytes.as_mut_slice()[..self.len].zeroize();
+        }
         self.len = 0;
     }
 
     /// Number of entered characters.
     pub fn len(&self) -> usize {
-        self.bytes[..self.len]
+        self.wire()
             .iter()
             .filter(|&&byte| byte & 0xc0 != 0x80)
             .count()
@@ -113,14 +131,16 @@ impl Secret {
 
     /// Check a second entry against the first.
     pub fn matches(&self, other: &Self) -> bool {
-        self.bytes[..self.len] == other.bytes[..other.len]
+        self.wire() == other.wire()
     }
 
     /// Make a separate cleared-on-drop buffer for the broker reply.
     pub fn duplicate(&self) -> Self {
         let mut copy = Self::new();
-        copy.len = self.len;
-        copy.bytes[..self.len].copy_from_slice(&self.bytes[..self.len]);
+        if let Some(bytes) = copy.bytes.as_mut() {
+            bytes.as_mut_slice()[..self.len].copy_from_slice(self.wire());
+            copy.len = self.len;
+        }
         copy
     }
 
@@ -131,19 +151,23 @@ impl Secret {
             return Err(failed());
         }
         let mut secret = Self::new();
-        secret.bytes[..bytes.len()].copy_from_slice(bytes);
+        secret.bytes.as_mut().ok_or_else(failed)?.as_mut_slice()[..bytes.len()]
+            .copy_from_slice(bytes);
         secret.len = bytes.len();
         Ok(secret)
     }
 
-    #[cfg(signet_registration_linked)]
     fn wire(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        self.bytes
+            .as_ref()
+            .map_or(&[], |bytes| &bytes.as_slice()[..self.len])
     }
 
     #[cfg(signet_registration_linked)]
     fn as_c_ptr(&self) -> *const libc::c_char {
-        self.bytes.as_ptr().cast()
+        self.bytes
+            .as_ref()
+            .map_or(std::ptr::null(), |bytes| bytes.as_slice().as_ptr().cast())
     }
 }
 
