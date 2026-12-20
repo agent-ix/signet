@@ -210,7 +210,8 @@ fn dual_mode_from_the_view() {
     row(&choices, &["›", "Post-quantum"]);
     assert!(row(&choices, &["Post-quantum"]) < row(&choices, &["Primary key type"]));
     view.send(&format!("{RIGHT}{ENTER}"));
-    let screen = view.see("Both keys must sign");
+    let screen = view.see("Companion key");
+    row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
     row(&screen, &["›", "Primary key type", "ed25519-sk"]);
     view.send(ENTER);
     view.step("Your public name", "attest\r\r");

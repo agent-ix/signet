@@ -12,7 +12,7 @@ pub(in crate::tui) trait Draft {
     fn fields(&mut self) -> Vec<Field<'_>>;
     /// Invalidate dependent selections after the field borrow ends.
     fn choice_changed(&mut self, _field: usize) {}
-    fn summary(&self) -> Vec<Section> {
+    fn summary(&self, _width: u16) -> Vec<Section> {
         Vec::new()
     }
     fn blocked(&self) -> Option<String> {
@@ -118,7 +118,14 @@ impl Field<'_> {
     fn value(&self, active: bool, width: usize) -> String {
         match &self.value {
             Value::Fixed(value) => value.to_string(),
-            Value::Choice(index, options) => format!("‹ {} ›", options[**index]),
+            Value::Choice(index, options) => {
+                let option = options[**index];
+                if option.chars().count() + 4 > width {
+                    format!("‹{option}›")
+                } else {
+                    format!("‹ {option} ›")
+                }
+            }
             Value::Text(value, _) => {
                 let shown = safe_text(value);
                 let start =
@@ -264,7 +271,7 @@ impl Editor {
             );
             return;
         }
-        let mut summary = draft.summary();
+        let mut summary = draft.summary(body.width);
         let fields = draft.fields();
         let mut rows = Vec::new();
         let width = usize::from(body.width);
@@ -305,9 +312,52 @@ impl Editor {
         }
         rows.push(ListItem::new(submit).style(palette.heading()));
         let mut state = ListState::default().with_selected(Some(selected));
-        let height = (rows.len() as u16 + 1)
-            .min(body.height.saturating_sub(3))
-            .max(1);
+        // The field owns its help. Only insert it into the list when every
+        // wrapped row fits, so focus and the submit action stay reachable.
+        let guidance = self
+            .error
+            .as_deref()
+            .map(|error| (error, Tone::Negative))
+            .or_else(|| {
+                fields
+                    .get(self.focus)
+                    .map(|field| (field.hint, Tone::Neutral))
+            });
+        let row_count = |rows: &[ListItem<'_>]| {
+            u16::try_from(rows.iter().map(ListItem::height).sum::<usize>()).unwrap_or(u16::MAX)
+        };
+        let mut inline = None;
+        let max_form = body.height.saturating_sub(2).max(1);
+        if let Some((message, tone)) = guidance {
+            let inset = if width >= 74 {
+                label_width as u16 + 2
+            } else {
+                2
+            };
+            let mut content = safe_text(message);
+            if self.error.is_some() {
+                content.insert_str(0, "× Check  ");
+            }
+            let text = Paragraph::new(content).wrap(Wrap { trim: true });
+            let text_width = body.width.saturating_sub(inset + 6).max(1);
+            let lines = u16::try_from(text.line_count(text_width)).unwrap_or(u16::MAX);
+            let padding = u16::from(roomy);
+            let height = lines.saturating_add(padding * 2);
+            if row_count(&rows).saturating_add(height) <= max_form {
+                let y = body.y + row_count(&rows[..=selected]);
+                rows.insert(
+                    selected + 1,
+                    ListItem::new(vec![Line::raw(""); usize::from(height)]),
+                );
+                let area = Rect::new(body.x + inset, y, text_width + 4, height);
+                inline = Some((area, padding, text, tone));
+            } else if self.error.is_some() {
+                summary.insert(0, screens::status("Check", message, tone));
+            } else {
+                summary.insert(0, Section::Note(message.into()));
+            }
+        }
+        let height = row_count(&rows).saturating_add(1).min(max_form);
         let [form, description] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
         frame.render_stateful_widget(
@@ -318,12 +368,38 @@ impl Editor {
             form,
             &mut state,
         );
-        if let Some(issue) = &self.error {
-            summary.insert(0, screens::status("Check", issue, Tone::Negative));
-        } else if let Some(field) = fields.get(self.focus) {
-            summary.insert(0, Section::Note(field.hint.into()));
+        if let Some((area, padding, text, tone)) = inline {
+            frame.render_widget(Block::default().style(palette.band(tone)), area);
+            let inner = area.inner(ratatui::layout::Margin::new(2, padding));
+            frame.render_widget(text, inner);
         }
-        details(frame, description, &summary, &palette, app.scroll);
+        if !summary.is_empty() {
+            let padded = description.height >= 7;
+            let gap = u16::from(padded);
+            let inset = if padded { 2 } else { 0 };
+            let width = description.width.saturating_sub(inset * 2);
+            let count = Paragraph::new(section_lines(&summary, &palette, width))
+                .wrap(Wrap { trim: false })
+                .line_count(width);
+            let panel = Rect::new(
+                description.x,
+                description.y + gap,
+                description.width,
+                description.height.saturating_sub(gap).min(
+                    u16::try_from(count)
+                        .unwrap_or(u16::MAX)
+                        .saturating_add(2 * gap),
+                ),
+            );
+            frame.render_widget(Block::default().style(palette.panel()), panel);
+            details(
+                frame,
+                panel.inner(ratatui::layout::Margin::new(inset, gap)),
+                &summary,
+                &palette,
+                app.scroll,
+            );
+        }
         let mut keys = vec![("↑↓", "Move")];
         if fields
             .get(self.focus)
@@ -354,9 +430,8 @@ fn details(
     palette: &Palette,
     offset: u16,
 ) {
-    let mut text = Paragraph::new(section_lines(sections, palette, area.width))
-        .style(palette.base())
-        .wrap(Wrap { trim: false });
+    let mut text =
+        Paragraph::new(section_lines(sections, palette, area.width)).wrap(Wrap { trim: false });
     let count = text.line_count(area.width);
     let mut body = area;
     if count > usize::from(area.height) && area.height > 1 {

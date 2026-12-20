@@ -54,7 +54,7 @@ impl Draft for Verify {
         ]
     }
     #[implements("FR-007-AC-5", "FR-017-AC-6")]
-    fn summary(&self) -> Vec<Section> {
+    fn summary(&self, _width: u16) -> Vec<Section> {
         vec![Section::Text(
             if self.mode == 0 {
                 "Checks signatures and current policy without recording acceptance."
