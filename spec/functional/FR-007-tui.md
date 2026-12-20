@@ -42,6 +42,18 @@ While an interactive terminal is available, Signet SHALL guide the operator with
 The platform-specific checks and the Windows declaration in the method picker follow
 [FR-018](FR-018-platform-signing.md). The verification method belongs to the OS.
 
+## Integrated registration
+
+FR-007-AC-3, FR-007-AC-4 and the live OpenSSH prompt in FR-007-AC-18 apply to
+legacy enrollment and signing. Integrated registration uses the scoped
+generation boundary in NFR-001-AC-4.
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-007-AC-26 | First setup, Manage keys and integrated resume share one alternate-screen checklist. Public plan review precedes session creation and states unavailability when the route cannot qualify. At 100×32 and 48×12 the rows retain their order, source, type and tier alongside an accessible focus cue and padded contextual help. Roles show recorded after durable evidence. Registered follows exact policy observation and shows the principal and role fingerprints in order. Active selection changes only through explicit switching. | Test |
+| FR-007-AC-27 | Integrated input uses separate masked fields for file passphrase, confirmation and typed PIN requests. Hardware wait drains input except cancel. Each field transition discards pending input, partial decodes and paste. A PIN requires distinct F2 activation and fresh nonempty submission. An input-boundary failure cancels the attempt. | Test |
+| FR-007-AC-28 | Integrated registration retains the alternate screen through generation, verification, publication, error and resume. Hardware guidance comes from typed events and a precise touch phase requires a qualified provider event. Cancel before intent is neutral. After intent the flow offers actions permitted by scope and durable evidence. Integrated registration cannot hand off to a legacy prompt. | Test |
+
 ## Dependencies
 
 [Operator need](../usecase/US-001-signing.md); OpenSSH and the shared Signet statement/session types.

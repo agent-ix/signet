@@ -14,13 +14,13 @@ relationships:
 
 ## Status
 
-Proposed for EA-273. EA-272 delivers a design, an executable state model and
-supplier characterization. The current terminal handoff remains in force.
-In particular, NFR-001-AC-2 forbids application-owned secret entry and secret
-pipes for OpenSSH generation and signing. This proposal requires an explicit,
-reviewed exception for **qualified integrated TUI generation only** before any
-product change. Existing CLI enrollment, native identity import, signing, key
-formats, trust policy and signature requirements keep their current contracts.
+Approved for implementation in EA-273. EA-272 delivers a design, an executable
+state model and supplier characterization. NFR-001-AC-4 and NFR-001-AC-5
+authorize a scoped exception for **qualified integrated TUI generation only**.
+FR-004-AC-27 allocates the incompatible private schema version and profile.
+Host qualification remains a distinct deployment decision. CLI enrollment,
+native identity import, signing, key formats, trust policy and signature
+requirements keep their current contracts.
 
 ## Context
 

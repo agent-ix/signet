@@ -51,6 +51,15 @@ When an operation is started or resumed, Signet SHALL reconcile private versione
 | FR-004-AC-25 | A dual enrollment that stops between two keys, at any write, is left in partially_enrolled or a stage of its current step, offering the next key, reconcile or archive; nothing is published until every key's identity is recorded. | Test |
 | FR-004-AC-26 | A reconciliation or work-ticket completion made after the request window has closed never records a signing session verified: the signature file is kept, no Response or evidence is produced, the refusal is policy/request and the session offers archive. | Test |
 
+## Integrated registration
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-004-AC-27 | Integrated enrollment uses session version 3 and the exact immutable profile integrated_registration. Records live under integrated-registration at Signet home with integrated-prefixed UUID directories. Legacy listing, resume, publication and archive cannot address them. The ordered plan and destination survive restart. Archive records an outcome in place preserving published role paths. | Test |
+| FR-004-AC-28 | Before generation or verification is released, the session durably saves the attempt, unique scope and qualified gated binding. Crash, timeout and cancellation leave an unresolved operation blocked until positive proof of absence or verified exit and reap. A role with an attempted generation cannot be generated again. | Test |
+| FR-004-AC-29 | The encrypted key, exact public bytes and sealed manifest commit as one fresh durable role directory. The manifest binds attempt, role, worker provenance and both digests. Recovery checks binding, private modes and contents through checked directory handles. Missing or invalid seals cannot advance. Native import retains its exact-reference atomic save and starts after validating the companion seal. | Test |
+| FR-004-AC-30 | Before policy writes, integrated publication binds the original checked destination and exact identity digest in a durable intent. Observation advances only when both intended files match. Explicit continuation creates only missing intended files without replacement and refuses conflicts before writing. | Test |
+
 ## Dependencies
 
 [Operator need](../usecase/US-001-signing.md); OpenSSH and the shared Signet statement/session types.
