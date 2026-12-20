@@ -98,18 +98,25 @@ fn menu(view: &mut ViewDriver, entry: &str) {
 fn run(installation: &Installation, arguments: &[&str]) -> Finished {
     Terminal::spawn(&installation.signet(arguments)).converse(PASSPHRASE, PIN)
 }
-fn enroll_security_key(view: &mut ViewDriver, method: usize) {
-    menu(view, ENROLL);
-    view.step(
-        "Signing method",
-        &format!("{}\r\r\roperator\r\r", RIGHT.repeat(method)),
+fn enroll_security_key(signer: &Installation, method: usize) {
+    let mode = match method {
+        1 => "yubikey-touch",
+        2 => "yubikey-uv",
+        3 => "yubikey-no-touch",
+        _ => panic!("unsupported fixture route"),
+    };
+    let enrolled = run(
+        signer,
+        &[
+            "--plain",
+            "enroll",
+            "--mode",
+            mode,
+            "--principal",
+            "operator",
+        ],
     );
-    view.step("Continue to OpenSSH", ENTER);
-    view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
-    view.prompt("Enter PIN for", &typed(PIN));
-    view.prompt("(empty for no passphrase): ", ENTER);
-    view.prompt("Enter same passphrase again: ", ENTER);
-    view.see("Signer enrolled");
+    assert_eq!(enrolled.exit, 0, "{}", enrolled.transcript);
 }
 fn enrolled(companion: bool) -> Installation {
     let installation = Installation::new();
@@ -215,14 +222,26 @@ fn dual_mode_from_the_view() {
     row(&screen, &["›", "Primary key type", "ed25519-sk"]);
     view.send(ENTER);
     view.step("Your public name", "attest\r\r");
-    view.step("Continue to OpenSSH", ENTER);
-    // The companion is generated first, then the security key.
-    view.prompt("(empty for no passphrase): ", &typed(PASSPHRASE));
-    view.prompt("Enter same passphrase again: ", &typed(PASSPHRASE));
-    view.prompt("Enter PIN for", &typed(PIN));
-    view.prompt("(empty for no passphrase): ", ENTER);
-    view.prompt("Enter same passphrase again: ", ENTER);
-    let screen = view.see("Signer enrolled");
+    view.see("Registration unavailable");
+    assert!(!signer_policy.exists());
+    view.step("Review registration", ESCAPE);
+    quit(view);
+    let enrolled = run(
+        &signer,
+        &[
+            "--policy",
+            text(&signer_policy),
+            "--plain",
+            "enroll",
+            "--mode",
+            "yubikey-touch",
+            "--principal",
+            "attest",
+            "--companion",
+        ],
+    );
+    assert_eq!(enrolled.exit, 0, "{}", enrolled.transcript);
+    let mut view = launch(&signer, &["--policy", text(&signer_policy)]);
     let enrollment = LocalPolicy::new(&signer_policy)
         .snapshot()
         .unwrap()
@@ -237,11 +256,6 @@ fn dual_mode_from_the_view() {
             (KeyRole::Primary, KeyType::Ed25519Sk)
         ]
     );
-    row(&screen, &["Signer name", "attest"]);
-    let companion = row(&screen, &["Companion fingerprint", &keys[0].fingerprint]);
-    let primary = row(&screen, &["Primary fingerprint", &keys[1].fingerprint]);
-    assert!(companion < primary, "{screen}");
-
     let public = signer.path("public.json");
     export_enrollment(&mut view, &public);
     let request = signer.path("request.json");
@@ -581,16 +595,8 @@ fn ctrl_c_while_working_leaves_after_the_operation() {
 #[test]
 #[trace("FR-007-AC-11", "FR-013-AC-4", "FR-007-AC-12")]
 fn every_goal_completes_from_the_view() {
-    let signer = Installation::new();
+    let signer = enrolled(false);
     let mut view = launch(&signer, &[]);
-    // Enroll.
-    menu(&mut view, ENROLL);
-    view.step("Signing method", &format!("{RIGHT}\r\r\roperator\r\r"));
-    view.step("Continue to OpenSSH", ENTER);
-    view.prompt("Enter PIN for", &typed(PIN));
-    view.prompt("(empty for no passphrase): ", ENTER);
-    view.prompt("Enter same passphrase again: ", ENTER);
-    view.see("Signer enrolled");
     // Hand the enrollment over.
     let public = signer.path("public.json");
     export_enrollment(&mut view, &public);
@@ -990,12 +996,9 @@ fn setup_edits_stay_local_until_confirmation() {
     view.step("On · hybrid key", ENTER);
     view.step("Your public name", "two words\r");
     view.step("without spaces", &format!("{CLEAR}alice@example.org\r\r"));
-    let review = view.see("Review signer setup");
+    let review = view.see("Review registration");
     row(&review, &["Signer name", "alice@example.org"]);
     assert!(review.contains("mldsa44-ed25519"), "{review}");
-    view.send("j\r");
-    let edited = view.see("Signing method");
-    row(&edited, &["Signer name", "alice@example.org"]);
     view.send(ESCAPE);
     view.see("Not configured");
     quit(view);
@@ -1118,8 +1121,8 @@ fn verification_explains_wrong_audience_and_check_only() {
 fn verified_and_no_touch_signatures_show_their_actual_flags() {
     for (method, flags, observed) in [(2, 0x05, "yes"), (3, 0x00, "no")] {
         let signer = Installation::new();
+        enroll_security_key(&signer, method);
         let mut view = launch(&signer, &[]);
-        enroll_security_key(&mut view, method);
         let request = requested(&signer, "flags");
         let response = signer.path("response.json");
         let before = signer.journal().len();
@@ -1153,7 +1156,7 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
 
 #[test]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-15", "NFR-001-AC-2")]
-fn single_software_or_hybrid_key_is_created_only_after_review() {
+fn unqualified_software_or_hybrid_plan_keeps_the_fresh_destination() {
     for (pq, key_type) in [("", KeyType::Ed25519), (RIGHT, KeyType::Mldsa44Ed25519)] {
         let signer = Installation::new();
         assert_contained();
@@ -1164,14 +1167,10 @@ fn single_software_or_hybrid_key_is_created_only_after_review() {
         );
         menu(&mut view, ENROLL);
         view.step("Signing method", &format!("\r{pq}\rsmoke\r\r"));
-        let review = view.see("Review signer setup");
+        let review = view.see("Review registration");
         assert!(review.contains(key_type.keygen_name()), "{review}");
         assert!(!signer.path("home/policy").exists());
-        view.send(ENTER);
-        view.see_prompt("Set up signing  /  Primary key  /  OpenSSH");
-        view.prompt("Enter passphrase", &typed(PASSPHRASE));
-        view.prompt("Enter same passphrase again", &typed(PASSPHRASE));
-        let result = view.see("Signer enrolled");
+        assert!(review.contains("Registration unavailable"), "{review}");
         assert!(
             view.emitted("\x1b[?1049h"),
             "alternate screen was never entered"
@@ -1181,18 +1180,9 @@ fn single_software_or_hybrid_key_is_created_only_after_review() {
             "left the alternate screen during enrollment"
         );
         assert!(view.emitted("\x1b[38;5;117m"), "missing color accent");
-        assert!(!view.emitted(PASSPHRASE), "OpenSSH input was echoed");
-        let enrollment = signer.enrollment();
-        assert!(enrollment.keys().companion().is_none());
-        assert_eq!(enrollment.primary().public.key_type, key_type);
-        row(&result, &["Signer name", "smoke"]);
-        row(
-            &result,
-            &[
-                "Primary fingerprint",
-                &enrollment.primary().public.fingerprint,
-            ],
-        );
+        assert!(!view.emitted("Enter passphrase"));
+        view.send(ESCAPE);
+        view.see("Not configured");
         assert!(signer.journal().is_empty());
         quit(view);
     }

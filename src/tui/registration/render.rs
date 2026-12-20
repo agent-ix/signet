@@ -306,7 +306,6 @@ pub(super) fn draw(frame: &mut Frame<'_>, page: &Page<'_>) {
                 | Action::Checking
                 | Action::Cancelling
                 | Action::Stopping
-                | Action::Cancelling
         )
     {
         footer.extend([Span::styled("F3", palette.keycap()), Span::raw(" Details")]);

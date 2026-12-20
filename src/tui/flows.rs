@@ -42,7 +42,7 @@ impl Selected<'_> {
     }
     /// Built only by an operation that runs it.
     #[implements("FR-007-AC-12")]
-    fn tool(&self) -> Result<OpenSsh> {
+    pub(super) fn tool(&self) -> Result<OpenSsh> {
         OpenSsh::new(self.keygen)
     }
 }

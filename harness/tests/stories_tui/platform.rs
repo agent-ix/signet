@@ -639,8 +639,8 @@ enum DeviceChoice {
 }
 
 fn single_signer(signer: &Installation, method: usize, mode: SignerMode) -> ViewDriver {
+    enroll_security_key(signer, method);
     let mut view = launch(signer, &[]);
-    enroll_security_key(&mut view, method);
     assert_eq!(signer.enrollment().primary().public.mode, mode);
     let request = requested(signer, "flags");
     menu(&mut view, SIGN);

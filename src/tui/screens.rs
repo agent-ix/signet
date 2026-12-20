@@ -814,6 +814,9 @@ pub(super) fn signing_confirmation(text: &str) -> Screen {
     )
 }
 
+const HANDOFF_NOTE: &str =
+    "A passphrase locks the local key file. Use your device PIN only at a PIN prompt.";
+
 /// A confirmation that gives OpenSSH the terminal.
 pub(super) fn handoff_choice(sections: Vec<Section>) -> Screen {
     Screen::choice(
