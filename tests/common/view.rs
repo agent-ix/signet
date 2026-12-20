@@ -213,6 +213,14 @@ impl ViewDriver {
             .windows(sequence.len())
             .any(|bytes| bytes == sequence.as_bytes())
     }
+    /// Inspect earlier complete frames when a typed status passed between reads.
+    pub fn saw_frame(&self, marker: &str) -> bool {
+        self.output
+            .windows(6)
+            .enumerate()
+            .filter(|(_, bytes)| matches!(*bytes, b"\x1b[?25l" | b"\x1b[?25h"))
+            .any(|(end, _)| rendered(&self.output[..end + 6]).contains(marker))
+    }
     /// Wait for the process to end and report its success.
     pub fn ended(mut self) -> bool {
         let deadline = Instant::now() + PATIENCE;

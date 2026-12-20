@@ -85,6 +85,16 @@ const ALLOWED: &[Allowed] = &[
     ),
     allowed(
         "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot lock registration decoder input\")",
+        "decoder memory could not be locked",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
+        "terminal_refusal(\"cannot lock registration terminal input\")",
+        "raw terminal input memory could not be locked",
+    ),
+    allowed(
+        "src/tui/registration/input.rs",
         "terminal_refusal(\"cannot discard queued registration input\")",
         "terminal queue flush failed",
     ),
@@ -97,6 +107,11 @@ const ALLOWED: &[Allowed] = &[
         "src/tui/registration/input.rs",
         "terminal_refusal(\"registration input ended\")",
         "terminal read ended",
+    ),
+    allowed(
+        "src/tui/registration.rs",
+        "terminal_refusal(\"cannot lock registration credential entry\")",
+        "credential entry memory could not be locked",
     ),
     allowed(
         "src/tui/registration.rs",

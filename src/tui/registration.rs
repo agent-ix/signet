@@ -351,6 +351,7 @@ fn attempt(
 ) -> FlowResult<Result<()>> {
     display.boundary()?;
     let cancelled = AtomicBool::new(false);
+    let attempt = Attempt::new(display, summary, &cancelled)?;
     let user_cancel = std::thread::scope(|scope| -> Result<Result<()>> {
         let (requests, prompts) = mpsc::sync_channel(1);
         let (finish, result) = mpsc::sync_channel(1);
@@ -360,13 +361,17 @@ fn attempt(
             let _ = finish.send(outcome);
         });
 
-        let outcome = Attempt::new(display, summary, token).run(&prompts, &result);
+        let outcome = attempt.run(&prompts, &result);
         cancelled.store(true, Ordering::Release);
         drop(prompts);
         outcome
     });
     // Scope exit waits for the core's teardown even if the terminal failed.
     Ok(user_cancel?)
+}
+
+fn locked_secret() -> Result<Secret> {
+    Secret::try_new().ok_or_else(|| terminal_refusal("cannot lock registration credential entry"))
 }
 
 struct Attempt<'v, 'a> {
@@ -385,8 +390,8 @@ impl<'v, 'a> Attempt<'v, 'a> {
         display: &'v mut Display<'a>,
         summary: &'v RegistrationSummary,
         cancelled: &'v AtomicBool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             display,
             summary,
             cancelled,
@@ -395,8 +400,8 @@ impl<'v, 'a> Attempt<'v, 'a> {
             prompt: None,
             first: None,
             confirmation: None,
-            secret: Secret::new(),
-        }
+            secret: locked_secret()?,
+        })
     }
 
     fn transition(&mut self, action: Action, warning: Option<&'static str>) -> Result<()> {
@@ -517,7 +522,7 @@ impl<'v, 'a> Attempt<'v, 'a> {
     }
 
     fn submit(&mut self) -> Result<()> {
-        let entry = std::mem::take(&mut self.secret);
+        let entry = std::mem::replace(&mut self.secret, locked_secret()?);
         match self.action {
             Action::FilePassphrase if entry.is_empty() => {
                 self.transition(

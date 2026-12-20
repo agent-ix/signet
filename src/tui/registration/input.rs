@@ -17,6 +17,7 @@ use rustix::io::read;
 use rustix::termios::{tcflush, QueueSelector};
 use zeroize::Zeroize;
 
+use crate::registration::memory::LockedBytes;
 use crate::tui::owner::{terminal_error, terminal_refusal};
 use crate::Result;
 
@@ -39,12 +40,11 @@ enum Fragment {
     Utf8(usize),
 }
 
-#[derive(Default)]
 struct Decoder {
     epoch: u64,
     fragment_epoch: u64,
     fragment: Option<Fragment>,
-    bytes: [u8; 8],
+    bytes: LockedBytes,
     length: usize,
     paste: bool,
     paste_end: usize,
@@ -52,16 +52,31 @@ struct Decoder {
 }
 
 impl Decoder {
+    fn new() -> Result<Self> {
+        let bytes = LockedBytes::new(8)
+            .ok_or_else(|| terminal_refusal("cannot lock registration decoder input"))?;
+        Ok(Self {
+            epoch: 0,
+            fragment_epoch: 0,
+            fragment: None,
+            bytes,
+            length: 0,
+            paste: false,
+            paste_end: 0,
+            paste_start: 0,
+        })
+    }
+
     fn advance(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.bytes.zeroize();
+        self.bytes.as_mut_slice().zeroize();
         // Preserve only enough framing to reject an incomplete old event.
         // Quarantine paste through its closing marker even across a flush.
         self.length = 0;
     }
 
     fn reset(&mut self) {
-        self.bytes.zeroize();
+        self.bytes.as_mut_slice().zeroize();
         self.length = 0;
         self.fragment = None;
         self.paste_start = 0;
@@ -103,7 +118,7 @@ impl Decoder {
         match self.fragment.take() {
             Some(Fragment::Escape(_)) => {
                 if matches!(byte, b'[' | b'O') {
-                    self.bytes[0] = byte;
+                    self.bytes.as_mut_slice()[0] = byte;
                     self.length = 1;
                     self.paste_start = usize::from(byte == b'[');
                     self.fragment = Some(Fragment::Sequence);
@@ -124,15 +139,15 @@ impl Decoder {
         } else {
             self.paste_start = 0;
         }
-        if self.length < self.bytes.len() {
-            self.bytes[self.length] = byte;
+        if self.length < self.bytes.as_slice().len() {
+            self.bytes.as_mut_slice()[self.length] = byte;
             self.length += 1;
         }
         if !(0x40..=0x7e).contains(&byte) {
             self.fragment = Some(Fragment::Sequence);
             return None;
         }
-        let key = match &self.bytes[..self.length] {
+        let key = match &self.bytes.as_slice()[..self.length] {
             b"OQ" | b"[12~" => Some(Key::Pin),
             b"OR" | b"[13~" => Some(Key::Details),
             b"OA" | b"[A" | b"[5~" => Some(Key::Up),
@@ -148,13 +163,13 @@ impl Decoder {
             self.reset();
             return None;
         }
-        self.bytes[self.length] = byte;
+        self.bytes.as_mut_slice()[self.length] = byte;
         self.length += 1;
         if remaining > 1 {
             self.fragment = Some(Fragment::Utf8(remaining - 1));
             return None;
         }
-        let key = std::str::from_utf8(&self.bytes[..self.length])
+        let key = std::str::from_utf8(&self.bytes.as_slice()[..self.length])
             .ok()
             .and_then(|text| text.chars().next())
             .filter(|ch| !ch.is_control())
@@ -176,7 +191,7 @@ impl Decoder {
                 };
                 self.fragment_epoch = self.epoch;
                 self.fragment = Some(Fragment::Utf8(remaining));
-                self.bytes[0] = byte;
+                self.bytes.as_mut_slice()[0] = byte;
                 self.length = 1;
                 None
             }
@@ -185,21 +200,19 @@ impl Decoder {
     }
 }
 
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
-    }
-}
-
 pub(super) struct Input {
     stdin: Stdin,
     decoder: Decoder,
+    raw: LockedBytes,
 }
 impl Input {
     pub(super) fn enter() -> Result<Self> {
+        let raw = LockedBytes::new(1)
+            .ok_or_else(|| terminal_refusal("cannot lock registration terminal input"))?;
         let mut input = Self {
             stdin: io::stdin(),
-            decoder: Decoder::default(),
+            decoder: Decoder::new()?,
+            raw,
         };
         input.boundary()?;
         execute!(
@@ -235,8 +248,8 @@ impl Input {
             Ok(_) if fds[0].revents().contains(PollFlags::IN) => {}
             _ => return Err(terminal_refusal("registration input is unavailable")),
         }
-        let mut bytes = [0; 1];
-        let read = read(&self.stdin, &mut bytes);
+        let bytes = self.raw.as_mut_slice();
+        let read = read(&self.stdin, &mut *bytes);
         let key = match read {
             Ok(1) => Ok(self.decoder.byte(bytes[0], Instant::now())),
             Err(rustix::io::Errno::INTR) => Ok(None),
@@ -274,7 +287,7 @@ mod tests {
     #[test]
     #[trace("FR-007-AC-27")]
     fn drops_paste_and_split_events_across_input_epochs() {
-        let mut decoder = Decoder::default();
+        let mut decoder = Decoder::new().unwrap();
         assert!(send(&mut decoder, b"\x1bO").is_empty());
         decoder.advance();
         assert!(send(&mut decoder, b"Q").is_empty());

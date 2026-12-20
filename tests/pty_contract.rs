@@ -683,10 +683,10 @@ fn qualified_registration_package_tui() {
     let secret = format!("{PASSPHRASE}{ENTER}");
     view.step("File passphrase", &secret);
     view.step("Confirm file passphrase", &secret);
-    view.see_prompt("Touch your YubiKey if it flashes.");
     let failure = view.see_when("stopped or retained hardware registration", |screen| {
         screen.contains("Registration needs attention") || screen.contains("Stopping registration…")
     });
+    assert!(view.saw_frame("Touch your YubiKey if it flashes."));
     assert!(!failure.contains('✓'));
     assert!(!hardware.join("policy/enrollment.json").exists());
     assert!(!view.emitted(PASSPHRASE));
