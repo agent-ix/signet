@@ -28,6 +28,7 @@ fn registration_link() {
         "SIGNET_REGISTRATION_CRYPTO_LIB",
         "SIGNET_REGISTRATION_PACKAGE_ROOT",
         "SIGNET_REGISTRATION_PACKAGE_POLICY",
+        "SIGNET_REGISTRATION_SIGNER_CERT",
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }

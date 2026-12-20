@@ -10,20 +10,27 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{failed, Request, WorkerPhase};
+use crate::authenticator::AuthenticatorClass;
 use crate::keys::{self, KeyRole, KeyType, SignerMode};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 pub(super) const MAX_CANDIDATE: usize = 16_384;
 pub(super) const MAX_PUBLIC: usize = 8_192;
-const HEADER: usize = 40;
+const BINDING: usize = 38;
+const HEADER: usize = BINDING + 3;
 const VERSION: u8 = 1;
-const MAX_PAYLOAD: usize = MAX_CANDIDATE + MAX_PUBLIC + super::MAX_SECRET + 8;
+const MAX_PAYLOAD: usize = MAX_CANDIDATE + MAX_PUBLIC + super::MAX_SECRET + 12;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MODES: &[SignerMode] = &[
     SignerMode::Software,
     SignerMode::YubikeyTouch,
     SignerMode::YubikeyUv,
     SignerMode::YubikeyNoTouch,
+];
+const CLASSES: &[AuthenticatorClass] = &[
+    AuthenticatorClass::Software,
+    AuthenticatorClass::YubikeyFido2,
+    AuthenticatorClass::WindowsHelloTpm,
 ];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -47,7 +54,7 @@ pub(super) enum Kind {
 
 pub(super) struct Channel<'a> {
     stream: UnixStream,
-    binding: [u8; 37],
+    binding: [u8; BINDING],
     sequence: u16,
     deadline: Instant,
     cancelled: &'a AtomicBool,
@@ -61,7 +68,7 @@ impl<'a> Channel<'a> {
         deadline: Instant,
         cancelled: &'a AtomicBool,
     ) -> Result<Self> {
-        let mut binding = [0; 37];
+        let mut binding = [0; BINDING];
         binding[0] = VERSION;
         binding[1..17].copy_from_slice(request.attempt.as_bytes());
         binding[17..33].copy_from_slice(request.scope.as_bytes());
@@ -69,12 +76,13 @@ impl<'a> Channel<'a> {
         binding[34] = index(MODES, request.choice.mode())?;
         binding[35] = index(KeyType::ALL, request.choice.key_type())?;
         binding[36] = u8::from(phase == WorkerPhase::Verification);
+        binding[37] = index(CLASSES, request.choice.declared_class())?;
         Self::bound(stream, binding, deadline, cancelled)
     }
 
     fn bound(
         stream: UnixStream,
-        binding: [u8; 37],
+        binding: [u8; BINDING],
         deadline: Instant,
         cancelled: &'a AtomicBool,
     ) -> Result<Self> {
@@ -98,10 +106,13 @@ impl<'a> Channel<'a> {
         cancelled: &'a AtomicBool,
     ) -> Result<(Self, Request, WorkerPhase)> {
         let deadline = Instant::now() + Duration::from_secs(120);
-        let mut channel = Self::bound(stream, [0; 37], deadline, cancelled)?;
+        let mut channel = Self::bound(stream, [0; BINDING], deadline, cancelled)?;
         let mut header = [0; HEADER];
         let payload = channel.read_frame(&mut header)?;
-        if header[0] != VERSION || header[37..39] != [0, 0] || header[39] != Kind::Start as u8 {
+        if header[0] != VERSION
+            || header[BINDING..HEADER - 1] != [0, 0]
+            || header[HEADER - 1] != Kind::Start as u8
+        {
             return Err(failed());
         }
         let role = match header[33] {
@@ -118,11 +129,11 @@ impl<'a> Channel<'a> {
             1 => WorkerPhase::Verification,
             _ => return Err(failed()),
         };
+        let class = *CLASSES.get(usize::from(header[37])).ok_or_else(failed)?;
         let request = Request {
             attempt: Uuid::from_slice(&header[1..17]).map_err(|_| failed())?,
             scope: Uuid::from_slice(&header[17..33]).map_err(|_| failed())?,
-            choice: keys::admit(mode, keys::default_class(mode), role, Some(key_type))
-                .map_err(|_| failed())?,
+            choice: keys::admit(mode, class, role, Some(key_type)).map_err(|_| failed())?,
             timeout: Duration::from_millis(u64::from_be_bytes(
                 payload.as_slice().try_into().map_err(|_| failed())?,
             )),
@@ -133,7 +144,7 @@ impl<'a> Channel<'a> {
         channel.deadline = Instant::now()
             .checked_add(request.timeout)
             .ok_or_else(timeout)?;
-        channel.binding.copy_from_slice(&header[..37]);
+        channel.binding.copy_from_slice(&header[..BINDING]);
         channel.sequence = 1;
         Ok((channel, request, phase))
     }
@@ -150,9 +161,9 @@ impl<'a> Channel<'a> {
             .map_err(|_| failed())?
             .to_be_bytes();
         let mut header = [0; HEADER];
-        header[..37].copy_from_slice(&self.binding);
-        header[37..39].copy_from_slice(&self.sequence.to_be_bytes());
-        header[39] = kind as u8;
+        header[..BINDING].copy_from_slice(&self.binding);
+        header[BINDING..HEADER - 1].copy_from_slice(&self.sequence.to_be_bytes());
+        header[HEADER - 1] = kind as u8;
         self.write(&len)?;
         self.write(&header)?;
         self.write(payload)?;
@@ -178,14 +189,16 @@ impl<'a> Channel<'a> {
     pub(super) fn receive(&mut self) -> Result<(u8, Zeroizing<Vec<u8>>)> {
         let mut header = [0; HEADER];
         let payload = self.read_frame(&mut header)?;
-        if header[..37] != self.binding || header[37..39] != self.sequence.to_be_bytes() {
+        if header[..BINDING] != self.binding
+            || header[BINDING..HEADER - 1] != self.sequence.to_be_bytes()
+        {
             return Err(failed());
         }
         self.advance()?;
-        if header[39] == Kind::Cancel as u8 && payload.is_empty() {
+        if header[HEADER - 1] == Kind::Cancel as u8 && payload.is_empty() {
             return Err(cancelled());
         }
-        Ok((header[39], payload))
+        Ok((header[HEADER - 1], payload))
     }
 
     fn read_frame(&mut self, header: &mut [u8; HEADER]) -> Result<Zeroizing<Vec<u8>>> {

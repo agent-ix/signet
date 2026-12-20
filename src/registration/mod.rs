@@ -249,9 +249,11 @@ pub(crate) enum Unavailable {
     #[error("integrated registration is unavailable for this installation")]
     Package,
     /// The selected plan has a route or type outside this package.
+    #[cfg(signet_registration_linked)]
     #[error("this key plan does not have a qualified integrated registration route")]
     Route,
     /// The installation or host does not enforce the image boundary.
+    #[cfg(signet_registration_linked)]
     #[error("integrated registration requires a verified installation and process scope")]
     Host,
 }
@@ -309,7 +311,14 @@ impl QualifiedWorker {
         }
         #[cfg(not(signet_registration_linked))]
         {
-            let _ = (request, scope_lock, bind, interact, cancelled);
+            let _ = (
+                request.scope,
+                request.timeout,
+                scope_lock,
+                bind,
+                interact,
+                cancelled,
+            );
             Err(Error::new(
                 ErrorCode::Unavailable,
                 ErrorLayer::Tool,

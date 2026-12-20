@@ -342,7 +342,16 @@ fn no_swap() -> bool {
                 .is_ok_and(|limit| limit.trim() == "0"))
 }
 
-#[cfg(all(signet_registration_linked, not(target_os = "linux")))]
+#[cfg(all(signet_registration_linked, target_os = "macos"))]
+mod macos;
+
+#[cfg(all(signet_registration_linked, target_os = "macos"))]
+pub(super) use macos::package_is_bound;
+
+#[cfg(all(
+    signet_registration_linked,
+    not(any(target_os = "linux", target_os = "macos"))
+))]
 pub(super) fn package_is_bound(_root: &std::path::Path, _artifacts: [&std::path::Path; 3]) -> bool {
     // A compiled worker isn't an admitted installation. Host-specific
     // package/loader identity and loss-of-supervisor proof are required.
