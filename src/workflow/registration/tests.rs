@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::{fs, os::unix::fs::symlink};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ix_trace_rs::trace;
 
 use super::*;
-use crate::keys::KeyType;
-use crate::registration::{ScopeBinding, WorkerPhase};
-use crate::session::{fault, Provenance};
+use crate::{
+    keys::KeyType,
+    registration::{ScopeBinding, WorkerPhase},
+    session::{fault, Provenance},
+};
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -59,9 +60,8 @@ fn fixture() -> Fixture {
         publication: None,
         archived: false,
     };
-    directory
-        .atomic_file(RECORD, &encode(&record).unwrap(), false)
-        .unwrap();
+    let bytes = encode(&record).unwrap();
+    directory.atomic_file(RECORD, &bytes, false).unwrap();
     let path = home.join(ROOT).join(session_name(id));
     Fixture {
         _temp: temp,
@@ -71,6 +71,7 @@ fn fixture() -> Fixture {
             directory,
             path,
             record,
+            checkpoint_digest: digest(&bytes),
             usable: true,
         },
     }
@@ -185,10 +186,13 @@ fn recovery_joins_only_complete_unmodified_seals_to_attempts() {
     let private = session.path.join("primary/key");
     fs::rename(&private, session.path.join("primary/original")).unwrap();
     symlink("original", &private).unwrap();
-    assert!(session.summary().is_err());
+    assert_eq!(session.summary().unwrap().phase, Phase::Recovery);
     fs::remove_file(private).unwrap();
     directory.new_file(KEY, b"altered fixture").unwrap();
-    assert_eq!(session.summary().unwrap_err().code, ErrorCode::Artifact);
+    assert_eq!(
+        session.reconcile(&fixture.tool).unwrap_err().code,
+        ErrorCode::Artifact
+    );
 }
 
 #[test]

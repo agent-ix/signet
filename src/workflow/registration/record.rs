@@ -3,22 +3,25 @@
 
 use std::path::{Path, PathBuf};
 
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use base64::Engine;
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine,
+};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{artifact, invalid};
-use crate::enrollment::{EnrolledKey, EnrollmentPlan, KeyRequest, PublicKey};
-use crate::identity::canonical_line;
-use crate::keys::{KeyChoice, KeyRole, SignerMode};
-use crate::registration::{ScopeBinding, WorkerPhase};
-use crate::session::integrated::FileIdentity;
-use crate::session::{NativeReference, Provenance, PublicationIntent, StepKey};
-use crate::statement::{digest, is_digest, is_fingerprint};
-use crate::{ErrorCode, Result};
+use crate::{
+    enrollment::{EnrolledKey, EnrollmentPlan, KeyRequest, PublicKey},
+    identity::canonical_line,
+    keys::{KeyChoice, KeyRole, SignerMode},
+    registration::{ScopeBinding, WorkerPhase},
+    session::{integrated::FileIdentity, NativeReference, Provenance, PublicationIntent, StepKey},
+    statement::{digest, is_digest, is_fingerprint},
+    ErrorCode, Result,
+};
 
 pub(super) const VERSION: u32 = 3;
 pub(super) const RECORD: &str = "registration.json";
@@ -117,9 +120,17 @@ impl Record {
         }
         let plan = self.plan().map_err(|_| invalid())?;
         let mut waiting = false;
+        let mut identities = std::collections::HashSet::from([id]);
         for (choice, step) in plan.keys().iter().zip(&self.steps) {
-            if waiting && (step.attempt.is_some() || step.observed.is_some()) {
+            if step.choice.key_type != Some(choice.key_type())
+                || (waiting && (step.attempt.is_some() || step.observed.is_some()))
+            {
                 return Err(invalid());
+            }
+            if let Some(attempt) = &step.attempt {
+                if !identities.insert(attempt.id) || !identities.insert(attempt.scope) {
+                    return Err(invalid());
+                }
             }
             step.validate(*choice)?;
             waiting |= step.observed.is_none();

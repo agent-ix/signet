@@ -3,31 +3,37 @@
 
 //! Integrated enrollment owns a separate checkpoint and never opens a legacy
 //! session. Only the TUI can start an integrated attempt.
-use std::fs::File;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 use ix_trace_rs::implements;
 use uuid::Uuid;
 
 use super::{guards, provenance};
-use crate::enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicKey};
-use crate::identity::{ImportedIdentity, LocalPolicy, NativeImport};
-use crate::keys::{KeyChoice, SignerMode};
-use crate::openssh::OpenSsh;
-use crate::registration::{self, Event, QualifiedWorker, Reply, Request, VerifiedCandidate};
-use crate::session::integrated::Dir;
-use crate::session::{private_dir, EnrollStep, NativeReference, OperatorAction, PublicationIntent};
-use crate::statement::{decode, digest};
-use crate::{Error, ErrorCode, ErrorLayer, Result};
+use crate::{
+    enrollment::{EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicKey},
+    identity::{ImportedIdentity, LocalPolicy, NativeImport},
+    keys::{KeyChoice, SignerMode},
+    openssh::OpenSsh,
+    registration::{self, Event, QualifiedWorker, Reply, Request, VerifiedCandidate},
+    session::{
+        integrated::Dir, private_dir, EnrollStep, NativeReference, OperatorAction,
+        PublicationIntent,
+    },
+    statement::{decode, digest},
+    Error, ErrorCode, ErrorLayer, Result,
+};
 
 mod record;
 
 use record::{
-    public_facts, role_name, Attempt, Observed, Profile, Publication, Record, Seal, Step,
+    public_facts, role_name, Attempt, Observed, Profile, Publication, Record, Seal, Step, KEY,
+    PUBLIC, RECORD, SEAL, VERSION,
 };
-use record::{KEY, PUBLIC, RECORD, SEAL, VERSION};
 
 const ROOT: &str = "integrated-registration";
 const PREFIX: &str = "integrated-";
@@ -58,6 +64,7 @@ pub(crate) struct Registration {
     directory: Dir,
     path: PathBuf,
     record: Record,
+    checkpoint_digest: String,
     usable: bool,
 }
 
@@ -153,7 +160,7 @@ fn session_name(id: Uuid) -> String {
 }
 
 #[implements("FR-004-AC-27", "FR-007-AC-26")]
-pub(crate) fn list(home: &Path) -> Result<Vec<RegistrationSummary>> {
+pub(crate) fn list(home: &Path) -> Result<Vec<(Uuid, Result<RegistrationSummary>)>> {
     let Some((path, root)) = root(home)? else {
         return Ok(Vec::new());
     };
@@ -168,12 +175,13 @@ pub(crate) fn list(home: &Path) -> Result<Vec<RegistrationSummary>> {
         if name != session_name(id) {
             continue;
         }
-        let session = Registration::load(&path, &root, id)?;
-        if session.phase() != Phase::Archived {
-            summaries.push(session.summary()?);
+        match Registration::load(&path, &root, id) {
+            Ok(session) if session.phase() == Phase::Archived => {}
+            Ok(session) => summaries.push((id, session.summary())),
+            Err(error) => summaries.push((id, Err(error))),
         }
     }
-    summaries.sort_by_key(|summary| summary.id);
+    summaries.sort_by_key(|(id, _)| *id);
     Ok(summaries)
 }
 
@@ -259,12 +267,14 @@ impl Registration {
         let directory = parent.create_child(&staged)?;
         directory.lock()?;
         record.validate(record.id)?;
-        directory.atomic_file(RECORD, &encode(&record)?, false)?;
+        let bytes = encode(&record)?;
+        directory.atomic_file(RECORD, &bytes, false)?;
         parent.commit_new(&staged, &name)?;
         Ok(Self {
             directory,
             path,
             record,
+            checkpoint_digest: digest(&bytes),
             usable: true,
         })
     }
@@ -289,6 +299,7 @@ impl Registration {
             directory,
             path: root.join(name),
             record,
+            checkpoint_digest: digest(&bytes),
             usable: true,
         })
     }
@@ -309,12 +320,17 @@ impl Registration {
 
     fn save(&mut self, record: Record) -> Result<()> {
         self.usable()?;
+        let previous = self.directory.read(RECORD)?.ok_or_else(invalid)?;
+        if digest(&previous) != self.checkpoint_digest {
+            return Err(artifact("registration checkpoint changed"));
+        }
         record.validate(self.record.id)?;
         let bytes = encode(&record)?;
         self.usable = false;
         self.directory.atomic_file(RECORD, &bytes, true)?;
         self.usable = true;
         self.record = record;
+        self.checkpoint_digest = digest(&bytes);
         Ok(())
     }
 
@@ -340,15 +356,28 @@ impl Registration {
     pub(crate) fn summary(&self) -> Result<RegistrationSummary> {
         self.usable()?;
         let plan = self.record.plan()?;
-        let recorded = self
-            .keys(&plan)?
-            .into_iter()
-            .map(|key| key.public)
-            .collect();
-        let phase = self.phase();
-        let publication = if self.record.publication.is_some() && phase != Phase::Archived {
-            let enrollment = self.enrollment()?;
-            Some(self.observe_policy(&enrollment)?)
+        let mut phase = self.phase();
+        let mut keys = Vec::new();
+        for key in self.recorded_keys(&plan) {
+            match key {
+                Ok(key) => keys.push(key),
+                Err(_) if matches!(phase, Phase::Stopping | Phase::Archived) => break,
+                Err(_) => {
+                    phase = Phase::Recovery;
+                    break;
+                }
+            }
+        }
+        let recorded = keys.iter().map(|key| key.public.clone()).collect();
+        let publication = if matches!(phase, Phase::Publishing | Phase::Published) {
+            let enrollment = Enrollment::new(plan.principal(), keys)?;
+            match self.observe_policy(&enrollment) {
+                Ok(facts) => Some(facts),
+                Err(_) => {
+                    phase = Phase::Recovery;
+                    None
+                }
+            }
         } else {
             None
         };
@@ -612,20 +641,29 @@ impl Registration {
     }
 
     fn keys(&self, plan: &EnrollmentPlan) -> Result<Vec<EnrolledKey>> {
-        let mut keys = Vec::new();
-        for (index, (choice, step)) in plan.keys().iter().zip(&self.record.steps).enumerate() {
-            match &step.observed {
-                None => break,
-                Some(Observed::Generated { seal_digest }) => {
+        self.recorded_keys(plan).collect()
+    }
+
+    fn recorded_keys<'a>(
+        &'a self,
+        plan: &'a EnrollmentPlan,
+    ) -> impl Iterator<Item = Result<EnrolledKey>> + 'a {
+        plan.keys()
+            .iter()
+            .zip(&self.record.steps)
+            .enumerate()
+            .map_while(|(index, (choice, step))| Some((index, *choice, step.observed.as_ref()?)))
+            .map(move |(index, choice, observed)| match observed {
+                Observed::Generated { seal_digest } => {
                     let (key, observed) = self
-                        .sealed_key(index, *choice)?
+                        .sealed_key(index, choice)?
                         .ok_or_else(|| artifact("recorded role seal is missing"))?;
                     if &observed != seal_digest {
                         return Err(artifact("recorded role seal changed"));
                     }
-                    keys.push(key);
+                    Ok(key)
                 }
-                Some(Observed::Native(found)) => {
+                Observed::Native(found) => {
                     let reference = self.record.native.as_ref().ok_or_else(invalid)?;
                     let key = &found.key;
                     if key.public.role != choice.role()
@@ -652,11 +690,9 @@ impl Registration {
                     {
                         return Err(artifact("native public key changed"));
                     }
-                    keys.push(key.clone());
+                    Ok(key.clone())
                 }
-            }
-        }
-        Ok(keys)
+            })
     }
 
     fn enrollment(&self) -> Result<Enrollment> {
@@ -694,7 +730,8 @@ impl Registration {
                 Ok(())
             }
             Phase::Archived => Err(interrupted("registration is archived")),
-            _ => self.summary().map(|_| ()),
+            Phase::Published => self.observe_policy(&self.enrollment()?).map(|_| ()),
+            _ => self.keys(&self.record.plan()?).map(|_| ()),
         }
     }
 

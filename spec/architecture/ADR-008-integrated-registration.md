@@ -67,9 +67,13 @@ macOS with the selected OpenSSH installation's FIDO-capable packaging and
 a Linux Docker test build. No package or supported Mac configuration is
 established by this ADR.
 
-Invoke `sshkey_generate` for software and `sshsk_enroll` through the
-matching OpenSSH security-key client and verified helper for FIDO. Serialize
-through `sshkey_private_to_fileblob` into an in-memory buffer and verify
+Invoke `sshkey_generate` for software. For FIDO, the scoped adapter links
+the matching OpenSSH `ssh-sk` and internal `sk-usbhid` objects into the
+isolated worker. Its Rust FFI boundary forwards the credential request
+to libfido2 and preserves the typed result for that invocation.
+Only `FIDO_ERR_PIN_REQUIRED` authorizes a new call with a PIN.
+The integrated adapter executes inside the worker's scope.
+Serialize through `sshkey_private_to_fileblob` into an in-memory buffer and verify
 interoperability through `sshkey_parse_private_fileblob` in an isolated
 verification path. These source-level seams are available for investigation.
 The new Rust entry point omits stock prompt and file-write paths. The
@@ -116,7 +120,8 @@ immutable installation ownership, kernel image identity/signature enforcement
 or an equivalent reviewed mechanism. If the host or an installation layout
 cannot guarantee that binding, refuse integration before starting a child.
 Keep the exact per-route type and provider capability guard. Admit the
-installation's internal FIDO provider and verified helper only. Do not
+installation's internal FIDO provider only. Any route that uses a
+separate helper must also qualify and bind that helper. Do not
 inherit SSH_AUTH_SOCK, SSH_SK_PROVIDER, SSH_SK_HELPER, SSH_ASKPASS, loader
 overrides, arbitrary config, or arbitrary worker options. Native identity
 import continues through the existing exact-reference path. External FIDO
