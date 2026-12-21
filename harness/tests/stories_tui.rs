@@ -424,12 +424,15 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
         "Signing method",
         &format!("{RIGHT}\r{RIGHT}\r{RIGHT}\rattest\r\r"),
     );
-    let refusal = view.see("unavailable/tool:");
-    assert!(
-        refusal.contains("does not support key type ecdsa384-sk"),
+    let refusal = view.see("› [ Next → ]");
+    row(&refusal, &["Primary key", "ecdsa384-sk"]);
+    assert_eq!(
+        refusal.matches("× OpenSSH does not support ecdsa384-sk").count(),
+        1,
         "{refusal}"
     );
-    view.step("Check", ESCAPE);
+    assert!(!refusal.contains("unavailable/tool:"));
+    view.send(ESCAPE);
     view.see("Not configured");
     quit(view);
 

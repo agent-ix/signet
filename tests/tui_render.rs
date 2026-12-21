@@ -619,6 +619,12 @@ fn signet_animates_and_hides_undersized_art_without_covering_controls() {
             ..Dashboard::default()
         };
         let buffer = render(&app, 100, 32);
+        assert!((0..100).all(|x| buffer[(x, 1)].symbol() == " "));
+        let narrow = render(&app, 48, 12);
+        assert!((0..48)
+            .map(|x| narrow[(x, 1)].symbol())
+            .collect::<String>()
+            .contains(keycap));
         let footer: String = (0..100).map(|x| buffer[(x, 31)].symbol()).collect();
         assert!(footer.contains("Enter"));
         assert!(

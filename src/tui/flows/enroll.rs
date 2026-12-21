@@ -285,15 +285,17 @@ impl Draft for Setup {
         })];
         // Preview the primary first. Validation and registration retain provider order.
         for (label, route) in self.routes().into_iter().rev() {
-            let Some(route) = route else {
-                rows.push(screens::status(
-                    label,
-                    "Could not check support",
-                    Tone::Negative,
-                ));
-                continue;
-            };
-            let source = match route.key_type {
+            let kind = route.map_or_else(
+                || {
+                    if label == "Companion" {
+                        KeyType::COMPANION
+                    } else {
+                        selected.key_type.unwrap_or_else(|| selected.key_types()[0])
+                    }
+                },
+                |r| r.key_type,
+            );
+            let source = match kind {
                 KeyType::Ed25519 | KeyType::Mldsa44Ed25519 | KeyType::Mldsa87P384 => "Software",
                 _ => match selected.mode {
                     SignerMode::WindowsHello => "Windows Hello",
@@ -305,34 +307,27 @@ impl Draft for Setup {
                     _ => "YubiKey",
                 },
             };
-            let protection = match route.tier {
+            let protection = match route.map_or_else(|| kind.tier(), |r| r.tier) {
                 Tier::PostQuantumDual => "Post-quantum hybrid",
                 Tier::Classical256 => "Classical 256",
                 Tier::Classical384 => "Classical 384",
                 Tier::Rejected => "Unsupported",
             };
-            let algorithm = route.key_type.keygen_name();
-            let label = format!("{label} key");
-            rows.push(field(
-                &format!("{label:<13}"),
-                if wide {
-                    format!("{source:<16}{algorithm:<19}{protection}")
-                } else {
-                    format!("{source}\n{algorithm}\n{protection}")
-                },
-            ));
-            if let Some(reason) = &route.reason {
-                rows.push(screens::refusal_section("OpenSSH", reason));
-            }
+            let algorithm = kind.keygen_name();
+            rows.push(Section::KeyPreview {
+                wide,
+                role: format!("{label} key"),
+                source: source.into(),
+                algorithm: algorithm.into(),
+                protection: protection.into(),
+                refused: route
+                    .is_none_or(|r| r.reason.is_some() || r.capability != KeyCapability::Available),
+            });
         }
-        if self.blocked().is_some() {
-            rows.push(Section::Note(if self.report.storage_refusal.is_some() {
-                self.report.next_action.into()
-            } else {
-                "Choose a supported signing method. F2 shows the tool details.".into()
-            }));
+        rows.push(Section::Text(String::new()));
+        if let Some(message) = self.blocked() {
+            rows.push(screens::status("", &message, Tone::Negative));
         } else {
-            rows.push(Section::Text(String::new()));
             rows.push(screens::status("", "OpenSSH compatible", Tone::Positive));
         }
         if selected.companion_rule() == CompanionRule::Required {
@@ -342,18 +337,21 @@ impl Draft for Setup {
     }
     #[implements("FR-007-AC-10", "FR-005-AC-6", "FR-018-AC-3", "FR-018-AC-19")]
     fn blocked(&self) -> Option<String> {
-        if let Some(reason) = &self.report.storage_refusal {
-            return Some(reason.message.clone());
+        if self.report.storage_refusal.is_some() {
+            return Some(self.report.next_action.into());
         }
         self.routes().into_iter().find_map(|(role, route)| {
-            if let Some(reason) = route.and_then(|r| r.reason.as_ref()) {
-                return Some(format!(
-                    "{}/{}: {}",
-                    reason.code, reason.layer, reason.message
-                ));
+            let Some(route) = route else {
+                return Some(format!("{role} key support unknown"));
+            };
+            let key = route.key_type.keygen_name();
+            match route.capability {
+                KeyCapability::Available if route.reason.is_none() => None,
+                KeyCapability::Unsupported => Some(format!("OpenSSH does not support {key}")),
+                KeyCapability::NoFidoProvider => Some(format!("No FIDO provider for {key}")),
+                KeyCapability::Undetermined => Some(format!("Could not check support for {key}")),
+                KeyCapability::Available => Some(format!("{role} key unavailable ({key})")),
             }
-            (!matches!(route, Some(r) if r.capability == KeyCapability::Available))
-                .then(|| format!("{role} support unavailable. Check F2 for details."))
         })
     }
     #[implements("FR-007-AC-5")]
@@ -736,6 +734,132 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect::<String>()
                 .contains("YubiKey"));
+        }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-005-AC-7", "FR-018-AC-3")]
+    fn refused_setup_highlights_only_the_affected_algorithm_and_recovers() {
+        use crate::tui::view::{form::Editor, Dashboard, Interaction};
+        use crossterm::event::KeyCode;
+        use ratatui::{
+            backend::TestBackend,
+            style::{Color, Modifier},
+            Terminal,
+        };
+        for (width, height, color, companion) in
+            [(100, 32, true, 1), (80, 24, false, 0), (48, 12, true, 1)]
+        {
+            let mut form = draft(Platform::Mac);
+            form.method = 1;
+            form.primary = 1;
+            form.companion = companion;
+            let route = form
+                .report
+                .key_types
+                .iter_mut()
+                .find(|r| r.key_type == KeyType::Ecdsa384Sk)
+                .unwrap();
+            route.capability = KeyCapability::Unsupported;
+            route.reason = Some(workflow::Refusal {
+                code: "unavailable",
+                layer: "tool",
+                message: "/private/diagnostic".into(),
+            });
+            let mut editor = Editor::default();
+            let mut app = Dashboard {
+                color,
+                ..Default::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            editor.key(&mut form, &mut app, KeyCode::BackTab);
+            assert_eq!(
+                editor.key(&mut form, &mut app, KeyCode::Enter),
+                Interaction::Pending
+            );
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, None))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = buffer
+                .content()
+                .chunks(usize::from(width))
+                .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .collect();
+            let screen = rows.join("\n");
+            assert_eq!(
+                screen
+                    .matches("OpenSSH does not support ecdsa384-sk")
+                    .count(),
+                1,
+                "{screen}"
+            );
+            for hidden in [
+                "private/diagnostic",
+                "OpenSSH compatible",
+                "Choose a supported",
+            ] {
+                assert!(!screen.contains(hidden));
+            }
+            if width >= 80 {
+                let header = rows.iter().position(|r| r.contains("SOURCE")).unwrap();
+                let x = rows[header].find("KEY TYPE").unwrap() as u16;
+                let key = &buffer[(x, header as u16 + 1)];
+                assert!(key.modifier.contains(Modifier::BOLD));
+                assert_eq!(
+                    key.fg,
+                    if color {
+                        Color::Indexed(167)
+                    } else {
+                        Color::Reset
+                    }
+                );
+                assert_eq!(key.bg, buffer[(x - 1, header as u16 + 1)].bg);
+                if companion == 1 {
+                    assert_ne!(key.fg, buffer[(x, header as u16 + 2)].fg);
+                }
+                let status = header + 3 + companion;
+                assert!(rows[status - 1].trim().is_empty());
+                assert_eq!(rows[status].find('×'), rows[header].find("KEY"));
+            } else {
+                for _ in 0..12 {
+                    editor.key(&mut form, &mut app, KeyCode::PageDown);
+                }
+                terminal
+                    .draw(|f| editor.draw(f, &app, &mut form, None))
+                    .unwrap();
+                let scrolled: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                assert_eq!(
+                    scrolled
+                        .matches("× OpenSSH does not support ecdsa384-sk")
+                        .count(),
+                    1
+                );
+            }
+            editor.key(&mut form, &mut app, KeyCode::Down);
+            editor.key(&mut form, &mut app, KeyCode::Down);
+            editor.key(&mut form, &mut app, KeyCode::Left);
+            assert!(form.blocked().is_none());
+            terminal
+                .draw(|f| editor.draw(f, &app, &mut form, None))
+                .unwrap();
+            let after: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(!after.contains("does not support"));
+            if width >= 80 {
+                assert!(after.contains("✓ OpenSSH compatible"));
+            }
         }
     }
 

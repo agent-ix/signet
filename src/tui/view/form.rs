@@ -419,6 +419,7 @@ impl Editor {
         let hint = fields
             .get(self.focus)
             .map_or(submit_hint, |field| field.hint);
+        let mut error = self.error.as_deref().map(|issue| format!("Check  {issue}"));
         if !summary.is_empty() {
             let padded = description.height >= 7;
             let vertical = u16::from(padded);
@@ -432,6 +433,13 @@ impl Editor {
                 .unwrap_or(u16::MAX)
                 .saturating_add(2 * vertical);
             let gap = u16::from(padded && description.height > padded_count);
+            // A compact, scrollable summary can hide the refusal. Keep the
+            // submit error in the footer only when the summary may be clipped.
+            if summary.iter().any(|section| {
+                matches!(section, Section::Status {tone: Tone::Negative, value, ..} if Some(value) == self.error.as_ref())
+            }) {
+                error = self.error.clone().filter(|_| description.height < padded_count && app.scroll == 0);
+            }
             let panel = Rect::new(
                 description.x,
                 description.y + gap,
@@ -472,14 +480,7 @@ impl Editor {
             &palette,
             keys,
         );
-        draw_status(
-            frame,
-            shelf,
-            &palette,
-            hint,
-            self.error.as_deref(),
-            app.scroll,
-        );
+        draw_status(frame, shelf, &palette, hint, error.as_deref(), app.scroll);
     }
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
@@ -492,7 +493,7 @@ fn draw_status(
     offset: u16,
 ) {
     let (message, tone) = match error {
-        Some(issue) => (format!("× Check  {}", safe_text(issue)), Tone::Negative),
+        Some(issue) => (format!("× {}", safe_text(issue)), Tone::Negative),
         None => (safe_text(hint), Tone::Neutral),
     };
     let mut inner = area;
