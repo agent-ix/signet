@@ -168,10 +168,6 @@ fn release_and_package_require_strict_artifact_fields_and_bind_their_order() {
                 json!(format!("sha256:{}", "A".repeat(64))),
             ),
             ("subjects", json!([])),
-            (
-                "subjects",
-                json!(vec![original["purpose"]["subjects"][0].clone(); 1_025]),
-            ),
             (target, json!(" leading space")),
             (target, json!("bad\nname")),
             (target, json!("a".repeat(257))),
@@ -193,6 +189,19 @@ fn release_and_package_require_strict_artifact_fields_and_bind_their_order() {
         duplicate["purpose"]["subjects"][1]["name"] =
             duplicate["purpose"]["subjects"][0]["name"].clone();
         refuse(&duplicate);
+
+        let subject_digest = &original["purpose"]["subjects"][0]["digest"];
+        let subjects = (0..1_025)
+            .map(|index| json!({"name": format!("subject-{index}"), "digest": subject_digest}))
+            .collect::<Vec<_>>();
+        let mut bounded = original.clone();
+        bounded["purpose"]["subjects"] = json!(&subjects[..1_024]);
+        assert!(
+            Statement::decode(bounded.to_string().as_bytes()).is_ok(),
+            "{target} at 1024"
+        );
+        bounded["purpose"]["subjects"] = json!(subjects);
+        refuse(&bounded);
 
         let changed_target = if target == "tag" {
             "refs/tags/v3"

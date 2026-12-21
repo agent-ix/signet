@@ -26,7 +26,7 @@ for all image scenarios.
 |---|---|---|
 | Home and capability check | Fresh, signer, verifier, damaged policy, missing tool, unsupported key, no sessions or exports | Local identity, initial selection, concise support summary, F2 diagnostics and return after scrolling, no new policy or device call |
 | Register signer | First setup, Manage keys, saved registration, typed prompts and guarded publication | Ordered fixed rows, separate masked inputs, no typing at device wait, exact evidence before recorded and published states |
-| Request | All four purposes, local policy and public enrollment, switching sources, digest, lifetime and path validation | Separate drafts, exact review, lifetime and single-use semantics |
+| Request | The four purposes offered by the terminal creation form, local policy and public enrollment, switching sources, digest, lifetime and path validation | Separate drafts, exact review, lifetime and single-use semantics |
 | Sign | Import, duplicate claim, saved operation, decline, dual resume, malformed input, closed and future windows | Session identity, retained signatures, separate confirmations and no unexpected provider calls |
 | OpenSSH handoff | PIN, passphrase, absent, foreign, removed, blocked and unresponsive devices, missing PIN, unsupported protocol, declined or timed-out touch, interrupt, corrupt signature | Child ownership, return to a usable view, typed failure, no false publication or response, optional note cannot override evidence |
 | Verify | Check only, acceptance, replay, audience, wrong request, either dual signature absent, stricter receiver policies and regrading | All nine grades, independent trust, type and presence observations, failed checks leave acceptance available |

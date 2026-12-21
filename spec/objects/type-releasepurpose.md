@@ -3,8 +3,6 @@ id: signet_type_releasepurpose
 title: ReleasePurpose
 type: value_object
 object: value_object
-relationships:
-  - {target: 'ix://agent-ix/signet/signet_type_artifactsubject', type: references}
 ---
 # ReleasePurpose
 

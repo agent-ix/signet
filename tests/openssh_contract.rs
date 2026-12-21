@@ -213,28 +213,41 @@ fn release_and_package_sign_in_separate_namespaces() {
 }
 #[test]
 #[trace("FR-015-AC-6", "FR-005-AC-3")]
-fn signer_session_import_keeps_a_legacy_v2_enrollment_usable() {
-    let fixture = Fixture::new();
+fn a_legacy_v2_enrollment_signs_and_verifies_an_existing_purpose() {
+    let mut fixture = Fixture::new();
     let mut key = fixture.enrollment.primary().clone();
     key.public.allowed_signers_line = key
         .public
         .allowed_signers_line
         .replace(",signet.release.v2,signet.package.v2", "");
     let legacy = ix_signet::enrollment::Enrollment::new("operator", vec![key]).unwrap();
-    let policy = common::write_policy(
+    fixture.policy = common::write_policy(
         &std::fs::canonicalize(fixture.directory.path())
             .unwrap()
             .join("legacy-policy"),
         &legacy,
     );
-    let request =
-        ix_signet::statement::Request::new(fixture.live(), ix_signet::statement::Profile::FullV2)
-            .unwrap();
-    workflow::import_request(&fixture.root, &fixture.tool, &policy, request).unwrap();
-    assert_eq!(
-        policy.snapshot().unwrap().allowed_signers,
-        legacy.allowed_signers()
-    );
+    let allowed = fixture.policy.snapshot().unwrap().allowed_signers;
+    assert_eq!(allowed, legacy.allowed_signers());
+    fixture.enrollment = legacy;
+    let mut session = fixture.import(fixture.live()).unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let response = workflow::response(&session).unwrap();
+    let namespace = response.request().statement().fields().purpose.namespace();
+    assert_eq!(namespace, "signet.cli-approval.v2");
+    let verified = fixture
+        .tool
+        .verify_raw(
+            &response.request().signing_bytes().unwrap(),
+            response.signatures()[0].signature.as_bytes(),
+            namespace,
+            "operator",
+            fixture.fingerprint(),
+            &fixture.tool.recognize(KeyType::Ed25519).unwrap(),
+            &allowed,
+        )
+        .unwrap();
+    assert!(verified.signature_valid && verified.principal_trusted);
 }
 
 #[test]

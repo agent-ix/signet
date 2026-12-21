@@ -102,6 +102,7 @@ fn arm(session: &mut Registration, sealed: bool) -> KeyChoice {
         },
         stopped: sealed,
         failure: None,
+        allowed_namespaces_digest: Some(current_namespaces_digest()),
     });
     session.save(next).unwrap();
     *session.record.plan().unwrap().keys().primary()
@@ -124,6 +125,17 @@ fn seal(session: &Registration, choice: KeyChoice) -> (Seal, Vec<u8>) {
         },
         public,
     )
+}
+
+fn remove_namespace_binding(session: &mut Registration) {
+    let mut document = serde_json::to_value(&session.record).unwrap();
+    document["steps"][0]["attempt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_namespaces_digest");
+    session
+        .save(serde_json::from_value(document).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -214,17 +226,21 @@ fn registration_resumes_a_legacy_seal_without_expanding_its_authority() {
     let mut fixture = fixture();
     let choice = arm(&mut fixture.session, true);
     let (mut seal, public) = seal(&fixture.session, choice);
-    let legacy = seal
-        .public
-        .allowed_signers_line
-        .replace(",signet.release.v2,signet.package.v2", "");
-    assert_ne!(legacy, seal.public.allowed_signers_line);
+    let current = seal.public.allowed_signers_line.clone();
+    let legacy = current.replace(",signet.release.v2,signet.package.v2", "");
+    assert_ne!(legacy, current);
     seal.public.allowed_signers_line.clone_from(&legacy);
+    remove_namespace_binding(&mut fixture.session);
     let id = fixture.session.record.id;
     fixture
         .session
         .commit_seal(choice, &seal, b"encrypted fixture", &public)
         .unwrap();
+    let mut next = fixture.session.record.clone();
+    next.steps[0].observed = Some(Observed::Generated {
+        seal_digest: digest(&encode(&seal).unwrap()),
+    });
+    fixture.session.save(next).unwrap();
     drop(fixture.session);
 
     let mut session = Registration::open(&fixture.home, id).unwrap();
@@ -239,6 +255,49 @@ fn registration_resumes_a_legacy_seal_without_expanding_its_authority() {
             .allowed_signers_line,
         legacy
     );
+
+    seal.public.allowed_signers_line = current;
+    session
+        .directory
+        .child(role_name(choice.role()))
+        .unwrap()
+        .unwrap()
+        .atomic_file(SEAL, &encode(&seal).unwrap(), true)
+        .unwrap();
+    assert!(matches!(session.enrollment(), Err(error) if error.code == ErrorCode::Artifact));
+}
+
+#[test]
+#[trace("FR-004-AC-29", "FR-015-AC-6")]
+fn registration_refuses_unbound_or_changed_namespace_authority_during_recovery() {
+    for (unbound, legacy_seal) in [(true, false), (true, true), (false, true)] {
+        let mut fixture = fixture();
+        let choice = arm(&mut fixture.session, true);
+        let (mut seal, public) = seal(&fixture.session, choice);
+        if unbound {
+            remove_namespace_binding(&mut fixture.session);
+        }
+        if legacy_seal {
+            seal.public.allowed_signers_line = seal
+                .public
+                .allowed_signers_line
+                .replace(",signet.release.v2,signet.package.v2", "");
+        }
+        let id = fixture.session.record.id;
+        fixture
+            .session
+            .commit_seal(choice, &seal, b"encrypted fixture", &public)
+            .unwrap();
+        drop(fixture.session);
+
+        let mut session = Registration::open(&fixture.home, id).unwrap();
+        assert_eq!(
+            session.reconcile(&fixture.tool).unwrap_err().code,
+            ErrorCode::Artifact
+        );
+        assert!(session.record.steps[0].observed.is_none());
+        assert_eq!(session.summary().unwrap().phase, Phase::Recovery);
+    }
 }
 
 #[test]

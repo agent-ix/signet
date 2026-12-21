@@ -68,6 +68,8 @@ pub(super) struct Attempt {
     pub(super) bindings: Vec<ScopeBinding>,
     pub(super) stopped: bool,
     pub(super) failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) allowed_namespaces_digest: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -170,6 +172,7 @@ impl Record {
 }
 
 impl Step {
+    #[implements("FR-004-AC-29")]
     fn validate(&self, choice: KeyChoice) -> Result<()> {
         let is_native = choice.mode() == SignerMode::MacosNative;
         if let Some(attempt) = &self.attempt {
@@ -181,6 +184,10 @@ impl Step {
                     .failure
                     .as_deref()
                     .is_some_and(|code| ErrorCode::from_code(code).is_none())
+                || attempt
+                    .allowed_namespaces_digest
+                    .as_deref()
+                    .is_some_and(|value| !is_digest(value))
             {
                 return Err(invalid());
             }
@@ -231,6 +238,7 @@ impl Seal {
         directory: &Path,
         private: &[u8],
         public: &[u8],
+        recorded: bool,
     ) -> Result<EnrolledKey> {
         if self.session != record.id
             || self.operation != attempt.id
@@ -244,10 +252,15 @@ impl Seal {
             ));
         }
         let mut observed = public_facts(&record.principal, choice, public)?;
-        if !matches_signer_line(
-            &observed.allowed_signers_line,
-            &self.public.allowed_signers_line,
-        ) {
+        let line_matches = if recorded {
+            matches_signer_line(
+                &observed.allowed_signers_line,
+                &self.public.allowed_signers_line,
+            )
+        } else {
+            observed.allowed_signers_line == self.public.allowed_signers_line
+        };
+        if !line_matches {
             return Err(artifact("sealed registration signer line changed"));
         }
         observed
