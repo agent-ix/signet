@@ -91,8 +91,7 @@ struct Setup {
     details: Screen,
     methods: Vec<Method>,
     method: usize,
-    hybrid: usize,
-    companion: usize,
+    post_quantum: usize,
     primary: usize,
     name: String,
     native: [String; 4],
@@ -106,10 +105,10 @@ impl Setup {
         let types = chosen.key_types();
         match chosen.companion_rule() {
             CompanionRule::Optional => {
-                chosen.companion = self.companion == 1;
+                chosen.companion = self.post_quantum == 0;
                 chosen.key_type = types.get(self.primary).copied();
             }
-            CompanionRule::Forbidden if self.hybrid == 1 => {
+            CompanionRule::Forbidden if self.post_quantum == 0 => {
                 chosen.key_type = Some(KeyType::COMPANION)
             }
             CompanionRule::Required | CompanionRule::Forbidden => {}
@@ -148,11 +147,10 @@ impl Setup {
     }
 }
 impl Draft for Setup {
-    #[implements("FR-018-AC-2")]
+    #[implements("FR-007-AC-5", "FR-018-AC-2")]
     fn choice_changed(&mut self, field: usize) {
         if field == 0 {
-            self.hybrid = 0;
-            self.companion = 0;
+            self.post_quantum = 0;
             self.primary = 0;
             self.native = Default::default();
         }
@@ -209,8 +207,8 @@ impl Draft for Setup {
         match selected.companion_rule() {
             CompanionRule::Forbidden => rows.push(choice(
                 "Post-quantum",
-                &mut self.hybrid,
-                ["Off · Ed25519", "On · hybrid key"],
+                &mut self.post_quantum,
+                ["On · hybrid key", "Off · Ed25519"],
                 "Use one classical key or a single hybrid key combining ML-DSA-44 and Ed25519.",
             )),
             CompanionRule::Optional => {
@@ -222,8 +220,8 @@ impl Draft for Setup {
                 ));
                 rows.push(choice(
                     "Post-quantum",
-                    &mut self.companion,
-                    ["Off · YubiKey only", "On · software companion"],
+                    &mut self.post_quantum,
+                    ["On · software companion", "Off · YubiKey only"],
                     "Add a post-quantum software key.",
                 ));
             }
@@ -232,6 +230,13 @@ impl Draft for Setup {
                 "Required · companion",
                 "This platform identity requires a second signature from a software key.",
             )),
+        }
+        if selected.companion {
+            rows.push(Field::fixed(
+                "Secondary key type",
+                KeyType::COMPANION.keygen_name(),
+                "Signet supports one companion key type.",
+            ));
         }
         rows.push(
             text(
@@ -388,6 +393,7 @@ pub(in crate::tui) fn run_native_fixture(view: &mut View<'_, '_>) -> FlowResult<
     run_plan(view, |_, _| false)
 }
 
+#[implements("FR-007-AC-5")]
 fn run_plan(
     view: &mut View<'_, '_>,
     #[cfg_attr(
@@ -406,8 +412,7 @@ fn run_plan(
         methods: choices,
         report,
         method: 0,
-        hybrid: 0,
-        companion: 0,
+        post_quantum: 0,
         primary: 0,
         name: String::new(),
         native: Default::default(),
@@ -579,7 +584,6 @@ mod tests {
         for (width, height) in [(125, 32), (80, 24), (48, 12)] {
             let mut form = draft(Platform::Mac);
             form.method = 1;
-            form.companion = 1;
             let mut app = Dashboard {
                 color: true,
                 ..Default::default()
@@ -591,6 +595,7 @@ mod tests {
                 "Each signature",
                 "Choose a type",
                 "Add a post-quantum",
+                "Signet supports one",
                 "Your public name",
                 "Review your choices",
             ] {
@@ -620,6 +625,7 @@ mod tests {
                     "Signing method",
                     "Primary key type",
                     "Post-quantum",
+                    "Secondary key type",
                     "Signer name",
                     "[ Next → ]",
                     if width >= 80 {
@@ -629,7 +635,8 @@ mod tests {
                     },
                 ]
                 .map(row);
-                assert!(positions[..3].is_sorted());
+                assert!(positions.is_sorted());
+                assert!(rows[positions[3] as usize].contains("mldsa44-ed25519"));
                 assert_eq!(positions, *initial.get_or_insert(positions));
                 assert_eq!(rows[0].trim(), "⊖ S I G N E T");
                 assert!(!rows[1].contains("Set up signing"));
@@ -645,13 +652,29 @@ mod tests {
                     }
                 }
                 if hint == "Review your choices" {
-                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(25, 51, 47));
+                    assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(25, 51, 47));
                 } else {
-                    assert_eq!(buffer[(3, positions[4])].fg, Color::Indexed(78));
-                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(23, 32, 40));
+                    assert_eq!(buffer[(3, positions[5])].fg, Color::Indexed(78));
+                    assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(23, 32, 40));
                 }
-                assert!(row(hint) > positions[5]);
-                assert_eq!(row("YubiKey connected"), 1);
+                assert!(row(hint) > positions[6]);
+                let usb_row = row("YubiKey connected");
+                assert_eq!(
+                    usb_row,
+                    if width >= 80 {
+                        row("✓ OpenSSH compatible")
+                    } else {
+                        positions[6]
+                    }
+                );
+                assert!(!rows[1].contains("YubiKey"));
+                let usb_x = rows[usize::from(usb_row)]
+                    .split("YubiKey connected")
+                    .next()
+                    .unwrap()
+                    .chars()
+                    .count() as u16;
+                assert_eq!(buffer[(usb_x, usb_row)].bg, buffer[(3, usb_row)].bg);
                 assert_eq!(row("Esc  Home"), height - 1);
                 assert!(!rows[row(hint) as usize].contains(['╭', '│', '╰']));
                 assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(10, 16, 23));
@@ -676,7 +699,7 @@ mod tests {
                         .position(|ch| ch == '✓')
                         .unwrap() as u16;
                     assert_eq!(
-                        rows[usize::from(positions[5])].find("KEY"),
+                        rows[usize::from(positions[6])].find("KEY"),
                         Some(usize::from(check))
                     );
                     assert_eq!(buffer[(check, compatibility)].fg, Color::Indexed(78));
@@ -688,7 +711,7 @@ mod tests {
                         buffer[(check + 2, compatibility)].bg,
                         Color::Rgb(23, 32, 40)
                     );
-                    assert_eq!(buffer[(1, positions[5] - 1)].bg, Color::Rgb(23, 32, 40));
+                    assert_eq!(buffer[(1, positions[6])].bg, Color::Rgb(23, 32, 40));
                 }
                 editor.key(&mut form, &mut app, KeyCode::Down);
             }
@@ -715,7 +738,7 @@ mod tests {
             assert!(plain.contains("× Check  Enter signer name."));
             assert!(plain.contains("YubiKey disconnected"));
             form.method = 0;
-            form.companion = 0;
+            form.post_quantum = 1;
             terminal
                 .draw(|f| editor.draw(f, &app, &mut form, Some(UsbStatus::Observed(Usb::Absent))))
                 .unwrap();
@@ -738,13 +761,10 @@ mod tests {
                 .backend()
                 .buffer()
                 .content()
-                .chunks(usize::from(width))
-                .nth(1)
-                .unwrap()
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>()
-                .contains("YubiKey"));
+                .contains("YubiKey disconnected"));
         }
     }
 
@@ -764,7 +784,7 @@ mod tests {
             let mut form = draft(Platform::Mac);
             form.method = 1;
             form.primary = 1;
-            form.companion = companion;
+            form.post_quantum = 1 - companion;
             let route = form
                 .report
                 .key_types
@@ -883,7 +903,6 @@ mod tests {
 
         let mut form = draft(Platform::Mac);
         form.method = 1;
-        form.companion = 1;
         let mut app = Dashboard::default();
         let mut editor = Editor::default();
         let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
@@ -899,7 +918,7 @@ mod tests {
                 .collect::<String>()
                 .contains("Esc  Home"));
             frames.push(
-                frame.content()[7 * 48..8 * 48]
+                frame.content()[8 * 48..9 * 48]
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>(),
@@ -930,11 +949,42 @@ mod tests {
         terminal
             .draw(|f| editor.draw(f, &app, &mut form, None))
             .unwrap();
-        let returned: String = terminal.backend().buffer().content()[7 * 48..8 * 48]
+        let returned: String = terminal.backend().buffer().content()[8 * 48..9 * 48]
             .iter()
             .map(|cell| cell.symbol())
             .collect();
         assert_eq!(returned, frames[0]);
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5", "FR-005-AC-17")]
+    fn post_quantum_starts_on_and_can_be_disabled_explicitly() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode::*;
+
+        let mut form = draft(Platform::Mac);
+        let mut editor = Editor::default();
+        let mut app = Dashboard::default();
+        assert_eq!(form.selected().key_type, Some(KeyType::COMPANION));
+        assert!(!form.selected().companion);
+        assert_eq!(form.fields().len(), 3);
+        for key in [Down, Right] {
+            editor.key(&mut form, &mut app, key);
+        }
+        assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::Ed25519);
+        for key in [Up, Right, Down, Down] {
+            editor.key(&mut form, &mut app, key);
+        }
+        assert!(form.selected().companion);
+        assert_eq!(form.fields().len(), 5);
+        editor.key(&mut form, &mut app, Left);
+        assert!(!form.selected().companion);
+        assert_eq!(form.fields().len(), 4);
+        for key in [Right, Enter, Right] {
+            editor.key(&mut form, &mut app, key);
+        }
+        assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
+        assert!(form.selected().companion);
     }
 
     fn draft(platform: Platform) -> Setup {
@@ -948,8 +998,7 @@ mod tests {
             methods: methods(platform),
             report,
             method: 0,
-            hybrid: 0,
-            companion: 0,
+            post_quantum: 0,
             primary: 0,
             name: "alice".into(),
             native: Default::default(),
@@ -986,7 +1035,7 @@ mod tests {
                 .iter()
                 .any(|m| m.1 == mode));
             form.method = form.methods.iter().position(|m| m.1 == mode).unwrap();
-            assert_eq!(form.fields().len(), 3);
+            assert_eq!(form.fields().len(), 4);
             assert_eq!(form.blocked(), None);
             let plan = form.selected().plan("alice").unwrap();
             assert_eq!(plan.keys().primary().key_type(), kind);
@@ -1030,15 +1079,14 @@ mod tests {
             let mut app = Dashboard::default();
             for key in [KeyCode::Right, KeyCode::Left] {
                 for _ in 0..draft.methods.len() {
-                    draft.hybrid = 1;
+                    draft.post_quantum = 1;
                     draft.primary = 1;
-                    draft.companion = 1;
                     draft.native = std::array::from_fn(|_| "previous".to_owned());
                     let before = draft.method;
                     editor.key(&mut draft, &mut app, key);
                     assert_ne!(draft.method, before);
                     assert!(draft.native.iter().all(String::is_empty));
-                    assert_eq!((draft.hybrid, draft.primary, draft.companion), (0, 0, 0));
+                    assert_eq!((draft.post_quantum, draft.primary), (0, 0));
                     assert_eq!(draft.name, "alice");
                 }
             }
@@ -1077,6 +1125,11 @@ mod tests {
                 assert!(draft.selected().companion);
                 assert!(draft.details().is_some());
                 draft.method = 0;
+                assert_eq!(
+                    draft.blocked().is_none(),
+                    key != KeyType::COMPANION || capability == Some(Available)
+                );
+                draft.post_quantum = 1;
                 assert!(draft.blocked().is_none());
             }
         }

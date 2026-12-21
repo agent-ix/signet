@@ -619,7 +619,9 @@ fn signet_animates_and_hides_undersized_art_without_covering_controls() {
             ..Dashboard::default()
         };
         let buffer = render(&app, 100, 32);
-        assert!((0..100).all(|x| buffer[(x, 1)].symbol() == " "));
+        for x in [0, 28] {
+            assert_eq!(buffer[(x, 1)].symbol(), "┌");
+        }
         let narrow = render(&app, 48, 12);
         assert!((0..48)
             .map(|x| narrow[(x, 1)].symbol())

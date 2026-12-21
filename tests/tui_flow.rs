@@ -79,7 +79,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
         ("Signing method", "\r\r"),
         ("Your public name", "\x1b"),
         ("Not configured", "\r"),
-        ("Signing method", "\r\roperator\r\r"),
+        ("Signing method", "\r\x1b[C\roperator\r\r"),
         ("Review registration", "\x1b"),
         ("Not configured", "\r"),
         ("Signing method", "\x1b[D"),
@@ -512,7 +512,8 @@ fn setup_shows_why_registration_is_unavailable_before_creation() {
     let home = home_of(&directory);
     let mut view = ViewDriver::launch(SIGNET, &home, &[]);
     view.step("Not configured", ENTER);
-    view.step("Signing method", "\r\r");
+    // A stock host may not have a hybrid-capable OpenSSH.
+    view.step("Signing method", "\r\x1b[C\r");
     view.step("Your public name", "operator\r\r");
     let screen = view.see("Registration unavailable");
     assert!(screen.contains("operator") && screen.contains("ed25519"));

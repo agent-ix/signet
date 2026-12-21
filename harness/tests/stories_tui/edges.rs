@@ -386,7 +386,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, ENROLL);
-    view.step("Signing method", &format!("\r{RIGHT}\ralice"));
+    view.step("Signing method", "\r\ralice");
     view.see("alice▏");
     for suffix in ["@", "wo", "r", "k"] {
         view.resize(12, 48);
@@ -397,7 +397,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
         let small = view.see(&format!("{suffix}▏"));
         assert!(!small.contains("SIGNING KEYS"), "{small}");
         view.send(DETAILS);
-        view.step("Esc Return to setup", "\x1b[6~");
+        view.step("Esc  Return to setup", "\x1b[6~");
         view.see("PgUp/Dn  2/");
         view.resize(40, 100);
         // The PTY resize returns before the application receives SIGWINCH.

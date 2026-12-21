@@ -120,7 +120,9 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
     assert!(row(&screen, &["Signing method"]) < row(&screen, &["Post-quantum"]));
-    assert!(row(&screen, &["Post-quantum"]) < row(&screen, &["Signer name"]));
+    let secondary = row(&screen, &["Secondary key type", "mldsa44-ed25519"]);
+    assert!(row(&screen, &["Post-quantum"]) < secondary);
+    assert!(secondary < row(&screen, &["Signer name"]));
     row(&screen, &["Post-quantum", "Required"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
@@ -129,11 +131,12 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     view.send(ENTER);
     for arrow in [RIGHT, "\x1b[D"] {
         view.step("› Post-quantum", &format!("{arrow}{ENTER}"));
+        view.step("› Secondary key type", &format!("{arrow}{ENTER}"));
         let name = view.see("› Signer name");
         row(&name, &["Post-quantum", "Required"]);
         row(&name, &["Companion", "mldsa44-ed25519"]);
         if arrow == RIGHT {
-            view.send("\x1b[A");
+            view.send("\x1b[A\x1b[A");
         }
     }
     view.send("operator\r");
@@ -894,7 +897,7 @@ fn platform_round_trip(hello: bool) {
     let screen = view.see(label);
     row(&screen, &["Post-quantum", "Required"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
-    view.send("\r\roperator\r\r");
+    view.send("\r\r\roperator\r\r");
     view.see("Review signer setup");
     assert!(signer.journal().is_empty());
     companion(&mut view);

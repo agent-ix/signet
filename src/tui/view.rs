@@ -707,7 +707,13 @@ pub(super) fn footer_surface(
 
 #[implements("FR-007-AC-29")]
 pub(super) fn usb_badge(status: UsbStatus, palette: &Palette) -> Span<'static> {
-    let (label, tone) = match status {
+    let (label, tone) = usb_label(status);
+    Span::styled(format!(" {label} "), palette.band(tone))
+}
+
+#[implements("FR-007-AC-29")]
+fn usb_label(status: UsbStatus) -> (&'static str, Tone) {
+    match status {
         UsbStatus::Checking => ("Checking for YubiKey…", Tone::Neutral),
         #[cfg(any(target_os = "macos", target_os = "linux", test))]
         UsbStatus::Observed(Usb::YubiKey | Usb::YubiKeyFido) => {
@@ -716,8 +722,7 @@ pub(super) fn usb_badge(status: UsbStatus, palette: &Palette) -> Span<'static> {
         UsbStatus::Observed(Usb::Absent) => ("YubiKey disconnected", Tone::Neutral),
         UsbStatus::Observed(Usb::Unknown) => ("YubiKey status unavailable", Tone::Neutral),
         UsbStatus::Observed(Usb::Yubico) => ("YubiKey status unclear", Tone::Caution),
-    };
-    Span::styled(format!(" {label} "), palette.band(tone))
+    }
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
 fn draw_controls(
@@ -836,8 +841,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     // "F2 Toggle details" takes one more column than "PgUp/Dn Details".
     let footer_width = if app.evidence.is_some() { 84 } else { 83 };
     let footer_height = if area.width < footer_width { 2 } else { 1 };
+    let menu_visible = area.width >= 90 && matches!(app.screen.controls, Controls::Menu);
+    let wordmark_only = app.screen.kind == ScreenKind::Overview && menu_visible;
     let regions = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if wordmark_only { 1 } else { 2 }),
         Constraint::Min(1),
         Constraint::Length(footer_height),
     ])
@@ -873,10 +880,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     };
     let action = app.label(app.selected);
     let context = if app.screen.kind == ScreenKind::Overview {
-        if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
-            Line::styled(format!(" › {action}"), palette.heading())
-        } else if matches!(app.screen.controls, Controls::Menu) {
+        if wordmark_only {
             Line::default()
+        } else if matches!(app.screen.controls, Controls::Menu) {
+            Line::styled(format!(" › {action}"), palette.heading())
         } else {
             Line::styled(format!("   {action}"), palette.label())
         }
