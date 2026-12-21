@@ -841,8 +841,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     // "F2 Toggle details" takes one more column than "PgUp/Dn Details".
     let footer_width = if app.evidence.is_some() { 84 } else { 83 };
     let footer_height = if area.width < footer_width { 2 } else { 1 };
+    let menu_visible = area.width >= 90 && matches!(app.screen.controls, Controls::Menu);
+    let wordmark_only = app.screen.kind == ScreenKind::Overview && menu_visible;
     let regions = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if wordmark_only { 1 } else { 2 }),
         Constraint::Min(1),
         Constraint::Length(footer_height),
     ])
@@ -878,10 +880,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     };
     let action = app.label(app.selected);
     let context = if app.screen.kind == ScreenKind::Overview {
-        if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
-            Line::styled(format!(" › {action}"), palette.heading())
-        } else if matches!(app.screen.controls, Controls::Menu) {
+        if wordmark_only {
             Line::default()
+        } else if matches!(app.screen.controls, Controls::Menu) {
+            Line::styled(format!(" › {action}"), palette.heading())
         } else {
             Line::styled(format!("   {action}"), palette.label())
         }
