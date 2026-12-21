@@ -678,7 +678,10 @@ fn qualified_registration_package_tui() {
     let hardware = temporary.path().join("hardware-home");
     let mut view = ViewDriver::launch_at(SIGNET, &hardware, &["--keygen", KEYGEN], 32, 100);
     view.step("Not configured", ENTER);
-    view.step("Signing method", &format!("{RIGHT}\r\r\rdevice\r\r"));
+    view.step("Signing method", &format!("{RIGHT}\r\r{RIGHT}"));
+    let single = view.see("YubiKey only");
+    assert!(!single.contains("Secondary key type"));
+    view.send("\rdevice\r\r");
     view.step("Review registration", ENTER);
     let secret = format!("{PASSPHRASE}{ENTER}");
     view.step("File passphrase", &secret);
@@ -714,7 +717,8 @@ fn qualified_software_registration(binary: &str, keygen: &str) {
     let mut view = ViewDriver::launch_at(binary, &home, &["--keygen", keygen], 32, 100);
     view.step("Not configured", ENTER);
     view.step("Signing method", "\r\rfirst\r\r");
-    view.see("Review registration");
+    let plan = view.see("Review registration");
+    assert!(plan.contains("mldsa44-ed25519"), "{plan}");
     assert!(!home.exists());
     view.send(ENTER);
     let secret = format!("{PASSPHRASE}{ENTER}");
@@ -738,8 +742,13 @@ fn qualified_software_registration(binary: &str, keygen: &str) {
     view.send(ENTER);
     view.step("Manage keys", "m");
     view.step("Register a new key set", "j\r");
-    view.step("Signing method", "\r\rsecond\r\r");
-    view.step("Review registration", ENTER);
+    view.step("Signing method", "\r\x1b[C\rsecond\r\r");
+    let plan = view.see("Review registration");
+    assert!(
+        plan.contains("ed25519") && !plan.contains("mldsa44"),
+        "{plan}"
+    );
+    view.send(ENTER);
     view.step("File passphrase", &secret);
     view.step("Confirm file passphrase", &secret);
     view.step("Publish signer", ENTER);
@@ -781,7 +790,8 @@ fn simulated_registration_package_tui() {
         let home = temporary.path().join(name);
         let mut view = ViewDriver::launch_at(SIGNET, &home, &["--keygen", KEYGEN], 32, 100);
         view.step("Not configured", ENTER);
-        view.step("Signing method", &format!("\x1b[C\r\r\x1b[C\r{name}\r\r"));
+        view.step("Signing method", "\x1b[C\r\r\r");
+        view.step("› Secondary key type", &format!("\r{name}\r\r"));
         let plan = view.see("Review registration");
         assert!(plan.contains("Companion") && plan.contains("Primary"));
         view.send(ENTER);

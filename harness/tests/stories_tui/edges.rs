@@ -386,7 +386,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
     menu(&mut view, ENROLL);
-    view.step("Signing method", &format!("\r{RIGHT}\ralice"));
+    view.step("Signing method", "\r\ralice");
     view.see("alice▏");
     for suffix in ["@", "wo", "r", "k"] {
         view.resize(12, 48);

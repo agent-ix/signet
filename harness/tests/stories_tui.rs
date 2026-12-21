@@ -213,15 +213,21 @@ fn dual_mode_from_the_view() {
     let mut view = launch(&signer, &["--policy", text(&signer_policy)]);
     menu(&mut view, ENROLL);
     view.step("Signing method", &format!("{RIGHT}{ENTER}"));
-    let choices = view.see("YubiKey only");
+    let choices = view.see("› Primary key type");
+    row(&choices, &["Post-quantum", "On · software companion"]);
+    row(&choices, &["Secondary key type", "mldsa44-ed25519"]);
     row(&choices, &["›", "Primary key type", "ed25519-sk"]);
     assert!(row(&choices, &["Primary key type"]) < row(&choices, &["Post-quantum"]));
     view.send(&format!("{ENTER}{RIGHT}"));
+    let single = view.see("YubiKey only");
+    assert!(!single.contains("Secondary key type") && !single.contains("Companion key"));
+    view.send(RIGHT);
     let screen = view.see("Companion key");
     let companion = row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
     assert!(row(&screen, &["Primary key", "YubiKey", "ed25519-sk"]) < companion);
     row(&screen, &["›", "Post-quantum", "On"]);
     view.send(ENTER);
+    view.step("› Secondary key type", ENTER);
     view.step("Your public name", "attest\r\r");
     view.see("Registration unavailable");
     assert!(!signer_policy.exists());
@@ -422,12 +428,14 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
     menu(&mut view, ENROLL);
     view.step(
         "Signing method",
-        &format!("{RIGHT}\r{RIGHT}\r{RIGHT}\rattest\r\r"),
+        &format!("{RIGHT}\r{RIGHT}\r\r\rattest\r\r"),
     );
     let refusal = view.see("› [ Next → ]");
     row(&refusal, &["Primary key", "ecdsa384-sk"]);
     assert_eq!(
-        refusal.matches("× OpenSSH does not support ecdsa384-sk").count(),
+        refusal
+            .matches("× OpenSSH does not support ecdsa384-sk")
+            .count(),
         1,
         "{refusal}"
     );
@@ -995,8 +1003,10 @@ fn setup_edits_stay_local_until_confirmation() {
         !setup.contains("operator") && !setup.contains("EDIT PUBLIC VALUE"),
         "{setup}"
     );
-    row(&setup, &["Post-quantum", "Off", "Ed25519"]);
+    row(&setup, &["Post-quantum", "On · hybrid key"]);
+    assert!(!setup.contains("Secondary key type"));
     view.send(&format!("\r{RIGHT}"));
+    view.step("Off · Ed25519", RIGHT);
     let hybrid = view.see("On · hybrid key");
     row(&hybrid, &["Primary", "mldsa44-ed25519"]);
     assert!(!hybrid.contains("Companion"));
@@ -1028,7 +1038,8 @@ fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
         "YubiKey · no required touch",
     ] {
         let screen = view.see(label);
-        row(&screen, &["Post-quantum", "Off", "YubiKey only"]);
+        row(&screen, &["Post-quantum", "On · software companion"]);
+        row(&screen, &["Secondary key type", "mldsa44-ed25519"]);
         view.send(RIGHT);
     }
     let unavailable = view.see("Fingerprint · Linux TPM");
@@ -1166,7 +1177,7 @@ fn verified_and_no_touch_signatures_show_their_actual_flags() {
 #[test]
 #[trace("FR-007-AC-3", "FR-007-AC-4", "FR-007-AC-15", "NFR-001-AC-2")]
 fn unqualified_software_or_hybrid_plan_keeps_the_fresh_destination() {
-    for (pq, key_type) in [("", KeyType::Ed25519), (RIGHT, KeyType::Mldsa44Ed25519)] {
+    for (pq, key_type) in [(RIGHT, KeyType::Ed25519), ("", KeyType::Mldsa44Ed25519)] {
         let signer = Installation::new();
         assert_contained();
         let mut view = ViewDriver::in_color(
