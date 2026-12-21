@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 mod common;
+#[path = "support/timestamp_issuer.rs"]
+mod timestamp_issuer;
 use ix_trace_rs::trace;
 use serde_json::Value;
 use std::{path::Path, process::Command};
@@ -333,6 +335,105 @@ fn verify_takes_the_receivers_selected_policy_and_never_falls_back() {
         let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(diagnostic["kind"], "invalid");
     }
+}
+
+#[test]
+#[trace("FR-017-AC-10", "FR-017-AC-11")]
+fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
+    let fixture = common::Fixture::new();
+    let home = fixture.directory.path();
+    let statement =
+        ix_signet::statement::Statement::try_from(ix_signet::statement::StatementFields {
+            issued_at: common::now() - 1,
+            expires_at: Some(common::now() + 300),
+            ..fixture.fields()
+        })
+        .unwrap();
+    let mut session = fixture.import(statement).unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let signed = ix_signet::workflow::response(&session).unwrap();
+    let exact_bytes = serde_json::to_vec(&signed).unwrap();
+    let response = home.join("signed.json");
+    std::fs::write(&response, &exact_bytes).unwrap();
+    let issuer = timestamp_issuer::Issuer::new(home, &response);
+    let verify = |operation, flags: &[&str], policy: &Path| {
+        let mut args = vec![
+            "--policy",
+            text(policy),
+            operation,
+            "--response",
+            text(&response),
+            "--audience",
+            "local",
+        ];
+        args.extend_from_slice(flags);
+        answered(home, &args)
+    };
+    let shared_flags = [
+        "--timestamp-response",
+        text(&issuer.proof),
+        "--timestamp-trusted-root",
+        text(&issuer.root),
+    ];
+    let policy = fixture.policy.directory();
+    for partial in [&shared_flags[..2], &shared_flags[2..]] {
+        let (code, output, _) = verify("verify", partial, policy);
+        assert_ne!(code, 0);
+        assert!(output.is_none());
+    }
+    let root_bytes = std::fs::read(&issuer.root).unwrap();
+    std::fs::write(&issuer.root, b"bad trust configuration").unwrap();
+    let (code, output, diagnostic) = verify("verify", &shared_flags, policy);
+    assert_ne!(code, 0);
+    assert!(output.is_none());
+    assert_eq!(named(&diagnostic), pair("invalid", "policy"));
+    assert!(!home.join("replay").exists());
+    std::fs::write(&issuer.root, &root_bytes).unwrap();
+    let (code, verdict, diagnostic) = verify("verify", &shared_flags, policy);
+    assert_eq!((code, diagnostic), (0, None));
+    let verdict = verdict.unwrap();
+    let time = verdict["trusted_at"].as_str().unwrap();
+    assert!(time.ends_with('Z') && time.len() == 20);
+    assert_eq!(verdict["accepted"], true);
+    assert_eq!(verdict["trusted_at_source"], "rfc3161");
+    assert_eq!(
+        verdict["timestamp_trusted_root_sha256"],
+        ix_signet::statement::digest(&root_bytes)
+    );
+    assert_eq!(
+        verdict["timestamp_response_sha256"],
+        ix_signet::statement::digest(&issuer.proof_bytes)
+    );
+    let replay = verify("verify", &shared_flags, policy);
+    assert_ne!(replay.0, 0);
+    let again = || {
+        let (code, verdict, diagnostic) = verify("reevaluate", &shared_flags, policy);
+        assert_eq!((code, diagnostic), (0, None));
+        let verdict = verdict.unwrap();
+        assert_eq!(verdict["grade"], "approved");
+        assert_eq!(verdict["accepted"], false);
+        verdict
+    };
+    assert_eq!(again()["trusted_at"], time);
+    std::fs::write(&response, serde_json::to_vec_pretty(&signed).unwrap()).unwrap();
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
+    std::fs::write(&response, &exact_bytes).unwrap();
+    issuer.write_bare_token();
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
+    std::fs::remove_file(&issuer.proof).unwrap();
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_missing");
+    std::fs::write(&issuer.proof, &issuer.proof_bytes).unwrap();
+    let mut expired: Value = serde_json::from_slice(&root_bytes).unwrap();
+    expired["timestampAuthorities"][0]["validFor"] = serde_json::json!({
+        "start":"2025-01-01T00:00:00Z", "end":"2025-12-31T23:59:59Z"
+    });
+    std::fs::write(&issuer.root, expired.to_string()).unwrap();
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
+    let other = common::Fixture::new();
+    let (code, refusal, _) = verify("reevaluate", &shared_flags, other.policy.directory());
+    assert_ne!(code, 0);
+    let refusal = refusal.unwrap();
+    assert!(refusal.get("trusted_at").is_none() && refusal.get("trusted_at_missing").is_none());
 }
 
 /// Run the command in JSON mode and return its exit status, stdout document and
