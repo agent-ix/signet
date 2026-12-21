@@ -36,6 +36,7 @@ pub(in crate::tui) trait Draft {
 enum Value<'a> {
     Text(&'a mut String, fn(&str) -> Option<&'static str>),
     Choice(&'a mut usize, Vec<&'static str>),
+    ReadOnlyChoice(&'static str),
     Fixed(&'static str),
 }
 
@@ -92,6 +93,17 @@ impl Field<'_> {
         }
     }
     #[implements("FR-007-AC-5")]
+    pub(in crate::tui) fn read_only_choice(
+        name: &'static str,
+        value: &'static str,
+        hint: &'static str,
+    ) -> Self {
+        Self {
+            value: Value::ReadOnlyChoice(value),
+            ..Self::fixed(name, value, hint)
+        }
+    }
+    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn check(mut self, validate: fn(&str) -> Option<&'static str>) -> Self {
         if let Value::Text(_, check) = &mut self.value {
             *check = validate;
@@ -126,27 +138,26 @@ impl Field<'_> {
     }
     #[implements("FR-007-AC-6")]
     fn value(&self, active: bool, width: usize) -> String {
-        match &self.value {
-            Value::Fixed(value) => value.to_string(),
-            Value::Choice(index, options) => {
-                let option = options[**index];
-                if option.chars().count() + 4 > width {
-                    format!("‹{option}›")
-                } else {
-                    format!("‹ {option} ›")
-                }
-            }
+        let option = match &self.value {
+            Value::Fixed(value) => return value.to_string(),
+            Value::ReadOnlyChoice(value) => *value,
+            Value::Choice(index, options) => options[**index],
             Value::Text(value, _) => {
                 let shown = safe_text(value);
                 let start =
                     shown.floor_char_boundary(shown.len().saturating_sub(width.saturating_sub(2)));
-                format!(
+                return format!(
                     "{}{}{}",
                     if start > 0 { "…" } else { "" },
                     &shown[start..],
                     if active { "▏" } else { "" }
-                )
+                );
             }
+        };
+        if option.chars().count() + 4 > width {
+            format!("‹{option}›")
+        } else {
+            format!("‹ {option} ›")
         }
     }
 }
@@ -338,25 +349,28 @@ impl Editor {
             );
             let name = field.name;
             let row = format!("{name:label_width$}{gap}{value}");
-            let choice = matches!(field.value, Value::Choice(..));
+            let arrows = match field.value {
+                Value::Choice(..) => {
+                    Some(palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD))
+                }
+                Value::ReadOnlyChoice(_) => Some(palette.label()),
+                _ => None,
+            };
             let lines = row
                 .chars()
                 .collect::<Vec<_>>()
                 .chunks(width - 2)
                 .map(|chunk| {
-                    if !choice {
+                    let Some(style) = arrows else {
                         return Line::raw(chunk.iter().collect::<String>());
-                    }
+                    };
                     let mut line = Line::default();
                     for part in
                         chunk.chunk_by(|a, b| !matches!(a, '‹' | '›') && !matches!(b, '‹' | '›'))
                     {
                         let text = part.iter().collect::<String>();
                         if matches!(part, ['‹'] | ['›']) {
-                            line.push_span(Span::styled(
-                                text,
-                                palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
-                            ));
+                            line.push_span(Span::styled(text, style));
                         } else {
                             line.push_span(Span::raw(text));
                         }
@@ -365,7 +379,7 @@ impl Editor {
                 })
                 .collect::<Vec<_>>();
             let mut item = ListItem::new(lines);
-            if choice && i == self.focus {
+            if arrows.is_some() && i == self.focus {
                 // A list highlight is applied after the spans and would erase the arrows' ink.
                 item = item.style(highlight);
                 highlight = Style::default();
