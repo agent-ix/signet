@@ -18,7 +18,8 @@ use crate::statement::{render, Profile, Purpose};
 use crate::workflow::{self, DEFAULT_LIFETIME_SECONDS};
 use crate::{ErrorLayer, Result};
 
-/// The two public fields of each purpose, and how they make it.
+/// The terminal form creates purposes with two public text fields. Release and
+/// package requests use the typed statement-file CLI.
 type Make = fn(String, String) -> Purpose;
 const PURPOSES: [(&str, &str, &str, Make); 4] = [
     ("EA approval", "Repository", "Record ID", |a, b| {
@@ -63,7 +64,7 @@ struct RequestDraft {
     source: usize,
     local: Option<String>,
     file: String,
-    values: [[String; 2]; 4],
+    values: [[String; 2]; PURPOSES.len()],
     audience: String,
     digest: String,
     seconds: String,

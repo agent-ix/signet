@@ -660,6 +660,7 @@ impl Registration {
         self.recorded_keys(plan).collect()
     }
 
+    #[implements("FR-004-AC-29", "FR-015-AC-6")]
     fn recorded_keys<'a>(
         &'a self,
         plan: &'a EnrollmentPlan,
@@ -701,8 +702,10 @@ impl Registration {
                     let bytes =
                         crate::session::read_bounded(&key.public_key, ErrorLayer::Identity)?;
                     if digest(&bytes) != found.public_key_digest
-                        || crate::identity::signer_line(&self.record.principal, &key.public_key)?
-                            != key.public.allowed_signers_line
+                        || !crate::identity::matches_signer_line(
+                            &crate::identity::signer_line(&self.record.principal, &key.public_key)?,
+                            &key.public.allowed_signers_line,
+                        )
                     {
                         return Err(artifact("native public key changed"));
                     }

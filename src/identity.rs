@@ -19,6 +19,7 @@ const SIGNER_RECORD: &str = "enrollment.json";
 const VERIFIER_RECORD: &str = "trusted-signer.json";
 /// The file the directory's writers lock.
 const LOCK: &str = "lock";
+const LEGACY_NAMESPACES: &str = "git,signet.ea-approval.v2,signet.manual-attestation.v2,signet.relay-instruction.v2,signet.cli-approval.v2,engineering-assurance-second-signature";
 /// The only public key record a native identity may hold.
 const NATIVE_KEY_NAME: &[u8] = b"sk-ecdsa-sha2-nistp256@openssh.com";
 
@@ -42,7 +43,7 @@ pub(crate) fn signer_line(principal: &str, public_key: &Path) -> Result<String> 
     };
     Ok(canonical_line(principal, name, key))
 }
-/// The one form of an allowed-signers line Signet writes and accepts.
+/// The canonical allowed-signers line for newly enrolled keys.
 #[implements("FR-015-AC-6")]
 pub(crate) fn canonical_line(principal: &str, type_name: &str, key: &str) -> String {
     format!(
@@ -51,8 +52,29 @@ pub(crate) fn canonical_line(principal: &str, type_name: &str, key: &str) -> Str
     )
 }
 
+/// Match a freshly derived line to the stored authorization of the same key.
+/// Legacy records keep their original, narrower namespace list.
+#[implements("FR-015-AC-6")]
+pub(crate) fn matches_signer_line(canonical: &str, recorded: &str) -> bool {
+    if canonical == recorded {
+        return true;
+    }
+    let Some((principal, rest)) = canonical.split_once(" namespaces=\"") else {
+        return false;
+    };
+    rest.split_once("\" ").is_some_and(|(_, key)| {
+        recorded == format!("{principal} namespaces=\"{LEGACY_NAMESPACES}\" {key}")
+    })
+}
+
 /// Check each enrolled key against the files it names.
-#[implements("FR-005-AC-3", "FR-004-AC-3", "FR-015-AC-4", "FR-018-AC-6")]
+#[implements(
+    "FR-005-AC-3",
+    "FR-004-AC-3",
+    "FR-015-AC-4",
+    "FR-015-AC-6",
+    "FR-018-AC-6"
+)]
 pub(crate) fn check_identity(enrollment: &Enrollment, tool: &OpenSsh) -> Result<()> {
     let refused = |code, message| Error::new(code, ErrorLayer::Identity, message);
     let missing = || {
@@ -85,8 +107,10 @@ pub(crate) fn check_identity(enrollment: &Enrollment, tool: &OpenSsh) -> Result<
         let (key_type, fingerprint) = tool.observe_public_key(&key.public_key)?;
         if *key_type.get() != key.public.key_type
             || *fingerprint.get() != key.public.fingerprint
-            || signer_line(enrollment.principal(), &key.public_key)?
-                != key.public.allowed_signers_line
+            || !matches_signer_line(
+                &signer_line(enrollment.principal(), &key.public_key)?,
+                &key.public.allowed_signers_line,
+            )
         {
             return Err(refused(
                 ErrorCode::Identity,

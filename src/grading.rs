@@ -277,15 +277,22 @@ pub enum PurposeKind {
     RelayInstruction,
     /// Command approval.
     CliApproval,
+    /// Release artifacts and manifest.
+    Release,
+    /// Exported package and manifest.
+    Package,
 }
 impl PurposeKind {
     /// Stable wire name.
+    #[implements("FR-001-AC-4")]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::EaApproval => "ea_approval",
             Self::ManualAttestation => "manual_attestation",
             Self::RelayInstruction => "relay_instruction",
             Self::CliApproval => "cli_approval",
+            Self::Release => "release",
+            Self::Package => "package",
         }
     }
 }

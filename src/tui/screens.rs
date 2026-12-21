@@ -621,6 +621,24 @@ pub(super) fn request_summary(statement: &Statement) -> Vec<Section> {
             field("Destination", destination),
             field("Instruction", instruction),
         ),
+        Purpose::Release {
+            tag,
+            manifest_digest,
+            ..
+        } => (
+            "Release",
+            field("Tag", tag),
+            field("Manifest digest", manifest_digest),
+        ),
+        Purpose::Package {
+            bundle,
+            manifest_digest,
+            ..
+        } => (
+            "Package",
+            field("Bundle", bundle),
+            field("Manifest digest", manifest_digest),
+        ),
     };
     vec![
         field("Purpose", purpose),

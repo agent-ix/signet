@@ -80,7 +80,7 @@ const INVALID_REQUEST: (ErrorCode, ErrorLayer) = (ErrorCode::Invalid, ErrorLayer
 )]
 fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
     let vectors = vectors();
-    assert_eq!(vectors.statements.len(), 4);
+    assert_eq!(vectors.statements.len(), 6);
     let mut namespaces = BTreeSet::new();
     for vector in &vectors.statements {
         let statement = statement_of(&vector.statement);
@@ -123,7 +123,7 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
         assert!(namespace.ends_with(".v2") && statement::NAMESPACES.contains(&namespace));
         assert!(namespaces.insert(namespace));
     }
-    assert_eq!(namespaces.len(), 4);
+    assert_eq!(namespaces.len(), 6);
     assert_eq!(
         statement::NAMESPACES,
         [
@@ -132,10 +132,127 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
             "signet.manual-attestation.v2",
             "signet.relay-instruction.v2",
             "signet.cli-approval.v2",
+            "signet.release.v2",
+            "signet.package.v2",
             "engineering-assurance-second-signature",
         ]
     );
     assert!(!namespaces.contains("engineering-assurance-second-signature"));
+}
+
+#[test]
+#[trace("FR-001-AC-8")]
+fn release_and_package_require_strict_artifact_fields_and_bind_their_order() {
+    for (index, target) in [(4, "tag"), (5, "bundle")] {
+        let vector = &vectors().statements[index];
+        let original = &vector.statement;
+        let refuse = |document: &Value| {
+            assert_eq!(
+                kind(&Statement::decode(document.to_string().as_bytes()).unwrap_err()),
+                INVALID_REQUEST
+            );
+        };
+        for key in [target, "manifest_digest", "subjects"] {
+            let mut incomplete = original.clone();
+            incomplete["purpose"].as_object_mut().unwrap().remove(key);
+            refuse(&incomplete);
+        }
+        let mut unexpected = original.clone();
+        unexpected["purpose"]["unexpected"] = json!(true);
+        refuse(&unexpected);
+
+        for (field, invalid) in [
+            ("manifest_digest", json!("sha256:abcd")),
+            (
+                "manifest_digest",
+                json!(format!("sha256:{}", "A".repeat(64))),
+            ),
+            ("subjects", json!([])),
+            (
+                "subjects",
+                json!(vec![original["purpose"]["subjects"][0].clone(); 1_025]),
+            ),
+            (target, json!(" leading space")),
+            (target, json!("bad\nname")),
+            (target, json!("a".repeat(257))),
+        ] {
+            let mut malformed = original.clone();
+            malformed["purpose"][field] = invalid;
+            refuse(&malformed);
+        }
+        for (field, invalid) in [
+            ("name", json!("non-ASCII é")),
+            ("digest", json!("sha256:abcd")),
+            ("extra", json!("unexpected")),
+        ] {
+            let mut malformed = original.clone();
+            malformed["purpose"]["subjects"][0][field] = invalid;
+            refuse(&malformed);
+        }
+        let mut duplicate = original.clone();
+        duplicate["purpose"]["subjects"][1]["name"] =
+            duplicate["purpose"]["subjects"][0]["name"].clone();
+        refuse(&duplicate);
+
+        let changed_target = if target == "tag" {
+            "refs/tags/v3"
+        } else {
+            "another.zip"
+        };
+        for (pointer, changed) in [
+            (
+                format!("/statement/purpose/{target}"),
+                json!(changed_target),
+            ),
+            (
+                "/statement/purpose/manifest_digest".into(),
+                json!(statement::digest(b"changed manifest")),
+            ),
+            (
+                "/statement/purpose/subjects/0/name".into(),
+                json!("renamed"),
+            ),
+            (
+                "/statement/purpose/subjects/0/digest".into(),
+                json!(statement::digest(b"changed subject")),
+            ),
+            (
+                "/statement/purpose/subjects".into(),
+                json!([
+                    original["purpose"]["subjects"][1],
+                    original["purpose"]["subjects"][0]
+                ]),
+            ),
+        ] {
+            let mut request: Value = serde_json::from_str(&vector.request_full).unwrap();
+            *request.pointer_mut(&pointer).unwrap() = changed;
+            assert!(Statement::decode(request["statement"].to_string().as_bytes()).is_ok());
+            assert_eq!(
+                kind(&Request::decode(request.to_string().as_bytes()).unwrap_err()),
+                INVALID_REQUEST,
+                "{pointer}"
+            );
+        }
+    }
+    for tag in [
+        "v1",
+        "refs/heads/main",
+        "refs/tags/",
+        "refs/tags/.v1",
+        "refs/tags/a..b",
+        "refs/tags/v1.lock",
+        "refs/tags/a@{1}",
+        "refs/tags/a//b",
+        "refs/tags/v1^{}",
+    ] {
+        let mut statement = vectors().statements[4].statement.clone();
+        statement["purpose"]["tag"] = json!(tag);
+        assert_eq!(
+            kind(&Statement::decode(statement.to_string().as_bytes()).unwrap_err()),
+            INVALID_REQUEST,
+            "{tag}"
+        );
+    }
 }
 
 /// The ML-DSA responses need OpenSSH 10.4 and are verified in the harness.
@@ -600,6 +717,42 @@ fn enrollment_records_are_strict_version_two_and_bound_to_their_signer_lines() {
     keys[0].passphrase_protected = true;
     keys[1].handle = PathBuf::from("relative");
     assert!(Enrollment::new("operator", keys).is_err());
+}
+
+#[test]
+#[trace("FR-015-AC-6")]
+fn earlier_v2_enrollments_keep_the_original_namespace_bytes() {
+    const NEW_NAMESPACES: &str = ",signet.release.v2,signet.package.v2";
+    let current = dual_keys();
+    let earlier: Vec<_> = current
+        .iter()
+        .cloned()
+        .map(|mut key| {
+            key.allowed_signers_line = key.allowed_signers_line.replace(NEW_NAMESPACES, "");
+            key
+        })
+        .collect();
+    let original_lines = earlier
+        .iter()
+        .map(|key| format!("{}\n", key.allowed_signers_line))
+        .collect::<String>();
+    let public = PublicEnrollment::new("operator", earlier.clone()).unwrap();
+    let local = Enrollment::new("operator", earlier.into_iter().map(enrolled).collect()).unwrap();
+    assert_ne!(
+        original_lines.as_bytes(),
+        dual_enrollment().allowed_signers()
+    );
+    let public = PublicEnrollment::decode(&serde_json::to_vec(&public).unwrap()).unwrap();
+    let local: Enrollment =
+        statement::decode(&serde_json::to_vec(&local).unwrap(), ErrorLayer::Policy).unwrap();
+    assert_eq!(local.allowed_signers(), original_lines.as_bytes());
+    assert_eq!(public.allowed_signers(), original_lines.as_bytes());
+
+    let mut partial = current;
+    partial[0].allowed_signers_line = partial[0]
+        .allowed_signers_line
+        .replace(",signet.package.v2", "");
+    assert!(PublicEnrollment::new("operator", partial).is_err());
 }
 
 #[test]

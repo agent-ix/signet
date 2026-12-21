@@ -8,7 +8,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::authenticator::AuthenticatorClass;
-use crate::identity::canonical_line;
+use crate::identity::{canonical_line, matches_signer_line};
 use crate::keys::{self, CompanionRule, KeyChoice, KeyList, KeyRole, KeyType, Keyed, SignerMode};
 use crate::statement::{decode, digest, is_fingerprint, validate_atom, SignerKey};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
@@ -173,8 +173,8 @@ impl Keyed for EnrolledKey {
     }
 }
 
-/// Whether `line` is byte for byte the canonical line of `principal` for a key
-/// of `key_type`: no other option and no comment.
+/// Whether `line` is either exact canonical namespace list for this principal
+/// and key, with no other option or comment.
 #[implements("FR-015-AC-6", "FR-014-AC-2")]
 fn is_canonical_line(principal: &str, key_type: KeyType, line: &str) -> bool {
     let mut fields = line.rsplitn(3, ' ');
@@ -184,7 +184,7 @@ fn is_canonical_line(principal: &str, key_type: KeyType, line: &str) -> bool {
     line.len() <= MAX_LINE
         && key_type.public_names().contains(&type_name)
         && is_canonical_base64(key)
-        && line == canonical_line(principal, type_name, key)
+        && matches_signer_line(&canonical_line(principal, type_name, key), line)
 }
 /// Whether `text` is padded base64 that decoding and encoding again leaves
 /// unchanged.

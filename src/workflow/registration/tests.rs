@@ -209,6 +209,39 @@ fn recovery_joins_only_complete_unmodified_seals_to_attempts() {
 }
 
 #[test]
+#[trace("FR-015-AC-6", "FR-004-AC-29")]
+fn registration_resumes_a_legacy_seal_without_expanding_its_authority() {
+    let mut fixture = fixture();
+    let choice = arm(&mut fixture.session, true);
+    let (mut seal, public) = seal(&fixture.session, choice);
+    let legacy = seal
+        .public
+        .allowed_signers_line
+        .replace(",signet.release.v2,signet.package.v2", "");
+    assert_ne!(legacy, seal.public.allowed_signers_line);
+    seal.public.allowed_signers_line.clone_from(&legacy);
+    let id = fixture.session.record.id;
+    fixture
+        .session
+        .commit_seal(choice, &seal, b"encrypted fixture", &public)
+        .unwrap();
+    drop(fixture.session);
+
+    let mut session = Registration::open(&fixture.home, id).unwrap();
+    session.reconcile(&fixture.tool).unwrap();
+    assert_eq!(session.summary().unwrap().phase, Phase::ReadyToPublish);
+    assert_eq!(
+        session
+            .enrollment()
+            .unwrap()
+            .primary()
+            .public
+            .allowed_signers_line,
+        legacy
+    );
+}
+
+#[test]
 #[trace("FR-004-AC-29")]
 fn every_interrupted_role_write_preserves_the_single_commit_point() {
     for failure in 0..=8 {

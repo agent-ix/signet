@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::{artifact, invalid};
 use crate::{
     enrollment::{EnrolledKey, EnrollmentPlan, KeyRequest, PublicKey},
-    identity::canonical_line,
+    identity::{canonical_line, matches_signer_line},
     keys::{KeyChoice, KeyRole, SignerMode},
     registration::{ScopeBinding, WorkerPhase},
     session::{integrated::FileIdentity, NativeReference, Provenance, PublicationIntent, StepKey},
@@ -222,7 +222,7 @@ impl Attempt {
 }
 
 impl Seal {
-    #[implements("FR-004-AC-29")]
+    #[implements("FR-004-AC-29", "FR-015-AC-6")]
     pub(super) fn read_key(
         &self,
         record: &Record,
@@ -238,11 +238,23 @@ impl Seal {
             || self.worker != record.worker
             || self.private_digest != digest(private)
             || self.public_digest != digest(public)
-            || self.public != public_facts(&record.principal, choice, public)?
         {
             return Err(artifact(
                 "sealed registration key differs from its operation",
             ));
+        }
+        let mut observed = public_facts(&record.principal, choice, public)?;
+        if !matches_signer_line(
+            &observed.allowed_signers_line,
+            &self.public.allowed_signers_line,
+        ) {
+            return Err(artifact("sealed registration signer line changed"));
+        }
+        observed
+            .allowed_signers_line
+            .clone_from(&self.public.allowed_signers_line);
+        if self.public != observed {
+            return Err(artifact("sealed registration public key changed"));
         }
         Ok(EnrolledKey {
             public: self.public.clone(),

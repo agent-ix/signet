@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Strict shared wire types and deterministic rendering (FR-001, FR-002).
+use std::collections::BTreeSet;
+
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
@@ -17,17 +19,31 @@ pub const MAX_INPUT: usize = 1_048_576;
 pub const MAX_SIGNATURE: usize = 65_536;
 /// Version of the statement, request, response and renderers.
 pub const PROTOCOL_VERSION: u32 = 2;
+/// Most named artifacts one release or package may bind.
+pub const MAX_SUBJECTS: usize = 1_024;
 /// Every namespace the allowed-signers line of an enrolled key permits. Signet
-/// signs Requests only in the four purpose namespaces; the last entry is for the
+/// signs Requests only in the six purpose namespaces; the last entry is for the
 /// Engineering Assurance second signature.
-pub const NAMESPACES: [&str; 6] = [
+pub const NAMESPACES: [&str; 8] = [
     "git",
     "signet.ea-approval.v2",
     "signet.manual-attestation.v2",
     "signet.relay-instruction.v2",
     "signet.cli-approval.v2",
+    "signet.release.v2",
+    "signet.package.v2",
     "engineering-assurance-second-signature",
 ];
+
+/// Exact consumer-supplied identity of one release artifact or bundle member.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactSubject {
+    /// Literal name displayed to the signer.
+    pub name: String,
+    /// SHA-256 digest of the exact bytes of this subject.
+    pub digest: String,
+}
 
 /// Semantic fields for one signing purpose. Display text is derived from these.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -61,26 +77,49 @@ pub enum Purpose {
         /// Directory where it may run.
         working_directory: String,
     },
+    /// One Git release and the subjects covered by its manifest.
+    Release {
+        /// Literal full ref under `refs/tags/`.
+        tag: String,
+        /// SHA-256 digest of the release manifest.
+        manifest_digest: String,
+        /// Named artifacts in the order supplied by the caller.
+        subjects: Vec<ArtifactSubject>,
+    },
+    /// One exported package and the subjects covered by its manifest.
+    Package {
+        /// Literal bundle identifier.
+        bundle: String,
+        /// SHA-256 digest of the package manifest.
+        manifest_digest: String,
+        /// Named bundle members in the order supplied by the caller.
+        subjects: Vec<ArtifactSubject>,
+    },
 }
 impl Purpose {
     /// Distinct standalone SSHSIG namespace.
     #[implements("FR-001-AC-3")]
     pub const fn namespace(&self) -> &'static str {
-        let [_git, ea, manual, relay, cli, _second_signature] = NAMESPACES;
+        let [_git, ea, manual, relay, cli, release, package, _second_signature] = NAMESPACES;
         match self {
             Self::EaApproval { .. } => ea,
             Self::ManualAttestation { .. } => manual,
             Self::RelayInstruction { .. } => relay,
             Self::CliApproval { .. } => cli,
+            Self::Release { .. } => release,
+            Self::Package { .. } => package,
         }
     }
     /// The kind a verifier policy selects a rule by.
+    #[implements("FR-016-AC-5")]
     pub const fn kind(&self) -> PurposeKind {
         match self {
             Self::EaApproval { .. } => PurposeKind::EaApproval,
             Self::ManualAttestation { .. } => PurposeKind::ManualAttestation,
             Self::RelayInstruction { .. } => PurposeKind::RelayInstruction,
             Self::CliApproval { .. } => PurposeKind::CliApproval,
+            Self::Release { .. } => PurposeKind::Release,
+            Self::Package { .. } => PurposeKind::Package,
         }
     }
     /// Whether acceptance consumes a nonce.
@@ -91,6 +130,7 @@ impl Purpose {
         )
     }
     /// Action word, then the two field labels and values, in display order.
+    #[implements("FR-001-AC-4")]
     fn parts(&self) -> (&'static str, &'static str, &str, &'static str, &str) {
         match self {
             Self::EaApproval {
@@ -115,8 +155,79 @@ impl Purpose {
                 command,
                 working_directory,
             } => ("Run", "Command", command, "Directory", working_directory),
+            Self::Release {
+                tag,
+                manifest_digest,
+                ..
+            } => ("Release", "Tag", tag, "Manifest digest", manifest_digest),
+            Self::Package {
+                bundle,
+                manifest_digest,
+                ..
+            } => (
+                "Package",
+                "Bundle",
+                bundle,
+                "Manifest digest",
+                manifest_digest,
+            ),
         }
     }
+
+    #[implements("FR-001-AC-4", "FR-001-AC-8")]
+    fn artifact_fields(&self) -> Option<(&str, &[ArtifactSubject])> {
+        match self {
+            Self::Release {
+                manifest_digest,
+                subjects,
+                ..
+            }
+            | Self::Package {
+                manifest_digest,
+                subjects,
+                ..
+            } => Some((manifest_digest, subjects)),
+            _ => None,
+        }
+    }
+
+    #[implements("FR-001-AC-8")]
+    fn check_artifacts(&self) -> Result<()> {
+        let invalid = |message| Error::new(ErrorCode::Invalid, ErrorLayer::Request, message);
+        if matches!(self, Self::Release { tag, .. } if !is_full_tag_ref(tag)) {
+            return Err(invalid("release requires a literal ref under refs/tags/"));
+        }
+        let Some((manifest, subjects)) = self.artifact_fields() else {
+            return Ok(());
+        };
+        if !is_digest(manifest) {
+            return Err(invalid("invalid manifest digest"));
+        }
+        if !(1..=MAX_SUBJECTS).contains(&subjects.len()) {
+            return Err(invalid("artifact subject count outside 1..1024"));
+        }
+        let mut names = BTreeSet::new();
+        for subject in subjects {
+            validate_text(&subject.name)?;
+            if !is_digest(&subject.digest) || !names.insert(&subject.name) {
+                return Err(invalid("invalid subject digest or repeated subject name"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[implements("FR-001-AC-8")]
+fn is_full_tag_ref(tag: &str) -> bool {
+    tag.strip_prefix("refs/tags/").is_some_and(|name| {
+        !name.ends_with('.')
+            && !name.contains("..")
+            && !name.contains("@{")
+            && !name.bytes().any(|byte| b" ~^:?*[\\".contains(&byte))
+            && name
+                .split('/')
+                .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+    })
 }
 
 /// One key a statement asks to sign, as the requester read it from the
@@ -170,7 +281,7 @@ pub struct StatementFields {
 pub struct Statement(StatementFields);
 impl TryFrom<StatementFields> for Statement {
     type Error = Error;
-    #[implements("FR-001-AC-1", "FR-002-AC-1")]
+    #[implements("FR-001-AC-1", "FR-001-AC-8", "FR-002-AC-1")]
     fn try_from(fields: StatementFields) -> Result<Self> {
         let invalid = |message| Error::new(ErrorCode::Invalid, ErrorLayer::Request, message);
         if fields.version != PROTOCOL_VERSION {
@@ -194,6 +305,7 @@ impl TryFrom<StatementFields> for Statement {
         let (_, _, first, _, second) = fields.purpose.parts();
         validate_text(first)?;
         validate_text(second)?;
+        fields.purpose.check_artifacts()?;
         if fields.purpose.single_use() && (fields.nonce.is_none() || fields.expires_at.is_none()) {
             return Err(Error::new(
                 ErrorCode::Policy,
@@ -436,8 +548,24 @@ pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
     let fields = statement.fields();
     let (action, first_label, first, second_label, second) = fields.purpose.parts();
     let kind = fields.purpose.kind().as_str();
+    let quote =
+        |value: &str| serde_json::to_string(value).map_err(Error::json_at(ErrorLayer::Request));
     match profile {
         Profile::FullV2 => {
+            let subjects = fields
+                .purpose
+                .artifact_fields()
+                .map_or(&[][..], |(_, subjects)| subjects);
+            let artifacts = subjects
+                .iter()
+                .map(|subject| {
+                    Ok(format!(
+                        "Artifact: {} {}\n",
+                        quote(&subject.name)?,
+                        subject.digest
+                    ))
+                })
+                .collect::<Result<String>>()?;
             let signers = fields
                 .signers
                 .iter()
@@ -451,16 +579,13 @@ pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
                 })
                 .collect::<Result<String>>()?;
             Ok(format!(
-                "SIGNET / v2\nPurpose: {kind}\nAction: {action}\n{first_label}: {first}\n{second_label}: {second}\nAudience: {}\nPrincipal: {}\n{signers}Subject: {}\nRequest: {}\nNonce: {}\nIssued: {}\nExpires: {}\n",
+                "SIGNET / v2\nPurpose: {kind}\nAction: {action}\n{first_label}: {first}\n{second_label}: {second}\n{artifacts}Audience: {}\nPrincipal: {}\n{signers}Subject: {}\nRequest: {}\nNonce: {}\nIssued: {}\nExpires: {}\n",
                 fields.audience, fields.principal, fields.subject_digest, fields.request_id,
                 fields.nonce.as_deref().unwrap_or("none"), fields.issued_at,
                 fields.expires_at.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
             ))
         }
         Profile::Summary64V2 => {
-            let quote = |value: &str| {
-                serde_json::to_string(value).map_err(Error::json_at(ErrorLayer::Request))
-            };
             let (first, second) = (quote(first)?, quote(second)?);
             let target = match fields.purpose {
                 Purpose::EaApproval { .. } | Purpose::ManualAttestation { .. } => {
@@ -468,6 +593,7 @@ pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
                 }
                 Purpose::RelayInstruction { .. } => format!("{second} on {first}"),
                 Purpose::CliApproval { .. } => format!("{first} in {second}"),
+                Purpose::Release { .. } | Purpose::Package { .. } => first,
             };
             let hash = digest(&canonical(statement)?);
             let code = hash.get(7..15).ok_or_else(|| {
