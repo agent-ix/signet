@@ -26,12 +26,15 @@ Signet captures one regular trust file of at most 1 MiB with one to 32 TSA
 authority chains. An invalid trust file refuses with `invalid` at the `policy`
 layer before nonce consumption.
 
-The DER RFC 3161 TimeStampResp file is bounded to 64 KiB. Its imprint covers
+The regular DER RFC 3161 TimeStampResp file is bounded to 64 KiB. Its imprint covers
 the exact Response file bytes used to decode the signature set, including every
 signature and the original JSON formatting. Signet delegates imprint, CMS,
 certificate chain and time-window verification to `sigstore_tsa::verify_timestamp_for_authority`
 using only the configured authorities. Signet performs this verification
 offline and requires a complete DER `TimeStampResp` with a status and token.
+The verifier supports ECDSA P-256 and P-384 CMS signer keys for the TSA leaf.
+A proof using an unsupported TSA signer key, such as RSA, yields
+`rfc3161_unverified` under a structurally valid trust configuration.
 The TSA certificate and authority validity are checked at the signed `genTime`
 regardless of the current clock or later certificate expiration. This instant
 attests that the exact set existed by then. The receiver may
@@ -61,8 +64,9 @@ decisions. The Request, Response and signed bytes retain their existing form.
 | FR-017-AC-7 | A Response approved and accepted earlier, re-evaluated after the receiver adopts a stricter rule, grades under that rule: an ed25519_sk set accepted under the default rule grades below_policy under minimum tier classical_384, and post_quantum_missing under a rule requiring post-quantum. | Test |
 | FR-017-AC-8 | Before any verification command, each enrolled role's key type is checked against the selected tool as FR-003-AC-12 states; a role whose key type the tool does not recognize refuses the whole verification with code unavailable and layer tool. | Test |
 | FR-017-AC-9 | A dual set with both signatures valid, trusted, type-matching and the primary's flags present grades approved under the default rule with tier post_quantum_dual; the same set with the companion missing grades incomplete, with the companion corrupted grades invalid_signature, and with the primary missing its required flag grades presence_missing. None of these is approved or consumes a nonce. | Test |
-| FR-017-AC-10 | `verify` and `reevaluate` with an approved Response and a genuine RFC 3161 proof report the authenticated UTC second, the `rfc3161` source and the SHA-256 digests of the proof and configured root. Re-serializing the equivalent Response, substituting a proof for a different artifact, supplying a bare CMS token or using a root that does not authorize the authority produces `rfc3161_unverified` without changing the grade. An absent proof yields `rfc3161_missing`. A refused signature set has no timestamp fields. | Test |
-| FR-017-AC-11 | Each timestamp flag requires the other. An invalid trust file is refused before `verify` consumes the nonce. The receiver clock and single-use policy continue to determine acceptance with timestamp evidence enabled. | Test |
+| FR-017-AC-10 | `verify` and `reevaluate` with an approved Response and a genuine RFC 3161 proof report the UTC second of the signed `genTime`, the `rfc3161` source and the SHA-256 digests of the proof and configured root. A proof remains valid after its configured authority window ends if that window includes `genTime`. Re-serializing the equivalent Response, substituting a proof for a different artifact, supplying a bare CMS token or using a root that does not authorize the authority produces `rfc3161_unverified` without changing the grade. An absent proof yields `rfc3161_missing`. A refused signature set has no timestamp fields. | Test |
+| FR-017-AC-11 | Each timestamp flag requires the other. An invalid trust file is refused before `verify` consumes the nonce. A valid proof with `genTime` inside the Response's approval window can still be reported by `reevaluate` after that window closes on the receiver clock. `verify` refuses with `policy` at `request` and consumes no nonce. A replay is still refused with timestamp evidence enabled. | Test |
+| FR-017-AC-12 | A regular trust file of exactly 1 MiB with 32 valid authority chains and a valid regular response of exactly 64 KiB both verify. A trust file one byte over 1 MiB, with 33 authority chains or with a non-regular file input refuses as `invalid` at `policy`. A response one byte over 64 KiB or with a non-regular file input gives `rfc3161_unverified` and preserves the approved grade. | Test |
 
 ## Dependencies
 

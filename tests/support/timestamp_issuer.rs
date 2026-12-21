@@ -9,6 +9,10 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
+use x509_cert::der::{
+    asn1::{Any, AnyRef, Utf8StringRef},
+    DateTime, Decode, Encode, Reader, Tag,
+};
 
 pub(crate) struct Issuer {
     pub(crate) root: PathBuf,
@@ -96,28 +100,7 @@ impl Issuer {
             "-out",
             "tsa.crt",
         ]);
-        run(&[
-            "ts",
-            "-query",
-            "-sha256",
-            "-cert",
-            "-data",
-            artifact.to_str().unwrap(),
-            "-out",
-            "input.tsq",
-        ]);
-        run(&[
-            "ts",
-            "-reply",
-            "-config",
-            "issuer.cnf",
-            "-section",
-            "signet_tsa",
-            "-queryfile",
-            "input.tsq",
-            "-out",
-            "proof.tsr",
-        ]);
+        issue(directory, artifact);
         let root = directory.join("trusted-root.json");
         let proof = directory.join("proof.tsr");
         let proof_bytes = fs::read(&proof).unwrap();
@@ -140,6 +123,83 @@ impl Issuer {
         }
     }
 
+    pub(crate) fn issue(&self, artifact: &Path) {
+        issue(self.proof.parent().unwrap(), artifact)
+    }
+
+    /// Read the retained response with OpenSSL, independently of Signet and Sigstore.
+    pub(crate) fn generation_time(&self) -> DateTime {
+        let output = openssl(
+            self.proof.parent().unwrap(),
+            &["ts", "-reply", "-in", "proof.tsr", "-text"],
+        );
+        let text = std::str::from_utf8(&output).unwrap();
+        let timestamp = text
+            .lines()
+            .find_map(|line| line.strip_prefix("Time stamp:"))
+            .unwrap();
+        let fields: Vec<_> = timestamp.split_ascii_whitespace().collect();
+        let [month, day, time, year, "GMT"] = fields.as_slice() else {
+            panic!("unexpected OpenSSL genTime: {timestamp}");
+        };
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ]
+        .iter()
+        .position(|value| value == month)
+        .unwrap()
+            + 1;
+        let numbers: Vec<_> = time
+            .split(':')
+            .map(|part| part.parse::<u8>().unwrap())
+            .collect();
+        let [hour, minute, second] = numbers.as_slice() else {
+            panic!("unexpected OpenSSL genTime clock: {time}");
+        };
+        DateTime::new(
+            year.parse().unwrap(),
+            u8::try_from(month).unwrap(),
+            day.parse().unwrap(),
+            *hour,
+            *minute,
+            *second,
+        )
+        .unwrap()
+    }
+
+    /// Produce a full response of the requested size using optional status text.
+    /// The signed token is copied verbatim from the fixture response.
+    pub(crate) fn proof_of_size(&self, size: usize) -> Vec<u8> {
+        let token = AnyRef::from_der(&self.proof_bytes)
+            .unwrap()
+            .sequence(|reader| {
+                let _: AnyRef<'_> = reader.decode()?;
+                reader.decode::<AnyRef<'_>>()
+            })
+            .unwrap()
+            .to_der()
+            .unwrap();
+        let encode = |count| {
+            let text = "x".repeat(count);
+            let message = Utf8StringRef::new(&text).unwrap().to_der().unwrap();
+            let mut status = 0u8.to_der().unwrap();
+            status.extend(sequence(message));
+            let mut body = sequence(status);
+            body.extend(&token);
+            sequence(body)
+        };
+        let mut count = size - token.len();
+        // Crossing a DER length boundary changes the envelope's own size.
+        for _ in 0..3 {
+            let encoded = encode(count);
+            if encoded.len() == size {
+                return encoded;
+            }
+            count = size - (encoded.len() - count);
+        }
+        panic!("could not construct a {size}-byte timestamp response");
+    }
+
     pub(crate) fn write_bare_token(&self) {
         let directory = self.proof.parent().unwrap();
         openssl(
@@ -158,9 +218,45 @@ impl Issuer {
     }
 }
 
+fn sequence(content: Vec<u8>) -> Vec<u8> {
+    Any::new(Tag::Sequence, content).unwrap().to_der().unwrap()
+}
+
+fn issue(directory: &Path, artifact: &Path) {
+    openssl(
+        directory,
+        &[
+            "ts",
+            "-query",
+            "-sha256",
+            "-cert",
+            "-data",
+            artifact.to_str().unwrap(),
+            "-out",
+            "input.tsq",
+        ],
+    );
+    openssl(
+        directory,
+        &[
+            "ts",
+            "-reply",
+            "-config",
+            "issuer.cnf",
+            "-section",
+            "signet_tsa",
+            "-queryfile",
+            "input.tsq",
+            "-out",
+            "proof.tsr",
+        ],
+    );
+}
+
 fn openssl(directory: &Path, args: &[&str]) -> Vec<u8> {
     let result = Command::new("openssl")
         .current_dir(directory)
+        .env("LC_ALL", "C")
         .env("OPENSSL_CONF", directory.join("issuer.cnf"))
         .args(args)
         .output()

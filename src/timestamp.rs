@@ -42,7 +42,7 @@ pub struct TimestampTrust {
 
 impl TimestampTrust {
     /// Capture a local trust file independently of the received proof.
-    #[implements("FR-017-AC-11")]
+    #[implements("FR-017-AC-11", "FR-017-AC-12")]
     pub fn read(path: &Path) -> Result<Self, InvalidTimestampTrust> {
         let bytes = read_file(path, ROOT_LIMIT).map_err(|_| InvalidTimestampTrust)?;
         let json = std::str::from_utf8(&bytes).map_err(|_| InvalidTimestampTrust)?;
@@ -96,7 +96,7 @@ impl TimestampTrust {
     }
 
     /// Verify the response against the exact artifact bytes supplied by the caller.
-    #[implements("FR-017-AC-10")]
+    #[implements("FR-017-AC-10", "FR-017-AC-12")]
     pub fn verify(&self, path: &Path, artifact: &[u8]) -> TimestampEvidence {
         let bytes = match read_file(path, PROOF_LIMIT) {
             Ok(bytes) => bytes,

@@ -356,6 +356,10 @@ fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
     let response = home.join("signed.json");
     std::fs::write(&response, &exact_bytes).unwrap();
     let issuer = timestamp_issuer::Issuer::new(home, &response);
+    let generation = issuer.generation_time();
+    let time = generation.to_string();
+    // Observe a later second so a retained authority ending at genTime has expired.
+    wait_for_receiver_clock(generation.unix_duration().as_secs() + 1);
     let verify = |operation, flags: &[&str], policy: &Path| {
         let mut args = vec![
             "--policy",
@@ -392,8 +396,7 @@ fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
     let (code, verdict, diagnostic) = verify("verify", &shared_flags, policy);
     assert_eq!((code, diagnostic), (0, None));
     let verdict = verdict.unwrap();
-    let time = verdict["trusted_at"].as_str().unwrap();
-    assert!(time.ends_with('Z') && time.len() == 20);
+    assert_eq!(verdict["trusted_at"], time);
     assert_eq!(verdict["accepted"], true);
     assert_eq!(verdict["trusted_at_source"], "rfc3161");
     assert_eq!(
@@ -415,6 +418,15 @@ fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
         verdict
     };
     assert_eq!(again()["trusted_at"], time);
+    let mut archived: Value = serde_json::from_slice(&root_bytes).unwrap();
+    archived["timestampAuthorities"][0]["validFor"] = serde_json::json!({"start":time, "end":time});
+    std::fs::write(&issuer.root, archived.to_string()).unwrap();
+    assert_eq!(
+        again()["trusted_at"],
+        time,
+        "retained authority now expired"
+    );
+    std::fs::write(&issuer.root, &root_bytes).unwrap();
     std::fs::write(&response, serde_json::to_vec_pretty(&signed).unwrap()).unwrap();
     assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
     std::fs::write(&response, &exact_bytes).unwrap();
@@ -422,10 +434,19 @@ fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
     assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
     std::fs::remove_file(&issuer.proof).unwrap();
     assert_eq!(again()["trusted_at_missing"], "rfc3161_missing");
+    let different_artifact = home.join("different-artifact.txt");
+    std::fs::write(&different_artifact, b"a separate timestamp subject").unwrap();
+    issuer.issue(&different_artifact);
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
     std::fs::write(&issuer.proof, &issuer.proof_bytes).unwrap();
+    let other_issuer = tempfile::tempdir().unwrap();
+    let independent = timestamp_issuer::Issuer::new(other_issuer.path(), &response);
+    assert_ne!(std::fs::read(&independent.root).unwrap(), root_bytes);
+    std::fs::copy(&independent.root, &issuer.root).unwrap();
+    assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
     let mut expired: Value = serde_json::from_slice(&root_bytes).unwrap();
     expired["timestampAuthorities"][0]["validFor"] = serde_json::json!({
-        "start":"2025-01-01T00:00:00Z", "end":"2025-12-31T23:59:59Z"
+        "start":"1970-01-01T00:00:00Z", "end":"1970-01-01T00:00:00Z"
     });
     std::fs::write(&issuer.root, expired.to_string()).unwrap();
     assert_eq!(again()["trusted_at_missing"], "rfc3161_unverified");
@@ -434,6 +455,147 @@ fn detached_timestamp_reports_the_exact_response_without_changing_replay() {
     assert_ne!(code, 0);
     let refusal = refusal.unwrap();
     assert!(refusal.get("trusted_at").is_none() && refusal.get("trusted_at_missing").is_none());
+}
+
+#[test]
+#[trace("FR-017-AC-11", "FR-002-AC-1")]
+fn a_verified_timestamp_cannot_reopen_the_receiver_window() {
+    use ix_signet::statement::{Statement, StatementFields};
+    let fixture = common::Fixture::new();
+    let home = fixture.directory.path();
+    let now = common::now();
+    let issued_at = now - 60;
+    let expires_at = now + 5;
+    let statement = Statement::try_from(StatementFields {
+        issued_at,
+        expires_at: Some(expires_at),
+        ..fixture.fields()
+    })
+    .unwrap();
+    let mut session = fixture.import(statement).unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let signed = ix_signet::workflow::response(&session).unwrap();
+    let response = home.join("expired.json");
+    std::fs::write(&response, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let issuer = timestamp_issuer::Issuer::new(home, &response);
+    let generation = issuer.generation_time();
+    let generation_second = generation.unix_duration().as_secs();
+    assert!(
+        issued_at < generation_second && generation_second < expires_at,
+        "fixture genTime {generation} must be inside the original request window"
+    );
+    wait_for_receiver_clock(expires_at);
+    let check =
+        |operation| timestamp_answer(&fixture, operation, &response, &issuer.proof, &issuer.root);
+
+    let (code, verdict, diagnostic) = check("reevaluate");
+    assert_eq!((code, diagnostic), (0, None));
+    let verdict = verdict.unwrap();
+    assert_eq!(verdict["grade"], "approved");
+    assert_eq!(verdict["window_open"], false);
+    assert_eq!(verdict["trusted_at"], generation.to_string());
+    let (code, verdict, diagnostic) = check("verify");
+    assert_ne!(code, 0);
+    assert!(verdict.is_none());
+    assert_eq!(named(&diagnostic), pair("policy", "request"));
+    assert!(!home.join("replay/nonces.json").exists());
+}
+
+fn wait_for_receiver_clock(second: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while common::now() < second {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fixture clock did not reach {second}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[trace("FR-017-AC-12")]
+fn timestamp_bounds_distinguish_policy_refusal_from_unverified_evidence() {
+    let fixture = common::Fixture::new();
+    let home = fixture.directory.path();
+    let response = home.join("signed.json");
+    let signed = ix_signet::workflow::response(&fixture.signed()).unwrap();
+    std::fs::write(&response, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let issuer = timestamp_issuer::Issuer::new(home, &response);
+    let check = |proof: &Path, root: &Path| {
+        timestamp_answer(&fixture, "reevaluate", &response, proof, root)
+    };
+    let mut trust: Value = serde_json::from_slice(&std::fs::read(&issuer.root).unwrap()).unwrap();
+    let authority = trust["timestampAuthorities"][0].clone();
+    trust["timestampAuthorities"] = Value::Array(vec![authority.clone(); 32]);
+    let mut at_limit = serde_json::to_vec(&trust).unwrap();
+    assert!(at_limit.len() < 1024 * 1024);
+    at_limit.resize(1024 * 1024, b' ');
+    std::fs::write(&issuer.root, &at_limit).unwrap();
+    let proof_at_limit = issuer.proof_of_size(64 * 1024);
+    std::fs::write(&issuer.proof, &proof_at_limit).unwrap();
+    let (code, verdict, diagnostic) = check(&issuer.proof, &issuer.root);
+    assert_eq!((code, diagnostic), (0, None));
+    let verdict = verdict.unwrap();
+    assert_eq!(verdict["grade"], "approved");
+    assert_eq!(verdict["trusted_at_source"], "rfc3161");
+    assert_eq!(
+        verdict["timestamp_response_sha256"],
+        ix_signet::statement::digest(&proof_at_limit)
+    );
+
+    std::fs::write(&issuer.proof, issuer.proof_of_size(64 * 1024 + 1)).unwrap();
+    for proof in [issuer.proof.as_path(), home] {
+        let (code, verdict, diagnostic) = check(proof, &issuer.root);
+        assert_eq!((code, diagnostic), (0, None));
+        let verdict = verdict.unwrap();
+        assert_eq!(verdict["grade"], "approved");
+        assert_eq!(verdict["trusted_at_missing"], "rfc3161_unverified");
+    }
+
+    std::fs::write(&issuer.proof, &proof_at_limit).unwrap();
+    at_limit.push(b' ');
+    trust["timestampAuthorities"]
+        .as_array_mut()
+        .unwrap()
+        .push(authority);
+    let too_many = serde_json::to_vec(&trust).unwrap();
+    assert!(too_many.len() < 1024 * 1024);
+    for (bytes, path) in [
+        (at_limit, issuer.root.as_path()),
+        (too_many, issuer.root.as_path()),
+        (Vec::new(), home),
+    ] {
+        std::fs::write(&issuer.root, bytes).unwrap();
+        let (code, verdict, diagnostic) = check(&issuer.proof, path);
+        assert_ne!(code, 0);
+        assert!(verdict.is_none());
+        assert_eq!(named(&diagnostic), pair("invalid", "policy"));
+    }
+}
+
+fn timestamp_answer(
+    fixture: &common::Fixture,
+    operation: &str,
+    response: &Path,
+    proof: &Path,
+    trust: &Path,
+) -> (i32, Option<Value>, Option<Value>) {
+    answered(
+        fixture.directory.path(),
+        &[
+            "--policy",
+            text(fixture.policy.directory()),
+            operation,
+            "--response",
+            text(response),
+            "--audience",
+            "local",
+            "--timestamp-response",
+            text(proof),
+            "--timestamp-trusted-root",
+            text(trust),
+        ],
+    )
 }
 
 /// Run the command in JSON mode and return its exit status, stdout document and
