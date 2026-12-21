@@ -524,6 +524,15 @@ fn section_lines(
             }
             Section::Status { label, value, tone } => {
                 let (glyph, style) = palette.tone(*tone);
+                if quiet_positive && *tone == Tone::Positive && label.is_empty() {
+                    // Standalone status starts in the same column as the key names.
+                    lines.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(glyph, style),
+                        Span::styled(format!(" {}", safe_text(value)), palette.label()),
+                    ]));
+                    continue;
+                }
                 let start = lines.len();
                 row_lines(&mut lines, label, value, glyph, style, label_width);
                 for line in &mut lines[start..] {
@@ -739,25 +748,14 @@ fn draw_choices(
     );
 }
 #[implements("FR-007-AC-5")]
-fn title_line(title: &str, width: u16, palette: &Palette) -> Line<'static> {
-    let room = usize::from(width).saturating_sub(Line::raw(title).width());
-    let mut line = Line::default();
-    if room >= 20 {
-        line.push_span(Span::styled(" 🪐 ", palette.ink(Color::Indexed(117))));
-    }
-    let (brand, divider) = match room {
-        20.. => ("S I G N E T", "  /  "),
-        17.. => (" S I G N E T", "  /  "),
-        10.. => (" SIGNET", " / "),
-        _ => return Line::styled(format!(" {title}"), palette.heading()),
-    };
-    line.push_span(Span::styled(
-        brand,
-        palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
-    ));
-    line.push_span(Span::styled(divider, palette.label()));
-    line.push_span(Span::styled(title.to_owned(), palette.heading()));
-    line
+fn wordmark(palette: &Palette) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(" ⊖ ", palette.ink(Color::Indexed(117))),
+        Span::styled(
+            "S I G N E T",
+            palette.ink(Color::Indexed(75)).add_modifier(Modifier::BOLD),
+        ),
+    ])
 }
 
 /// Render all workflow screens through one backend-independent palette and layout.
@@ -802,11 +800,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
         app.screen.sections.as_slice(),
     ) {
         let title = safe_text(&app.screen.title);
-        let heading = title_line(&title, area.width, &palette);
         frame.render_widget(
-            Paragraph::new(heading)
-                .style(palette.heading())
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(vec![
+                wordmark(&palette),
+                Line::styled(format!(" {title}"), palette.heading()),
+            ]),
             regions[0],
         );
         let list = regions[1].inner(ratatui::layout::Margin::new(1, 0));
@@ -824,20 +822,25 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     } else {
         ""
     };
-    let header = title_line(
-        &format!("{}{suffix}", app.screen.kind.label()),
-        area.width,
-        &palette,
-    );
+    let action = app.label(app.selected);
+    let context = if app.screen.kind == ScreenKind::Overview {
+        if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
+            Line::styled(format!(" › {action}"), palette.heading())
+        } else {
+            Line::styled(format!("   {action}"), palette.label())
+        }
+    } else {
+        let mut stage = Line::styled(
+            format!(" {}{suffix}", app.screen.kind.label()),
+            palette.heading(),
+        );
+        if stage.width() + 3 + action.len() <= usize::from(area.width) {
+            stage.push_span(Span::styled(format!("   {action}"), palette.label()));
+        }
+        stage
+    };
     frame.render_widget(
-        Paragraph::new(vec![
-            header,
-            if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
-                Line::styled(format!(" › {}", app.label(app.selected)), palette.heading())
-            } else {
-                Line::styled(format!("   {}", app.label(app.selected)), palette.label())
-            },
-        ]),
+        Paragraph::new(vec![wordmark(&palette), context]),
         regions[0],
     );
     let progress = app
