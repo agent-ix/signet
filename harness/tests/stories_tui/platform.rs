@@ -119,10 +119,9 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     };
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
-    let secondary = row(&screen, &["Secondary key", "mldsa44-ed25519"]);
+    let secondary = row(&screen, &["Secondary key", "‹ mldsa44-ed25519 ›"]);
     assert!(row(&screen, &["Signing method"]) < secondary);
     assert!(secondary < row(&screen, &["Signer name"]));
-    row(&screen, &["Secondary key", "post-quantum"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
     // Check each direction on its own. Returning to the name field ensures
@@ -131,7 +130,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     for arrow in [RIGHT, "\x1b[D"] {
         view.step("› Secondary key", &format!("{arrow}{ENTER}"));
         let name = view.see("› Signer name");
-        row(&name, &["Secondary key", "post-quantum"]);
+        row(&name, &["Secondary key", "‹ mldsa44-ed25519 ›"]);
         row(&name, &["Companion", "mldsa44-ed25519"]);
         if arrow == RIGHT {
             view.send("\x1b[A");
@@ -858,7 +857,7 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
             assert!(last.contains("Windows Hello declaration"), "{last}");
             assert!(last.contains("never in OpenSSH"), "{last}");
         }
-        row(&last, &["Secondary key", "post-quantum"]);
+        row(&last, &["Secondary key", "‹ mldsa44-ed25519 ›"]);
         assert_eq!(last.contains("CTK reference"), native);
         assert!(!last.contains(hidden));
         view.send(RIGHT);
@@ -893,7 +892,7 @@ fn platform_round_trip(hello: bool) {
     menu(&mut view, ENROLL);
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(label);
-    row(&screen, &["Secondary key", "post-quantum"]);
+    row(&screen, &["Secondary key", "‹ mldsa44-ed25519 ›"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     view.send("\r\roperator\r\r");
     view.see("Review signer setup");
