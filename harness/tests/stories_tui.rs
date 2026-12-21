@@ -228,7 +228,7 @@ fn dual_mode_from_the_view() {
     let screen = view.see("Companion key");
     let companion = row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
     assert!(row(&screen, &["Primary key", "YubiKey", "ed25519-sk"]) < companion);
-    row(&screen, &["›", "Secondary key", "post-quantum"]);
+    row(&screen, &["›", "Secondary key", "‹ mldsa44-ed25519 ›"]);
     view.step("› Secondary key", ENTER);
     view.step("Your public name", "attest\r\r");
     view.see("Registration unavailable");
@@ -1041,7 +1041,7 @@ fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
         view.send(RIGHT);
     }
     let unavailable = view.see("Fingerprint · Linux TPM");
-    row(&unavailable, &["Secondary key", "post-quantum"]);
+    row(&unavailable, &["Secondary key", "‹ mldsa44-ed25519 ›"]);
     view.send(RIGHT);
     let wrapped = view.see("Software key");
     assert!(

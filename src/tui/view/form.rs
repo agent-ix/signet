@@ -142,9 +142,6 @@ impl Field<'_> {
             }
         };
         if option.chars().count() + 4 > width {
-            if let Some(key) = option.strip_suffix(" · post-quantum") {
-                return format!("‹ {key} · PQ ›");
-            }
             format!("‹{option}›")
         } else {
             format!("‹ {option} ›")

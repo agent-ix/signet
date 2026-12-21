@@ -86,7 +86,6 @@ fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute
     route.companion = route.companion_rule() == CompanionRule::Required;
     route
 }
-const SECONDARY: &str = "mldsa44-ed25519 · post-quantum";
 struct Setup {
     report: SetupReport,
     details: Screen,
@@ -222,13 +221,13 @@ impl Draft for Setup {
                 rows.push(choice(
                     "Secondary key",
                     &mut self.post_quantum,
-                    [SECONDARY, "None"],
+                    [KeyType::COMPANION.keygen_name(), "None"],
                     "Choose a post-quantum companion or None for YubiKey only.",
                 ));
             }
             CompanionRule::Required => rows.push(Field::read_only_choice(
                 "Secondary key",
-                SECONDARY,
+                KeyType::COMPANION.keygen_name(),
                 "This platform identity requires a second signature from a software key.",
             )),
         }
@@ -627,11 +626,7 @@ mod tests {
                 .map(row);
                 assert!(positions.is_sorted());
                 let secondary = &rows[positions[2] as usize];
-                assert!(secondary.contains(if width >= 80 {
-                    "‹ mldsa44-ed25519 · post-quantum ›"
-                } else {
-                    "‹ mldsa44-ed25519 · PQ ›"
-                }));
+                assert!(secondary.trim_end().ends_with("‹ mldsa44-ed25519 ›"));
                 let x = secondary.chars().position(|c| c == '‹').unwrap();
                 assert_eq!(
                     rows[positions[1] as usize].chars().position(|c| c == '‹'),
@@ -703,6 +698,7 @@ mod tests {
                         .rposition(|line| line.contains("Primary key"))
                         .unwrap();
                     let companion = row("Companion key");
+                    assert!(rows[usize::from(companion)].contains("Post-quantum hybrid"));
                     assert_eq!(usize::from(companion), primary + 1);
                     assert_eq!(compatibility, companion + 2);
                     assert!(rows[usize::from(compatibility - 1)].trim().is_empty());
@@ -748,7 +744,7 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect();
             assert!(plain.contains("× Check  Enter signer name."));
-            assert!(plain.contains("‹ mldsa44-ed25519 ·"));
+            assert!(plain.contains("‹ mldsa44-ed25519 ›"));
             assert!(plain.contains("× YubiKey disconnected"));
             form.method = 0;
             form.post_quantum = 1;
@@ -993,10 +989,6 @@ mod tests {
         editor.key(&mut form, &mut app, Right);
         assert!(form.selected().companion);
         assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
-        assert_eq!(
-            SECONDARY.split_whitespace().next(),
-            Some(KeyType::COMPANION.keygen_name())
-        );
     }
 
     fn draft(platform: Platform) -> Setup {
