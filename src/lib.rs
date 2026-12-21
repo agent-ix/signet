@@ -40,6 +40,8 @@ pub mod session;
 pub mod settings;
 #[cfg(feature = "runtime")]
 pub mod statement;
+#[cfg(feature = "timestamp")]
+pub mod timestamp;
 #[cfg(feature = "cli")]
 pub mod tui;
 #[cfg(feature = "runtime")]

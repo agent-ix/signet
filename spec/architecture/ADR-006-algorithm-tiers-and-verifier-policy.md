@@ -17,7 +17,7 @@ Accepted.
 
 ## Context
 
-Approvals are long-lived evidence. The default routes sign with 256-bit curves: `ed25519-sk` on YubiKeys and P-256 in the Secure Enclave, which only supports P-256. A practical break of a 256-bit curve would allow forged and back-dated approvals. Signatures carry no trusted time, and a log timestamp signed with a 256-bit key falls with the same break. Receivers need to say which key types they accept and how strong an approval must be, and to grade old approvals again when that changes.
+Approvals are long-lived evidence. The default routes sign with 256-bit curves: `ed25519-sk` on YubiKeys and P-256 in the Secure Enclave, which only supports P-256. A practical break of a 256-bit curve would allow forged and back-dated approvals. An authority can attest when a signed set already existed. Such evidence does not determine the policy for grading it. Receivers need to say which key types they accept and how strong an approval must be, and to grade old approvals again when that changes.
 
 ## Decision
 
@@ -29,7 +29,7 @@ A VerifierPolicy belongs to the receiver: a default rule, optional rules per pur
 
 The built-in default accepts every non-rejected type, has minimum tier classical_256, does not require post-quantum and has no cut-over. Post-quantum is required only by explicit policy.
 
-Grading has no grandfathering. A set is graded by the key types observed whenever it is verified, under the policy in force at an evaluation instant that the grading function takes as an explicit input and never reads from a clock of its own. Signet's acceptance and re-evaluation of SSH sets always pass the receiver's clock. Another verifier sharing the function passes the instant its own specification allows for its evidence; Signet's types hold no log, timestamp authority or other time evidence, so that choice changes no Signet type. EA grades its gitsign approvals itself, as classical_256, since their per-signature key is P-256; under a policy requiring post-quantum they need the ML-DSA second signature like any SSH approval.
+Grading has no grandfathering. A set is graded by the key types observed whenever it is verified, under the policy in force at an evaluation instant that the grading function takes as an explicit input and never reads from a clock of its own. Signet's acceptance and re-evaluation of SSH sets always pass the receiver's clock. Another verifier sharing the function passes the instant its own specification allows for its evidence; the shared grading types hold no timestamp evidence. FR-017 reports detached RFC 3161 evidence as a separate observation. EA grades its gitsign approvals itself, as classical_256, since their per-signature key is P-256; under a policy requiring post-quantum they need the ML-DSA second signature like any SSH approval.
 
 A cut-over delays only `require_post_quantum`. The configured accepted lists, minimum tiers and purpose rules apply at once; before the cut-over the post-quantum requirement is deferred, and the verdict reports it as deferred with the grade it would give. Setting a cut-over therefore never makes a policy weaker than the same policy without the post-quantum requirement. A cut-over in a policy that requires post-quantum nowhere refuses as meaningless.
 
@@ -45,7 +45,7 @@ Raising a receiver's rule immediately downgrades its old approvals on re-evaluat
 
 ## Alternatives Considered
 
-- Grandfathering by signing time: SSH signatures carry no trusted time, and log time signed by a 256-bit key falls with the same break.
+- Grandfathering by signing time: keeping an old grade would exempt the set from the receiver's current policy.
 - A cut-over before which the built-in default grades: a receiver could not enforce a stricter tier now and post-quantum later, since adding the date would lower today's bar.
 - A time-evidence input or log type in the shared policy: would put one verifier's evidence rules into every verifier's types; an explicit evaluation instant lets each verifier decide which time it trusts.
 - Tier from the enrolled type alone: an enrollment cannot speak for a key that actually signed with another algorithm.

@@ -22,6 +22,7 @@ use ix_signet::{
     session::{self, OperatorAction, Session, SessionView},
     settings::{resolve, Overrides},
     statement::{Profile, Request, Response, Statement},
+    timestamp::{TimestampEvidence, TimestampTrust},
     workflow::{
         self, ArchivedSession, AttemptReport, EvidenceExport, Expectation, FreshOutput, NextStep,
         Prompts, Receipt, Receiving, Reconciled, Refusal, SessionEntry, SessionSummary,
@@ -119,6 +120,8 @@ enum Commands {
         response: PathBuf,
         #[arg(long)]
         audience: String,
+        #[command(flatten)]
+        timestamp: TimestampArguments,
     },
     /// Grade a response again under today's rule; accepts and consumes nothing.
     Reevaluate {
@@ -126,6 +129,8 @@ enum Commands {
         response: PathBuf,
         #[arg(long)]
         audience: String,
+        #[command(flatten)]
+        timestamp: TimestampArguments,
     },
     /// Inspect a durable session without executing commands or exposing paths.
     Status {
@@ -148,6 +153,16 @@ enum Commands {
         command: TrustCommand,
     },
 }
+#[derive(clap::Args)]
+struct TimestampArguments {
+    /// Detached RFC 3161 response for the exact Response file bytes.
+    #[arg(long, requires = "timestamp_trusted_root")]
+    timestamp_response: Option<PathBuf>,
+    /// Receiver-configured Sigstore trusted-root JSON containing TSA authority chains.
+    #[arg(long, requires = "timestamp_response")]
+    timestamp_trusted_root: Option<PathBuf>,
+}
+
 #[derive(clap::Args)]
 struct EnrollArguments {
     #[arg(long, value_enum, default_value = "software")]
@@ -242,13 +257,28 @@ struct EnrollmentResult {
     declared_class: AuthenticatorClass,
 }
 #[derive(Serialize)]
+struct TimestampReport {
+    timestamp_trusted_root_sha256: String,
+    #[serde(flatten)]
+    evidence: TimestampEvidence,
+}
+
+#[derive(Serialize)]
+struct VerificationOutput {
+    #[serde(flatten)]
+    verdict: AcceptanceVerdict,
+    #[serde(flatten)]
+    timestamp: Option<TimestampReport>,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 enum Output {
     Setup(SetupReport),
     Enrollment(EnrollmentResult),
     Request(Request),
     Response(Response),
-    Verification(Box<AcceptanceVerdict>),
+    Verification(Box<VerificationOutput>),
     Session(SessionSummary),
     Sessions(Vec<SessionEntry>),
     Reconciled(Box<Reconciled>),
@@ -482,11 +512,13 @@ fn execute_command(
         Commands::Verify {
             response: path,
             audience,
-        } => receive(settings, path, audience, Receipt::Accept)?,
+            timestamp,
+        } => receive(settings, path, audience, Receipt::Accept, timestamp)?,
         Commands::Reevaluate {
             response: path,
             audience,
-        } => receive(settings, path, audience, Receipt::Reevaluate)?,
+            timestamp,
+        } => receive(settings, path, audience, Receipt::Reevaluate, timestamp)?,
         Commands::Status { session: id } => match id {
             Some(id) => {
                 let view = SessionView::read(&root, *id)?;
@@ -527,9 +559,35 @@ fn execute_command(
     };
     Ok(done)
 }
-#[implements("FR-006-AC-1", "FR-006-AC-10", "FR-017-AC-6")]
-fn receive(settings: &Settings, path: &Path, audience: &str, receipt: Receipt) -> Result<Done> {
-    let response = Response::decode(&read_request_file(path)?)?;
+#[implements(
+    "FR-006-AC-1",
+    "FR-006-AC-10",
+    "FR-017-AC-6",
+    "FR-017-AC-10",
+    "FR-017-AC-11"
+)]
+fn receive(
+    settings: &Settings,
+    path: &Path,
+    audience: &str,
+    receipt: Receipt,
+    timestamp: &TimestampArguments,
+) -> Result<Done> {
+    let evidence = timestamp
+        .timestamp_response
+        .as_deref()
+        .zip(timestamp.timestamp_trusted_root.as_deref());
+    let evidence = evidence
+        .map(|(proof, root)| {
+            TimestampTrust::read(root)
+                .map(|trust| (proof, trust))
+                .map_err(|error| {
+                    Error::new(ErrorCode::Invalid, ErrorLayer::Policy, error.to_string())
+                })
+        })
+        .transpose()?;
+    let bytes = read_request_file(path)?;
+    let response = Response::decode(&bytes)?;
     let verdict = workflow::receive(
         Receiving {
             home: &settings.home,
@@ -541,9 +599,16 @@ fn receive(settings: &Settings, path: &Path, audience: &str, receipt: Receipt) -
         &response,
         receipt,
     )?;
+    let shortfall = verdict.refusal().as_ref().map(Refusal::from);
+    let timestamp = evidence
+        .filter(|_| shortfall.is_none())
+        .map(|(proof, trust)| TimestampReport {
+            timestamp_trusted_root_sha256: trust.sha256().to_owned(),
+            evidence: trust.verify(proof, &bytes),
+        });
     Ok(Done {
-        shortfall: verdict.refusal().as_ref().map(Refusal::from),
-        output: Output::Verification(Box::new(verdict)),
+        shortfall,
+        output: Output::Verification(Box::new(VerificationOutput { verdict, timestamp })),
     })
 }
 #[implements("FR-006-AC-1", "FR-014-AC-1", "FR-014-AC-5")]
