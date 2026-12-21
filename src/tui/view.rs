@@ -707,7 +707,13 @@ pub(super) fn footer_surface(
 
 #[implements("FR-007-AC-29")]
 pub(super) fn usb_badge(status: UsbStatus, palette: &Palette) -> Span<'static> {
-    let (label, tone) = match status {
+    let (label, tone) = usb_label(status);
+    Span::styled(format!(" {label} "), palette.band(tone))
+}
+
+#[implements("FR-007-AC-29")]
+fn usb_label(status: UsbStatus) -> (&'static str, Tone) {
+    match status {
         UsbStatus::Checking => ("Checking for YubiKey…", Tone::Neutral),
         #[cfg(any(target_os = "macos", target_os = "linux", test))]
         UsbStatus::Observed(Usb::YubiKey | Usb::YubiKeyFido) => {
@@ -716,8 +722,7 @@ pub(super) fn usb_badge(status: UsbStatus, palette: &Palette) -> Span<'static> {
         UsbStatus::Observed(Usb::Absent) => ("YubiKey disconnected", Tone::Neutral),
         UsbStatus::Observed(Usb::Unknown) => ("YubiKey status unavailable", Tone::Neutral),
         UsbStatus::Observed(Usb::Yubico) => ("YubiKey status unclear", Tone::Caution),
-    };
-    Span::styled(format!(" {label} "), palette.band(tone))
+    }
 }
 #[implements("FR-007-AC-5", "FR-007-AC-6")]
 fn draw_controls(

@@ -147,7 +147,7 @@ impl Setup {
     }
 }
 impl Draft for Setup {
-    #[implements("FR-018-AC-2")]
+    #[implements("FR-007-AC-5", "FR-018-AC-2")]
     fn choice_changed(&mut self, field: usize) {
         if field == 0 {
             self.post_quantum = 0;
@@ -393,6 +393,7 @@ pub(in crate::tui) fn run_native_fixture(view: &mut View<'_, '_>) -> FlowResult<
     run_plan(view, |_, _| false)
 }
 
+#[implements("FR-007-AC-5")]
 fn run_plan(
     view: &mut View<'_, '_>,
     #[cfg_attr(
@@ -657,7 +658,23 @@ mod tests {
                     assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(23, 32, 40));
                 }
                 assert!(row(hint) > positions[6]);
-                assert_eq!(row("YubiKey connected"), 1);
+                let usb_row = row("YubiKey connected");
+                assert_eq!(
+                    usb_row,
+                    if width >= 80 {
+                        row("✓ OpenSSH compatible")
+                    } else {
+                        positions[6]
+                    }
+                );
+                assert!(!rows[1].contains("YubiKey"));
+                let usb_x = rows[usize::from(usb_row)]
+                    .split("YubiKey connected")
+                    .next()
+                    .unwrap()
+                    .chars()
+                    .count() as u16;
+                assert_eq!(buffer[(usb_x, usb_row)].bg, buffer[(3, usb_row)].bg);
                 assert_eq!(row("Esc  Home"), height - 1);
                 assert!(!rows[row(hint) as usize].contains(['╭', '│', '╰']));
                 assert_eq!(buffer[(25, row(hint))].bg, Color::Rgb(10, 16, 23));
@@ -744,13 +761,10 @@ mod tests {
                 .backend()
                 .buffer()
                 .content()
-                .chunks(usize::from(width))
-                .nth(1)
-                .unwrap()
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>()
-                .contains("YubiKey"));
+                .contains("YubiKey disconnected"));
         }
     }
 

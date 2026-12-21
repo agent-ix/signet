@@ -306,12 +306,7 @@ impl Editor {
             );
             return;
         }
-        if let Some(usb) = usb.filter(|_| self.shows_yubikey(draft)) {
-            frame.render_widget(
-                Paragraph::new(Line::from(usb_badge(usb, &palette))),
-                Rect::new(header.x + 1, header.y + 1, header.width - 2, 1),
-            );
-        }
+        let usb = usb.filter(|_| self.shows_yubikey(draft));
         let summary = draft.summary(body.width);
         let submit_hint = draft.submit_hint();
         let fields = draft.fields();
@@ -430,7 +425,33 @@ impl Editor {
             let vertical = u16::from(padded);
             let inset = if padded { 2 } else { 0 };
             let width = description.width.saturating_sub(inset * 2);
-            let lines = section_lines(&summary, &palette, width, true);
+            let mut lines = section_lines(&summary, &palette, width, true);
+            if let Some(status) = usb {
+                // A compact summary can initially show only its heading. Keep
+                // the observation visible there until the whole preview fits.
+                let (label, tone) = usb_label(status);
+                let badge = Span::styled(label, palette.tone(tone).1);
+                let compact =
+                    lines.len() + usize::from(vertical) * 2 > usize::from(description.height);
+                let row = if compact {
+                    lines.first_mut()
+                } else {
+                    lines.last_mut()
+                };
+                // Reserve the widest observation so hot-plug never reflows the list.
+                let room = "   YubiKey status unavailable".len();
+                if let Some(row) = row.filter(|row| row.width() + room <= usize::from(width)) {
+                    row.push_span(Span::styled("   ", palette.label()));
+                    row.push_span(badge);
+                } else {
+                    let badge = Line::from(vec![Span::raw("  "), badge]);
+                    if compact {
+                        lines.insert(0, badge);
+                    } else {
+                        lines.push(badge);
+                    }
+                }
+            }
             let count = Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
                 .line_count(width);
