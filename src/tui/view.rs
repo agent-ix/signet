@@ -553,12 +553,21 @@ fn section_lines(
                 let role = Span::styled(format!("  {:<15}", safe_text(role)), palette.label());
                 let source = safe_text(source);
                 let algorithm = safe_text(algorithm);
+                let check = if *refused {
+                    Span::raw("")
+                } else {
+                    Span::styled(" ✓", palette.tone(Tone::Positive).1)
+                };
                 let protection = safe_text(protection);
                 if *wide {
+                    let padding =
+                        " ".repeat(19usize.saturating_sub(algorithm.len() + check.width()));
                     lines.push(Line::from(vec![
                         role,
                         Span::raw(format!("{source:<16}")),
-                        Span::styled(format!("{algorithm:<19}"), key_style),
+                        Span::styled(algorithm, key_style),
+                        check,
+                        Span::raw(padding),
                         Span::raw(protection),
                     ]));
                 } else {
@@ -566,6 +575,7 @@ fn section_lines(
                     lines.push(Line::from(vec![
                         Span::raw("                 "),
                         Span::styled(algorithm, key_style),
+                        check,
                     ]));
                     lines.push(Line::raw(format!("                 {protection}")));
                 }

@@ -213,21 +213,25 @@ fn dual_mode_from_the_view() {
     let mut view = launch(&signer, &["--policy", text(&signer_policy)]);
     menu(&mut view, ENROLL);
     view.step("Signing method", &format!("{RIGHT}{ENTER}"));
-    let choices = view.see("› Primary key type");
+    let choices = view.see("› Primary key");
     row(&choices, &["Post-quantum", "On · software companion"]);
-    row(&choices, &["Secondary key type", "mldsa44-ed25519"]);
-    row(&choices, &["›", "Primary key type", "ed25519-sk"]);
-    assert!(row(&choices, &["Primary key type"]) < row(&choices, &["Post-quantum"]));
+    row(&choices, &["Secondary key", "mldsa44-ed25519"]);
+    row(&choices, &["›", "Primary key", "ed25519-sk"]);
+    assert!(row(&choices, &["Primary key"]) < row(&choices, &["Post-quantum"]));
     view.send(&format!("{ENTER}{RIGHT}"));
     let single = view.see("YubiKey only");
-    assert!(!single.contains("Secondary key type") && !single.contains("Companion key"));
+    assert_eq!(
+        row(&single, &["Secondary key", "mldsa44-ed25519"]),
+        row(&choices, &["Secondary key"])
+    );
+    assert!(!single.contains("Companion key"));
     view.send(RIGHT);
     let screen = view.see("Companion key");
     let companion = row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
     assert!(row(&screen, &["Primary key", "YubiKey", "ed25519-sk"]) < companion);
     row(&screen, &["›", "Post-quantum", "On"]);
     view.send(ENTER);
-    view.step("› Secondary key type", ENTER);
+    view.step("› Secondary key", ENTER);
     view.step("Your public name", "attest\r\r");
     view.see("Registration unavailable");
     assert!(!signer_policy.exists());
@@ -1004,7 +1008,7 @@ fn setup_edits_stay_local_until_confirmation() {
         "{setup}"
     );
     row(&setup, &["Post-quantum", "On · hybrid key"]);
-    assert!(!setup.contains("Secondary key type"));
+    assert!(!setup.contains("Secondary key"));
     view.send(&format!("\r{RIGHT}"));
     view.step("Off · Ed25519", RIGHT);
     let hybrid = view.see("On · hybrid key");
@@ -1039,7 +1043,7 @@ fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
     ] {
         let screen = view.see(label);
         row(&screen, &["Post-quantum", "On · software companion"]);
-        row(&screen, &["Secondary key type", "mldsa44-ed25519"]);
+        row(&screen, &["Secondary key", "mldsa44-ed25519"]);
         view.send(RIGHT);
     }
     let unavailable = view.see("Fingerprint · Linux TPM");

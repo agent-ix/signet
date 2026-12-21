@@ -213,7 +213,7 @@ impl Draft for Setup {
             )),
             CompanionRule::Optional => {
                 rows.push(choice(
-                    "Primary key type",
+                    "Primary key",
                     &mut self.primary,
                     selected.key_types().into_iter().map(KeyType::keygen_name),
                     "Choose a type both sides support.",
@@ -231,11 +231,12 @@ impl Draft for Setup {
                 "This platform identity requires a second signature from a software key.",
             )),
         }
-        if selected.companion {
+        if selected.companion_rule() != CompanionRule::Forbidden {
             rows.push(Field::read_only_choice(
-                "Secondary key type",
+                "Secondary key",
                 KeyType::COMPANION.keygen_name(),
                 "Signet supports one companion key type.",
+                selected.companion,
             ));
         }
         rows.push(
@@ -329,11 +330,9 @@ impl Draft for Setup {
                     .is_none_or(|r| r.reason.is_some() || r.capability != KeyCapability::Available),
             });
         }
-        rows.push(Section::Text(String::new()));
         if let Some(message) = self.blocked() {
+            rows.push(Section::Text(String::new()));
             rows.push(screens::status("", &message, Tone::Negative));
-        } else {
-            rows.push(screens::status("", "OpenSSH compatible", Tone::Positive));
         }
         if selected.companion_rule() == CompanionRule::Required {
             rows.push(Section::Note(screens::COMPANION_NOTE.into()));
@@ -623,9 +622,9 @@ mod tests {
                 };
                 let positions = [
                     "Signing method",
-                    "Primary key type",
+                    "Primary key",
                     "Post-quantum",
-                    "Secondary key type",
+                    "Secondary key",
                     "Signer name",
                     "[ Next → ]",
                     if width >= 80 {
@@ -671,11 +670,11 @@ mod tests {
                     assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(23, 32, 40));
                 }
                 assert!(row(hint) > positions[6]);
-                let usb_row = row("YubiKey connected");
+                let usb_row = row("✓ YubiKey connected");
                 assert_eq!(
                     usb_row,
                     if width >= 80 {
-                        row("✓ OpenSSH compatible")
+                        row("Companion key") + 2
                     } else {
                         positions[6]
                     }
@@ -698,7 +697,12 @@ mod tests {
                     .all(|cell| cell.bg != Color::Rgb(121, 229, 192)));
                 assert!(!rows.join("").contains("Both keys must sign"));
                 if width >= 80 {
-                    let compatibility = row("✓ OpenSSH compatible");
+                    let compatibility = usb_row;
+                    for key in ["ed25519-sk ✓", "mldsa44-ed25519 ✓"] {
+                        let y = row(key);
+                        let x = rows[usize::from(y)].chars().position(|c| c == '✓').unwrap();
+                        assert_eq!(buffer[(x as u16, y)].fg, Color::Indexed(78));
+                    }
                     let primary = rows
                         .iter()
                         .rposition(|line| line.contains("Primary key"))
@@ -750,7 +754,7 @@ mod tests {
                 .collect();
             assert!(plain.contains("× Check  Enter signer name."));
             assert!(plain.contains("‹ mldsa44-ed25519 ›"));
-            assert!(plain.contains("YubiKey disconnected"));
+            assert!(plain.contains("× YubiKey disconnected"));
             form.method = 0;
             form.post_quantum = 1;
             terminal
@@ -764,12 +768,8 @@ mod tests {
                     .chunks(usize::from(width))
                     .map(|row| row.iter().map(|cell| cell.symbol()).collect())
                     .collect();
-                let header = rows.iter().find(|line| line.contains("SOURCE")).unwrap();
-                let status = rows
-                    .iter()
-                    .find(|line| line.trim() == "✓ OpenSSH compatible")
-                    .unwrap();
-                assert_eq!(header.find("KEY"), status.find('✓'));
+                assert!(rows.iter().any(|line| line.contains("ed25519 ✓")));
+                assert!(!rows.iter().any(|line| line.contains("OpenSSH compatible")));
             }
             assert!(!terminal
                 .backend()
@@ -903,7 +903,7 @@ mod tests {
                 .collect();
             assert!(!after.contains("does not support"));
             if width >= 80 {
-                assert!(after.contains("✓ OpenSSH compatible"));
+                assert!(after.contains("ed25519-sk ✓"));
             }
         }
     }
@@ -942,9 +942,9 @@ mod tests {
         assert!(frames[0].contains("Keys to register") && frames[0].ends_with('↓'));
         for (index, detail) in [
             "Primary key",
-            "ed25519-sk",
+            "ed25519-sk ✓",
             "Companion key",
-            "mldsa44-ed25519",
+            "mldsa44-ed25519 ✓",
         ]
         .into_iter()
         .enumerate()
@@ -956,7 +956,7 @@ mod tests {
                 "Missing {detail} in {frames:#?}"
             );
         }
-        assert!(frames[11].contains("✓ OpenSSH compatible") && frames[11].ends_with('↑'));
+        assert!(frames[11].contains("Post-quantum hybrid") && frames[11].ends_with('↑'));
         for _ in 0..12 {
             editor.key(&mut form, &mut app, KeyCode::PageUp);
         }
@@ -993,7 +993,8 @@ mod tests {
         assert_eq!(form.fields().len(), 5);
         editor.key(&mut form, &mut app, Left);
         assert!(!form.selected().companion);
-        assert_eq!(form.fields().len(), 4);
+        assert_eq!(form.fields().len(), 5);
+        assert_eq!(form.routes().len(), 1);
         for key in [Right, Enter] {
             editor.key(&mut form, &mut app, key);
         }
@@ -1001,6 +1002,74 @@ mod tests {
             editor.key(&mut form, &mut app, key);
             assert!(form.selected().companion);
             assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
+        }
+    }
+
+    #[test]
+    #[trace("FR-007-AC-5")]
+    fn disabled_secondary_keeps_its_row_and_skips_focus() {
+        use crate::tui::view::{form::Editor, Dashboard};
+        use crossterm::event::KeyCode::*;
+        use ratatui::{
+            backend::TestBackend,
+            style::{Color, Modifier},
+            Terminal,
+        };
+        for (width, height, color) in [(100, 32, true), (80, 24, false), (48, 12, true)] {
+            let mut form = draft(Platform::Mac);
+            form.method = 1;
+            let mut app = Dashboard {
+                color,
+                ..Default::default()
+            };
+            let mut editor = Editor::default();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut initial = None;
+            for (key, focus) in [
+                (Down, "Primary key"),
+                (Down, "Post-quantum"),
+                (Left, "Post-quantum"),
+                (Down, "Signer name"),
+                (Up, "Post-quantum"),
+                (Tab, "Signer name"),
+                (BackTab, "Post-quantum"),
+                (Enter, "Signer name"),
+                (Up, "Post-quantum"),
+                (Right, "Post-quantum"),
+                (Down, "Secondary key"),
+            ] {
+                editor.key(&mut form, &mut app, key);
+                terminal
+                    .draw(|f| editor.draw(f, &app, &mut form, None))
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let rows: Vec<String> = buffer
+                    .content()
+                    .chunks(usize::from(width))
+                    .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                    .collect();
+                let row = |label: &str| rows.iter().position(|line| line.contains(label)).unwrap();
+                let pos = [row("Secondary key"), row("Signer name"), row("[ Next → ]")];
+                assert_eq!(pos, *initial.get_or_insert(pos));
+                assert!(
+                    rows.iter().any(|line| line.contains(&format!("› {focus}"))),
+                    "{rows:?}"
+                );
+                let line = &rows[pos[0]];
+                assert!(line.contains("‹ mldsa44-ed25519 ›"));
+                if !form.selected().companion {
+                    assert!(!rows.iter().any(|line| line.contains("Companion key")));
+                    for (x, ch) in line.chars().enumerate().filter(|(_, c)| !c.is_whitespace()) {
+                        let cell = &buffer[(x as u16, pos[0] as u16)];
+                        if color {
+                            assert_eq!(cell.fg, Color::Rgb(137, 149, 162), "{ch}");
+                        } else {
+                            assert_eq!(cell.fg, Color::Reset);
+                            assert!(cell.modifier.contains(Modifier::DIM));
+                        }
+                    }
+                }
+            }
         }
     }
 

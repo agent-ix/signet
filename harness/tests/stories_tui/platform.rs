@@ -120,7 +120,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
     assert!(row(&screen, &["Signing method"]) < row(&screen, &["Post-quantum"]));
-    let secondary = row(&screen, &["Secondary key type", "mldsa44-ed25519"]);
+    let secondary = row(&screen, &["Secondary key", "mldsa44-ed25519"]);
     assert!(row(&screen, &["Post-quantum"]) < secondary);
     assert!(secondary < row(&screen, &["Signer name"]));
     row(&screen, &["Post-quantum", "Required"]);
@@ -131,7 +131,7 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     view.send(ENTER);
     for arrow in [RIGHT, "\x1b[D"] {
         view.step("› Post-quantum", &format!("{arrow}{ENTER}"));
-        view.step("› Secondary key type", &format!("{arrow}{ENTER}"));
+        view.step("› Secondary key", &format!("{arrow}{ENTER}"));
         let name = view.see("› Signer name");
         row(&name, &["Post-quantum", "Required"]);
         row(&name, &["Companion", "mldsa44-ed25519"]);

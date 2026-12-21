@@ -37,6 +37,7 @@ enum Value<'a> {
     Text(&'a mut String, fn(&str) -> Option<&'static str>),
     Choice(&'a mut usize, Vec<&'static str>),
     ReadOnlyChoice(&'static str),
+    DisabledChoice(&'static str),
     Fixed(&'static str),
 }
 
@@ -97,9 +98,14 @@ impl Field<'_> {
         name: &'static str,
         value: &'static str,
         hint: &'static str,
+        enabled: bool,
     ) -> Self {
         Self {
-            value: Value::ReadOnlyChoice(value),
+            value: if enabled {
+                Value::ReadOnlyChoice(value)
+            } else {
+                Value::DisabledChoice(value)
+            },
             ..Self::fixed(name, value, hint)
         }
     }
@@ -140,7 +146,7 @@ impl Field<'_> {
     fn value(&self, active: bool, width: usize) -> String {
         let option = match &self.value {
             Value::Fixed(value) => return value.to_string(),
-            Value::ReadOnlyChoice(value) => *value,
+            Value::ReadOnlyChoice(value) | Value::DisabledChoice(value) => *value,
             Value::Choice(index, options) => options[**index],
             Value::Text(value, _) => {
                 let shown = safe_text(value);
@@ -206,9 +212,16 @@ impl Editor {
         self.error = None;
         let mut fields = draft.fields();
         let count = fields.len();
+        let next = |mut index: usize, step: usize| loop {
+            index = (index + step) % (count + 1);
+            // The submit action at count is always a stop.
+            if index == count || !matches!(fields[index].value, Value::DisabledChoice(_)) {
+                break index;
+            }
+        };
         match key {
-            KeyCode::Up | KeyCode::BackTab => self.focus = (self.focus + count) % (count + 1),
-            KeyCode::Down | KeyCode::Tab => self.focus = (self.focus + 1) % (count + 1),
+            KeyCode::Up | KeyCode::BackTab => self.focus = next(self.focus, count),
+            KeyCode::Down | KeyCode::Tab => self.focus = next(self.focus, 1),
             KeyCode::Enter if self.focus == count => {
                 for (i, field) in fields.iter().enumerate() {
                     if let Some(issue) = field.issue() {
@@ -226,7 +239,7 @@ impl Editor {
             KeyCode::Enter => {
                 self.error = fields[self.focus].issue();
                 if self.error.is_none() {
-                    self.focus += 1;
+                    self.focus = next(self.focus, 1);
                 }
             }
             _ => {
@@ -379,7 +392,13 @@ impl Editor {
                 })
                 .collect::<Vec<_>>();
             let mut item = ListItem::new(lines);
-            if arrows.is_some() && i == self.focus {
+            if matches!(field.value, Value::DisabledChoice(_)) {
+                item = item.style(if palette.color {
+                    palette.ink(Color::Rgb(137, 149, 162))
+                } else {
+                    Style::default().add_modifier(Modifier::DIM)
+                });
+            } else if arrows.is_some() && i == self.focus {
                 // A list highlight is applied after the spans and would erase the arrows' ink.
                 item = item.style(highlight);
                 highlight = Style::default();
@@ -444,25 +463,39 @@ impl Editor {
                 // A compact summary can initially show only its heading. Keep
                 // the observation visible there until the whole preview fits.
                 let (label, tone) = usb_label(status);
-                let badge = Span::styled(label, palette.tone(tone).1);
-                let compact =
-                    lines.len() + usize::from(vertical) * 2 > usize::from(description.height);
-                let row = if compact {
-                    lines.first_mut()
+                let tone = if status == UsbStatus::Observed(Usb::Absent) {
+                    Tone::Negative
                 } else {
-                    lines.last_mut()
+                    tone
                 };
+                let (glyph, style) = palette.tone(tone);
+                let badge = [
+                    Span::styled(format!("{glyph} "), style),
+                    Span::styled(
+                        label,
+                        if tone == Tone::Negative {
+                            style
+                        } else {
+                            palette.label()
+                        },
+                    ),
+                ];
+                let compact =
+                    lines.len() + 2 + usize::from(vertical) * 2 > usize::from(description.height);
+                let row = lines.first_mut().filter(|_| compact);
                 // Reserve the widest observation so hot-plug never reflows the list.
-                let room = "   YubiKey status unavailable".len();
+                let room = "   · YubiKey status unavailable".chars().count();
                 if let Some(row) = row.filter(|row| row.width() + room <= usize::from(width)) {
                     row.push_span(Span::styled("   ", palette.label()));
-                    row.push_span(badge);
+                    row.spans.extend(badge);
                 } else {
-                    let badge = Line::from(vec![Span::raw("  "), badge]);
+                    let mut badge_line = Line::raw("  ");
+                    badge_line.spans.extend(badge);
                     if compact {
-                        lines.insert(0, badge);
+                        lines.insert(0, badge_line);
                     } else {
-                        lines.push(badge);
+                        lines.push(Line::default());
+                        lines.push(badge_line);
                     }
                 }
             }
