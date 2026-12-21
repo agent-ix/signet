@@ -175,6 +175,94 @@
       "request_full_sha256": "sha256:bcb7d53d96c93f71a3a383db56a5411cc939c590bcf7958d7a8ae0b3aea8dce0",
       "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:67f6bb4cc61e8e44957c5cf51df97ab9170eb8f3ab605f9414d2f7b8cea9946b\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":100,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"criterion\":\"FR-015-AC-1\",\"kind\":\"manual_attestation\",\"record_id\":\"att-7\"},\"request_id\":\"req-sv2-004\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"version\":2},\"version\":2}",
       "request_summary_sha256": "sha256:1dafa4e217b2ee5e1f3a7979a0f38715f1361c689a856fec14dfc36a901cba39"
+    },
+    {
+      "id": "sv2-005",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "release",
+          "tag": "refs/tags/v2.1",
+          "manifest_digest": "sha256:4453a9eaa428a76e9ef56a0e7ca22c651a2b0fc7622958720dbe00d1e9ad18a1",
+          "subjects": [
+            {
+              "name": "binary.tar.gz",
+              "digest": "sha256:84f0830dd690c0bd024941bb7f77cd4efb2d2ffb727ba026270f5d7d13db5585"
+            },
+            {
+              "name": "sbom.json",
+              "digest": "sha256:959f8d981f45b7e5829529a9118a2f41a09701788a7d70a132c5d4bfa5722428"
+            }
+          ]
+        },
+        "audience": "local",
+        "subject_digest": "sha256:1a6eb76913cce5c41fa798010e0168ed32052853509646b7adeb43798e123583",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "primary",
+            "key_type": "ed25519",
+            "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU"
+          }
+        ],
+        "request_id": "sv2-005",
+        "nonce": null,
+        "issued_at": 1700000000,
+        "expires_at": null
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"kind\":\"release\",\"manifest_digest\":\"sha256:4453a9eaa428a76e9ef56a0e7ca22c651a2b0fc7622958720dbe00d1e9ad18a1\",\"subjects\":[{\"digest\":\"sha256:84f0830dd690c0bd024941bb7f77cd4efb2d2ffb727ba026270f5d7d13db5585\",\"name\":\"binary.tar.gz\"},{\"digest\":\"sha256:959f8d981f45b7e5829529a9118a2f41a09701788a7d70a132c5d4bfa5722428\",\"name\":\"sbom.json\"}],\"tag\":\"refs/tags/v2.1\"},\"request_id\":\"sv2-005\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:1a6eb76913cce5c41fa798010e0168ed32052853509646b7adeb43798e123583\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: release\nAction: Release\nTag: refs/tags/v2.1\nManifest digest: sha256:4453a9eaa428a76e9ef56a0e7ca22c651a2b0fc7622958720dbe00d1e9ad18a1\nArtifact: \"binary.tar.gz\" sha256:84f0830dd690c0bd024941bb7f77cd4efb2d2ffb727ba026270f5d7d13db5585\nArtifact: \"sbom.json\" sha256:959f8d981f45b7e5829529a9118a2f41a09701788a7d70a132c5d4bfa5722428\nAudience: local\nPrincipal: operator\nSigner: primary ed25519 SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\nSubject: sha256:1a6eb76913cce5c41fa798010e0168ed32052853509646b7adeb43798e123583\nRequest: sv2-005\nNonce: none\nIssued: 1700000000\nExpires: none\n",
+      "summary": "Release \"refs/tags/v2.1\" [7451f28d]",
+      "full_digest": "sha256:c9fcc394fe3cb1e5af8ef36916275ef176c1e3820e4111ddbe8231eb8819ee5b",
+      "summary_digest": "sha256:2c7c529771b5be137b57b237e9518e6d684136ade4f3e9d060b43939dbd63ae4",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:c9fcc394fe3cb1e5af8ef36916275ef176c1e3820e4111ddbe8231eb8819ee5b\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"kind\":\"release\",\"manifest_digest\":\"sha256:4453a9eaa428a76e9ef56a0e7ca22c651a2b0fc7622958720dbe00d1e9ad18a1\",\"subjects\":[{\"digest\":\"sha256:84f0830dd690c0bd024941bb7f77cd4efb2d2ffb727ba026270f5d7d13db5585\",\"name\":\"binary.tar.gz\"},{\"digest\":\"sha256:959f8d981f45b7e5829529a9118a2f41a09701788a7d70a132c5d4bfa5722428\",\"name\":\"sbom.json\"}],\"tag\":\"refs/tags/v2.1\"},\"request_id\":\"sv2-005\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:1a6eb76913cce5c41fa798010e0168ed32052853509646b7adeb43798e123583\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:46ea5d785cbb06c765b2b154fa06f1717727d49133b82069061aa1983c6e2a61",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:2c7c529771b5be137b57b237e9518e6d684136ade4f3e9d060b43939dbd63ae4\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"kind\":\"release\",\"manifest_digest\":\"sha256:4453a9eaa428a76e9ef56a0e7ca22c651a2b0fc7622958720dbe00d1e9ad18a1\",\"subjects\":[{\"digest\":\"sha256:84f0830dd690c0bd024941bb7f77cd4efb2d2ffb727ba026270f5d7d13db5585\",\"name\":\"binary.tar.gz\"},{\"digest\":\"sha256:959f8d981f45b7e5829529a9118a2f41a09701788a7d70a132c5d4bfa5722428\",\"name\":\"sbom.json\"}],\"tag\":\"refs/tags/v2.1\"},\"request_id\":\"sv2-005\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:1a6eb76913cce5c41fa798010e0168ed32052853509646b7adeb43798e123583\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:6440de5e13567d49ad8c8392303b52310a0f15ad06646d6a1bcf4f1f08b7bd5e"
+    },
+    {
+      "id": "sv2-006",
+      "statement": {
+        "version": 2,
+        "purpose": {
+          "kind": "package",
+          "bundle": "submission.zip",
+          "manifest_digest": "sha256:f6342a980eea02a55a303bf93680fe49b540350bfc17d381416f259125623e6a",
+          "subjects": [
+            {
+              "name": "package.md",
+              "digest": "sha256:6cbac7deb54ff07ea9f5220277632d66b740cc1c04e44b485471aad82aa51042"
+            },
+            {
+              "name": "attachments/review.txt",
+              "digest": "sha256:8b6bd479b4f7d5550e607760f1b9c7c548604846e943dec4a62f4ad9f9cab344"
+            }
+          ]
+        },
+        "audience": "local",
+        "subject_digest": "sha256:b2bdef3fa7137715da9a813ef37d498e1d62e021167956da1b7d0671c283373a",
+        "principal": "operator",
+        "signers": [
+          {
+            "role": "primary",
+            "key_type": "ed25519",
+            "fingerprint": "SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU"
+          }
+        ],
+        "request_id": "sv2-006",
+        "nonce": null,
+        "issued_at": 1700000000,
+        "expires_at": null
+      },
+      "canonical": "{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"bundle\":\"submission.zip\",\"kind\":\"package\",\"manifest_digest\":\"sha256:f6342a980eea02a55a303bf93680fe49b540350bfc17d381416f259125623e6a\",\"subjects\":[{\"digest\":\"sha256:6cbac7deb54ff07ea9f5220277632d66b740cc1c04e44b485471aad82aa51042\",\"name\":\"package.md\"},{\"digest\":\"sha256:8b6bd479b4f7d5550e607760f1b9c7c548604846e943dec4a62f4ad9f9cab344\",\"name\":\"attachments/review.txt\"}]},\"request_id\":\"sv2-006\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:b2bdef3fa7137715da9a813ef37d498e1d62e021167956da1b7d0671c283373a\",\"version\":2}",
+      "full": "SIGNET / v2\nPurpose: package\nAction: Package\nBundle: submission.zip\nManifest digest: sha256:f6342a980eea02a55a303bf93680fe49b540350bfc17d381416f259125623e6a\nArtifact: \"package.md\" sha256:6cbac7deb54ff07ea9f5220277632d66b740cc1c04e44b485471aad82aa51042\nArtifact: \"attachments/review.txt\" sha256:8b6bd479b4f7d5550e607760f1b9c7c548604846e943dec4a62f4ad9f9cab344\nAudience: local\nPrincipal: operator\nSigner: primary ed25519 SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\nSubject: sha256:b2bdef3fa7137715da9a813ef37d498e1d62e021167956da1b7d0671c283373a\nRequest: sv2-006\nNonce: none\nIssued: 1700000000\nExpires: none\n",
+      "summary": "Package \"submission.zip\" [82979a28]",
+      "full_digest": "sha256:d5b47c262f153224c71e588214baf5d16a58117e808c5e07588fde57c415bceb",
+      "summary_digest": "sha256:fac892033c5f7aceb368d25c8191416b3ac80391eb3f89bfadb12c63d821695b",
+      "request_full": "{\"binding\":{\"profile\":\"full_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:d5b47c262f153224c71e588214baf5d16a58117e808c5e07588fde57c415bceb\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"bundle\":\"submission.zip\",\"kind\":\"package\",\"manifest_digest\":\"sha256:f6342a980eea02a55a303bf93680fe49b540350bfc17d381416f259125623e6a\",\"subjects\":[{\"digest\":\"sha256:6cbac7deb54ff07ea9f5220277632d66b740cc1c04e44b485471aad82aa51042\",\"name\":\"package.md\"},{\"digest\":\"sha256:8b6bd479b4f7d5550e607760f1b9c7c548604846e943dec4a62f4ad9f9cab344\",\"name\":\"attachments/review.txt\"}]},\"request_id\":\"sv2-006\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:b2bdef3fa7137715da9a813ef37d498e1d62e021167956da1b7d0671c283373a\",\"version\":2},\"version\":2}",
+      "request_full_sha256": "sha256:5ca3f10c267bc4d07431d02e580373dd2e85ed6d22c5d47551a6d07013398ec3",
+      "request_summary": "{\"binding\":{\"profile\":\"summary64_v2\",\"renderer_version\":2,\"text_digest\":\"sha256:fac892033c5f7aceb368d25c8191416b3ac80391eb3f89bfadb12c63d821695b\"},\"statement\":{\"audience\":\"local\",\"expires_at\":null,\"issued_at\":1700000000,\"nonce\":null,\"principal\":\"operator\",\"purpose\":{\"bundle\":\"submission.zip\",\"kind\":\"package\",\"manifest_digest\":\"sha256:f6342a980eea02a55a303bf93680fe49b540350bfc17d381416f259125623e6a\",\"subjects\":[{\"digest\":\"sha256:6cbac7deb54ff07ea9f5220277632d66b740cc1c04e44b485471aad82aa51042\",\"name\":\"package.md\"},{\"digest\":\"sha256:8b6bd479b4f7d5550e607760f1b9c7c548604846e943dec4a62f4ad9f9cab344\",\"name\":\"attachments/review.txt\"}]},\"request_id\":\"sv2-006\",\"signers\":[{\"fingerprint\":\"SHA256:6SruoRc0yQdm/8epOwir8OwZjovHdPFAR7RhzGSU2FU\",\"key_type\":\"ed25519\",\"role\":\"primary\"}],\"subject_digest\":\"sha256:b2bdef3fa7137715da9a813ef37d498e1d62e021167956da1b7d0671c283373a\",\"version\":2},\"version\":2}",
+      "request_summary_sha256": "sha256:8757c13eba8f47eae1848ceffd845571d2701c903233c2e311eee10dc056623b"
     }
   ],
   "responses": [

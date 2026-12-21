@@ -21,7 +21,11 @@ relationships:
 
 ## Context
 
-Actions: `request --statement`, `--profile`, `--output`; the terminal create-request flow with its four purposes. The requester names the signer from the signer's public enrollment and needs no identity, policy or session of its own.
+Use `request --statement` with `--profile` and `--output` for any purpose,
+including release and package. The terminal create-request form covers EA
+approval, manual attestation, relay instruction and CLI approval. The requester
+names the signer from the signer's public enrollment and needs no identity,
+policy or session of its own.
 
 ## Acceptance Examples (Illustrative)
 

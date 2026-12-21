@@ -18,7 +18,7 @@ The receiver's algorithm policy, read from trusted local configuration and never
 |---|---|---|---|
 | version | Integer | 1..1 | min: 1, max: 1 |
 | default_rule | AlgorithmRule | 1..1 | |
-| purpose_rules | PurposeRule | 0..4 | |
+| purpose_rules | PurposeRule | 0..6 | |
 | cut_over | Integer | 0..1 | |
 
 ## Field Rules

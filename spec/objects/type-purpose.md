@@ -16,4 +16,6 @@ The closed signed purpose discriminator. Payload fields appear directly beside t
 | manual_attestation | signet_type_manualattestation | Human attestation |
 | relay_instruction | signet_type_relayinstruction | Single-use relay instruction |
 | cli_approval | signet_type_cliapproval | Single-use command approval |
+| release | signet_type_releasepurpose | Git release in signet.release.v2 |
+| package | signet_type_packagepurpose | Exported bundle in signet.package.v2 |
 

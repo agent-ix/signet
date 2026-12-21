@@ -21,5 +21,5 @@ A rule that replaces the default rule, whole, for one purpose kind of the statem
 
 ## Field Rules
 
-- `purpose`: one of ea_approval, manual_attestation, relay_instruction, cli_approval
+- `purpose`: one of ea_approval, manual_attestation, relay_instruction, cli_approval, release, package
 
