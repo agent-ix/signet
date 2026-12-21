@@ -349,6 +349,17 @@ impl Draft for Setup {
                 KeyCapability::Available if route.reason.is_none() => None,
                 KeyCapability::Unsupported => Some(format!("OpenSSH does not support {key}")),
                 KeyCapability::NoFidoProvider => Some(format!("No FIDO provider for {key}")),
+                KeyCapability::Undetermined
+                    if route.reason.as_ref().is_some_and(|r| {
+                        r.layer == crate::error::ErrorLayer::Provider.as_str()
+                    }) =>
+                {
+                    Some(if route.mode.platform_key() {
+                        "Native signing service unavailable".into()
+                    } else {
+                        "Could not verify the FIDO provider".into()
+                    })
+                }
                 KeyCapability::Undetermined => Some(format!("Could not check support for {key}")),
                 KeyCapability::Available => Some(format!("{role} key unavailable ({key})")),
             }
@@ -979,6 +990,24 @@ mod tests {
             assert_eq!(form.blocked(), None);
             let plan = form.selected().plan("alice").unwrap();
             assert_eq!(plan.keys().primary().key_type(), kind);
+            let route = form.report.platform_signer.as_mut().unwrap();
+            route.capability = KeyCapability::Undetermined;
+            route.reason = Some(workflow::Refusal {
+                code: "unavailable",
+                layer: "provider",
+                message: "native service detail".into(),
+            });
+            assert_eq!(
+                form.blocked().as_deref(),
+                Some("Native signing service unavailable")
+            );
+            let details = screens::setup_details(&form.report, host);
+            assert!(details
+                .sections
+                .contains(&Section::Note("native service detail".into())));
+            let route = form.report.platform_signer.as_mut().unwrap();
+            route.capability = KeyCapability::Available;
+            route.reason = None;
             assert_eq!(
                 plan.keys().companion().unwrap().key_type(),
                 KeyType::COMPANION

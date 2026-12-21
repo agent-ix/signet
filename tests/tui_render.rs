@@ -532,7 +532,7 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
 }
 
 #[test]
-#[trace("FR-007-AC-8", "FR-007-AC-9")]
+#[trace("FR-007-AC-5", "FR-007-AC-8", "FR-007-AC-9")]
 fn signet_animates_and_hides_undersized_art_without_covering_controls() {
     fn art(c: char) -> bool {
         "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█".contains(c) || ('\u{2801}'..='\u{28ff}').contains(&c)

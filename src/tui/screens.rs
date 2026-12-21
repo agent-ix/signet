@@ -409,6 +409,7 @@ pub(super) fn setup_details(report: &SetupReport, platform: Platform) -> Screen 
     let mut reasons: Vec<&str> = Vec::new();
     for route in std::iter::once(&report.software)
         .chain(&report.key_types)
+        .chain(&report.platform_signer)
         .chain((platform == Platform::Mac).then_some(&report.macos_native))
     {
         if let Some(reason) = route
