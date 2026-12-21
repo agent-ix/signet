@@ -232,7 +232,7 @@ impl Draft for Setup {
             )),
         }
         if selected.companion {
-            rows.push(Field::fixed(
+            rows.push(Field::read_only_choice(
                 "Secondary key type",
                 KeyType::COMPANION.keygen_name(),
                 "Signet supports one companion key type.",
@@ -636,7 +636,20 @@ mod tests {
                 ]
                 .map(row);
                 assert!(positions.is_sorted());
-                assert!(rows[positions[3] as usize].contains("mldsa44-ed25519"));
+                let secondary = &rows[positions[3] as usize];
+                assert!(secondary.contains("‹ mldsa44-ed25519 ›"));
+                let x = secondary.chars().position(|c| c == '‹').unwrap();
+                assert_eq!(
+                    rows[positions[1] as usize].chars().position(|c| c == '‹'),
+                    Some(x)
+                );
+                for arrow in ['‹', '›'] {
+                    let x = secondary[..secondary.rfind(arrow).unwrap()].chars().count() as u16;
+                    assert_eq!(buffer[(x, positions[3])].fg, Color::Rgb(163, 182, 200));
+                }
+                if hint == "Signet supports one" {
+                    assert!(!rows.join("").contains("Change"));
+                }
                 assert_eq!(positions, *initial.get_or_insert(positions));
                 assert_eq!(rows[0].trim(), "⊖ S I G N E T");
                 assert!(!rows[1].contains("Set up signing"));
@@ -736,6 +749,7 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect();
             assert!(plain.contains("× Check  Enter signer name."));
+            assert!(plain.contains("‹ mldsa44-ed25519 ›"));
             assert!(plain.contains("YubiKey disconnected"));
             form.method = 0;
             form.post_quantum = 1;
@@ -980,11 +994,14 @@ mod tests {
         editor.key(&mut form, &mut app, Left);
         assert!(!form.selected().companion);
         assert_eq!(form.fields().len(), 4);
-        for key in [Right, Enter, Right] {
+        for key in [Right, Enter] {
             editor.key(&mut form, &mut app, key);
         }
-        assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
-        assert!(form.selected().companion);
+        for key in [Right, Left] {
+            editor.key(&mut form, &mut app, key);
+            assert!(form.selected().companion);
+            assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
+        }
     }
 
     fn draft(platform: Platform) -> Setup {
