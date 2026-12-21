@@ -397,7 +397,7 @@ fn live_resize_preserves_draft_cursor_and_detail_return() {
         let small = view.see(&format!("{suffix}▏"));
         assert!(!small.contains("SIGNING KEYS"), "{small}");
         view.send(DETAILS);
-        view.step("Esc Return to setup", "\x1b[6~");
+        view.step("Esc  Return to setup", "\x1b[6~");
         view.see("PgUp/Dn  2/");
         view.resize(40, 100);
         // The PTY resize returns before the application receives SIGWINCH.

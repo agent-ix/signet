@@ -1199,7 +1199,11 @@ fn unqualified_software_or_hybrid_plan_keeps_the_fresh_destination() {
             !view.emitted("\x1b[?1049l"),
             "left the alternate screen during enrollment"
         );
-        assert!(view.emitted("\x1b[38;5;117m"), "missing color accent");
+        // The terminal can combine foreground and background in one SGR.
+        assert!(
+            view.emitted("38;5;117m") || view.emitted("38;5;117;"),
+            "missing color accent"
+        );
         assert!(!view.emitted("Enter passphrase"));
         view.send(ESCAPE);
         view.see("Not configured");
