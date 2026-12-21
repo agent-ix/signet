@@ -6,15 +6,32 @@ All objects reject unknown and duplicate fields, all enums reject unknown varian
 
 - Statement: `{version, purpose, audience, subject_digest, principal, signers, request_id, nonce, issued_at, expires_at}`.
 - `signers` lists one or two `{role, key_type, fingerprint}` in signing order: an optional `companion`, then the `primary`.
-- Purpose is a tagged object: `ea_approval {kind,repository,record_id}`, `manual_attestation {kind,criterion,record_id}`, `relay_instruction {kind,destination,instruction}` or `cli_approval {kind,command,working_directory}`. No display, action or target text comes from the caller.
 - Request: `{version, statement, binding}`. DisplayBinding: `{renderer_version: 2, profile, text_digest}`. Profiles `full_v2` and `summary64_v2` are enabled; `macos_prompt` and `windows_prompt` refuse as unqualified.
 - Response: `{version, request, signatures}`, with one or two `{role, signature}`. A signature is OpenSSH ASCII SSHSIG text of at most 64 KiB that Signet never decodes. Every key signs the same bytes: RFC8785(Request).
-- The namespace of a purpose is `signet.<purpose>.v2`, with hyphens: `signet.cli-approval.v2`. An allowed-signers line permits `git`, the four purpose namespaces and `engineering-assurance-second-signature`, in that order. The last is for the Engineering Assurance second signature: Signet signs and accepts no Request in it.
 - Digests are `sha256:` and 64 lowercase hex digits. Fingerprints are canonical OpenSSH `SHA256:` and 43 base64 characters.
 - Statement text is nonempty printable ASCII of at most 256 bytes with no leading or trailing whitespace. Principal, audience, `request_id` and nonce use ASCII letters, digits and `@._:/+-` only.
 - `issued_at` and `expires_at` are Unix seconds up to 9007199254740991. An expiry exceeds `issued_at`. `relay_instruction` and `cli_approval` are single-use and need a nonce and an expiry.
 - PublicEnrollment: `{version, principal, keys}`, with `{role, mode, key_type, declared_class, fingerprint, allowed_signers_line}` per key. It holds no handle, file path or native identity reference.
 - A refusal carries a `code` and a `layer`.
+
+## Purposes and namespaces
+
+The `kind` field selects the purpose object and its SSHSIG namespace. Signet derives the action, target and display from these fields.
+
+| `kind` | Fields besides `kind` | Namespace |
+|---|---|---|
+| `ea_approval` | `repository`, `record_id` | `signet.ea-approval.v2` |
+| `manual_attestation` | `criterion`, `record_id` | `signet.manual-attestation.v2` |
+| `relay_instruction` | `destination`, `instruction` | `signet.relay-instruction.v2` |
+| `cli_approval` | `command`, `working_directory` | `signet.cli-approval.v2` |
+| `release` | `tag`, `manifest_digest`, `subjects` | `signet.release.v2` |
+| `package` | `bundle`, `manifest_digest`, `subjects` | `signet.package.v2` |
+
+A release names a literal Git ref under `refs/tags/`. A package names a bundle with a literal identifier. Each supplies a SHA-256 manifest digest and an ordered array of 1 to 1,024 `{name, digest}` objects. Subject names are distinct and follow the Statement text rules. Subject digests follow the same format as `manifest_digest`. The Statement also carries its own `subject_digest` field. Release and package requests support repeat verification and do not consume a nonce.
+
+New v2 enrollments write `git`, the six purpose namespaces in the table order and `engineering-assurance-second-signature` on each allowed-signers line. Engineering Assurance uses the last namespace for its second signature. Signet handles its requests under the purpose namespaces in the table.
+
+Existing v2 enrollments with the exact original allowed-signers line keep the first four purpose namespaces, `git` and `engineering-assurance-second-signature`. Their published lines stay byte-for-byte intact and still support the original purposes. For release or package signing, publish a new enrollment and have verifiers confirm and import the new public record.
 
 ## Key types, modes and tiers
 
@@ -28,7 +45,9 @@ RSA and DSA are `rejected`. A `macos_native` primary, and a key declared `macos_
 
 ## Rendering
 
-Action and target derive from the purpose. `full_v2` writes a labelled line for each field, one `Signer:` line per key with its role, key type and fingerprint, and a final newline; a null nonce or expiry reads `none`. `summary64_v2` quotes each purpose field as a JSON string and appends the first eight hex digits of SHA-256(RFC8785(Statement)); text over 64 characters refuses and nothing is truncated. A binding is the digest of the exact rendered bytes, and decoding a Request renders it again and compares.
+`full_v2` writes labelled fields, one `Signer:` line per key with its role, key type and fingerprint, and a final newline. A null nonce or expiry reads `none`. For release and package, it shows `Tag:` or `Bundle:`, then `Manifest digest:`, followed by an `Artifact: <JSON string name> <digest>` line for each subject in array order.
+
+`summary64_v2` quotes both purpose fields for the original four purposes. For a release or package, it shows `Release <JSON string tag>` or `Package <JSON string bundle>`. Each summary appends a code in brackets using the first eight hex digits of SHA-256(RFC8785(Statement)). The code covers the full Statement, including the manifest and ordered subjects for releases and packages. A summary over 64 characters is refused. Decoding a Request renders the display again and verifies the binding against the digest of those bytes.
 
 The vectors in [golden-vectors-v2.json](../spec/assurance/golden-vectors-v2.json) give canonical bytes, rendered text and digests for every purpose.
 
@@ -64,7 +83,7 @@ Saved session records and the evidence export carry version 2; no other version 
 
 ## Command line and terminal view
 
-`--policy <directory>` selects the policy directory of every command and of the terminal view; without it, it is `<home>/policy`. No environment variable or config key selects it. `signet` with no command on a terminal opens the view, which does every step above. Ctrl-C exits the view after any active background operation returns. During a prompt it reaches OpenSSH directly.
+`--policy <directory>` selects the policy directory of every command and of the terminal view. The default is `<home>/policy`. No environment variable or config key selects it. `signet` with no command on a terminal opens the view. Its request creation form offers EA approval, manual attestation, relay instruction and CLI approval. Create a release or package request with `signet request --statement <file> --output <file>`, then import the request in the terminal view to review and sign it. Ctrl-C exits the view after any active background operation returns. During a prompt it reaches OpenSSH directly.
 
 Choose **Set up signing** to enroll. Use ↑/↓ to move between fields, ←/→ to change choices and Enter to advance. Post-quantum signing starts on when you start setup or change methods. Software signing uses one hybrid key. For YubiKey, choose a **Primary key** and set **Secondary key** to the default post-quantum companion `mldsa44-ed25519` or **None**. Platform keys require the companion. If support is unavailable, registration stays blocked until you explicitly choose a supported route. The signer name is the public principal in requests and trust records. Confirm the spelling with your verifier. F2 shows OpenSSH capabilities. Review the plan before creating keys. OpenSSH reads passphrases and PINs directly on the same terminal screen.
 

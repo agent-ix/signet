@@ -18,8 +18,8 @@ Byte vectors and grading vectors for the version 2 protocol. Tests read the byte
 
 - Canonical bytes are RFC8785 of the Statement or Request: object keys in UTF-16 code unit order, no whitespace, integers as exact JSON integers, `null` for an absent nonce or expiry.
 - Signed bytes are RFC8785 of the whole Request. Every signature of a set signs the same bytes in the purpose namespace `signet.<purpose with hyphens>.v2`.
-- `full_v2` is `SIGNET / v2`, then `Purpose`, `Action`, the two purpose field lines, `Audience`, `Principal`, one `Signer: <role> <key_type> <fingerprint>` line per signer in signer order, `Subject`, `Request`, `Nonce`, `Issued`, `Expires`, each line ending in LF; an absent nonce or expiry renders `none`.
-- `summary64_v2` is `Approve J(repository) record J(record_id)`, `Attest J(criterion) record J(record_id)`, `Run J(instruction) on J(destination)` or `Run J(command) in J(working_directory)`, where J is JSON string quoting, then ` [` + the first eight lowercase hex digits of SHA-256 of the canonical Statement + `]`, at most 64 characters, no newline.
+- `full_v2` is `SIGNET / v2`, then `Purpose`, `Action`, the two purpose field lines, one `Artifact: J(name) digest` line per release or package subject in statement order, `Audience`, `Principal`, one `Signer: <role> <key_type> <fingerprint>` line per signer in signer order, `Subject`, `Request`, `Nonce`, `Issued`, `Expires`, each line ending in LF. An absent nonce or expiry renders `none`.
+- `summary64_v2` is `Approve J(repository) record J(record_id)`, `Attest J(criterion) record J(record_id)`, `Run J(instruction) on J(destination)`, `Run J(command) in J(working_directory)`, `Release J(tag)`, or `Package J(bundle)`, where J is JSON string quoting. It ends with ` [` + the first eight lowercase hex digits of SHA-256 of the canonical Statement + `]`, at most 64 characters, no newline.
 - Text digests are `sha256:` + lowercase hex of SHA-256 of the exact UTF-8 rendering; the Request's binding carries renderer_version 2, the profile and that digest.
 
 ### Byte vectors
@@ -32,6 +32,11 @@ The file holds, per statement: the Statement, its canonical bytes, both renderin
 | sv2-002 | cli_approval | primary mldsa44_ed25519 | `sha256:561ae08118dd1f35ae9ce24349dd93199c5f3706de4cf8abb3a1e775fabf745a` | `sha256:0572d824a5a4c977609fba5b6c1314f7b6519d97ff0b239acc2a5d97a878a3e8` | `sha256:9c84b06013d37cf873f3ac3396f57ef5c82226742069f612895e70c129eb9f30` |
 | sv2-003 | relay_instruction | companion mldsa44_ed25519, primary ed25519_sk | `sha256:d377bd58674f4b3310dacb6aae8da0da453c3eeeae31fcd2b7646a054b36e626` | `sha256:014e7c35271ed97c45f3e71071adac9ca7da8edb243cef4bd8491efc26a6348b` | `sha256:d5dfe4eeb3e4c146f7935097c55b54121b49564d600e888b7c420b0efa41d85a` |
 | sv2-004 | manual_attestation | primary ed25519 | `sha256:e8e0bc841c6755c652c7662dc447e45f264d4a0e28e5ab552b034f6879d09c0c` | `sha256:67f6bb4cc61e8e44957c5cf51df97ab9170eb8f3ab605f9414d2f7b8cea9946b` | `sha256:bcb7d53d96c93f71a3a383db56a5411cc939c590bcf7958d7a8ae0b3aea8dce0` |
+| sv2-005 | release | primary ed25519 | `sha256:c9fcc394fe3cb1e5af8ef36916275ef176c1e3820e4111ddbe8231eb8819ee5b` | `sha256:2c7c529771b5be137b57b237e9518e6d684136ade4f3e9d060b43939dbd63ae4` | `sha256:46ea5d785cbb06c765b2b154fa06f1717727d49133b82069061aa1983c6e2a61` |
+| sv2-006 | package | primary ed25519 | `sha256:d5b47c262f153224c71e588214baf5d16a58117e808c5e07588fde57c415bceb` | `sha256:fac892033c5f7aceb368d25c8191416b3ac80391eb3f89bfadb12c63d821695b` | `sha256:5ca3f10c267bc4d07431d02e580373dd2e85ed6d22c5d47551a6d07013398ec3` |
+
+The OpenSSH integration test makes release and package signatures with a
+fresh fixture key and verifies both namespace directions.
 
 Response vectors hold real OpenSSH 10.6p2 signatures over the listed Request bytes. Each verifies with the allowed-signers line of its key, principal `operator`, and yields the listed observed key type.
 

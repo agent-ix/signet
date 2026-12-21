@@ -8,10 +8,11 @@ use ix_signet::{
     keys::SignerMode,
     openssh::{successful_fingerprint, Flags, KeyUse, OpenSsh},
     session,
-    statement::digest,
+    statement::{digest, Statement},
     workflow, ErrorCode,
 };
 use ix_trace_rs::trace;
+use serde_json::json;
 use std::time::Duration;
 #[test]
 #[trace(
@@ -148,6 +149,107 @@ fn real_software_roundtrip_separates_validity_from_local_trust() {
     );
     assert_ne!(digest(&original), digest(b"changed"));
 }
+
+#[test]
+#[trace("FR-001-AC-3", "FR-015-AC-6")]
+fn release_and_package_sign_in_separate_namespaces() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.policy.snapshot().unwrap();
+    let allowed = std::str::from_utf8(&snapshot.allowed_signers).unwrap();
+    let legacy = allowed.replace(",signet.release.v2,signet.package.v2", "");
+    let recognized = fixture.tool.recognize(KeyType::Ed25519).unwrap();
+    for (kind, field, target, namespace, other) in [
+        (
+            "release",
+            "tag",
+            "refs/tags/v2.1",
+            "signet.release.v2",
+            "signet.package.v2",
+        ),
+        (
+            "package",
+            "bundle",
+            "submission.zip",
+            "signet.package.v2",
+            "signet.release.v2",
+        ),
+    ] {
+        let mut document = serde_json::to_value(fixture.live().fields()).unwrap();
+        document["purpose"] = json!({
+            "kind": kind,
+            (field): target,
+            "manifest_digest": digest(b"fixture manifest"),
+            "subjects": [{ "name": "artifact", "digest": digest(b"fixture artifact") }],
+        });
+        document["nonce"] = json!(null);
+        let statement = Statement::decode(document.to_string().as_bytes()).unwrap();
+        assert_eq!(statement.fields().purpose.namespace(), namespace);
+        assert!(!statement.fields().purpose.single_use());
+        let mut session = fixture.import(statement).unwrap();
+        fixture.sign_session(&mut session).unwrap();
+        let response = workflow::response(&session).unwrap();
+        let payload = response.request().signing_bytes().unwrap();
+        let signature = response.signatures()[0].signature.as_bytes();
+        let verify = |expected, signers: &[u8]| {
+            fixture
+                .tool
+                .verify_raw(
+                    &payload,
+                    signature,
+                    expected,
+                    "operator",
+                    fixture.fingerprint(),
+                    &recognized,
+                    signers,
+                )
+                .unwrap()
+        };
+        let correct = verify(namespace, allowed.as_bytes());
+        assert!(correct.signature_valid && correct.principal_trusted);
+        assert!(!verify(other, allowed.as_bytes()).signature_valid);
+        let prior = verify(namespace, legacy.as_bytes());
+        assert!(prior.signature_valid && !prior.principal_trusted);
+    }
+}
+#[test]
+#[trace("FR-015-AC-6", "FR-005-AC-3")]
+fn a_legacy_v2_enrollment_signs_and_verifies_an_existing_purpose() {
+    let mut fixture = Fixture::new();
+    let mut key = fixture.enrollment.primary().clone();
+    key.public.allowed_signers_line = key
+        .public
+        .allowed_signers_line
+        .replace(",signet.release.v2,signet.package.v2", "");
+    let legacy = ix_signet::enrollment::Enrollment::new("operator", vec![key]).unwrap();
+    fixture.policy = common::write_policy(
+        &std::fs::canonicalize(fixture.directory.path())
+            .unwrap()
+            .join("legacy-policy"),
+        &legacy,
+    );
+    let allowed = fixture.policy.snapshot().unwrap().allowed_signers;
+    assert_eq!(allowed, legacy.allowed_signers());
+    fixture.enrollment = legacy;
+    let mut session = fixture.import(fixture.live()).unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let response = workflow::response(&session).unwrap();
+    let namespace = response.request().statement().fields().purpose.namespace();
+    assert_eq!(namespace, "signet.cli-approval.v2");
+    let verified = fixture
+        .tool
+        .verify_raw(
+            &response.request().signing_bytes().unwrap(),
+            response.signatures()[0].signature.as_bytes(),
+            namespace,
+            "operator",
+            fixture.fingerprint(),
+            &fixture.tool.recognize(KeyType::Ed25519).unwrap(),
+            &allowed,
+        )
+        .unwrap();
+    assert!(verified.signature_valid && verified.principal_trusted);
+}
+
 #[test]
 #[trace("FR-003-AC-3", "FR-003-AC-4")]
 fn captured_hardware_flags_preserve_unknown_up_uv_zero_and_native_extra_bit() {

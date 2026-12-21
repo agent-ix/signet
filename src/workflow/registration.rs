@@ -21,7 +21,7 @@ use crate::{
     openssh::OpenSsh,
     registration::{self, Event, QualifiedWorker, Reply, Request, VerifiedCandidate},
     session::{integrated::Dir, EnrollStep, NativeReference, OperatorAction, PublicationIntent},
-    statement::{decode, digest},
+    statement::{decode, digest, NAMESPACES},
     Error, ErrorCode, ErrorLayer, Result,
 };
 
@@ -35,6 +35,11 @@ use record::{
 const ROOT: &str = "integrated-registration";
 const PREFIX: &str = "integrated-";
 const SESSION: ErrorLayer = ErrorLayer::Session;
+
+#[implements("FR-004-AC-29")]
+fn current_namespaces_digest() -> String {
+    digest(NAMESPACES.join(",").as_bytes())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Phase {
@@ -481,7 +486,7 @@ impl Registration {
         self.save(next)
     }
 
-    #[implements("FR-004-AC-28", "NFR-001-AC-3")]
+    #[implements("FR-004-AC-28", "FR-004-AC-29", "NFR-001-AC-3")]
     fn generate(
         &mut self,
         worker: &QualifiedWorker,
@@ -504,6 +509,7 @@ impl Registration {
             bindings: Vec::new(),
             stopped: false,
             failure: None,
+            allowed_namespaces_digest: Some(current_namespaces_digest()),
         });
         self.save(next)?;
         let request = Request {
@@ -628,10 +634,8 @@ impl Registration {
         let Some(role) = self.directory.child(role_name(choice.role()))? else {
             return Ok(None);
         };
-        let attempt = self.record.steps[index]
-            .attempt
-            .as_ref()
-            .ok_or_else(invalid)?;
+        let step = &self.record.steps[index];
+        let attempt = step.attempt.as_ref().ok_or_else(invalid)?;
         if !attempt.stopped || attempt.bindings.len() != 2 {
             return Err(interrupted(
                 "role seal has no completed worker and verifier scope",
@@ -639,12 +643,30 @@ impl Registration {
         }
         let incomplete = || artifact("sealed role is missing a required file");
         let encoded = role.read(SEAL)?.ok_or_else(incomplete)?;
+        let seal_digest = digest(&encoded);
+        let recorded = match &step.observed {
+            Some(Observed::Generated { seal_digest: saved }) if saved == &seal_digest => true,
+            Some(_) => return Err(artifact("recorded role seal changed")),
+            None if attempt.allowed_namespaces_digest.as_deref()
+                == Some(current_namespaces_digest().as_str()) => false,
+            None => return Err(artifact(
+                "registration attempt has no matching namespace binding; archive and start a new registration",
+            )),
+        };
         let private = role.read(KEY)?.ok_or_else(incomplete)?;
         let public = role.read(PUBLIC)?.ok_or_else(incomplete)?;
         let seal: Seal = decode(&encoded, SESSION)?;
         let path = self.path.join(role_name(choice.role()));
-        let key = seal.read_key(&self.record, choice, attempt, &path, &private, &public)?;
-        Ok(Some((key, digest(&encoded))))
+        let key = seal.read_key(
+            &self.record,
+            choice,
+            attempt,
+            &path,
+            &private,
+            &public,
+            recorded,
+        )?;
+        Ok(Some((key, seal_digest)))
     }
 
     fn reconcile_role(&mut self, index: usize, choice: KeyChoice) -> Result<()> {
@@ -660,6 +682,7 @@ impl Registration {
         self.recorded_keys(plan).collect()
     }
 
+    #[implements("FR-004-AC-29", "FR-015-AC-6")]
     fn recorded_keys<'a>(
         &'a self,
         plan: &'a EnrollmentPlan,
@@ -670,15 +693,10 @@ impl Registration {
             .enumerate()
             .map_while(|(index, (choice, step))| Some((index, *choice, step.observed.as_ref()?)))
             .map(move |(index, choice, observed)| match observed {
-                Observed::Generated { seal_digest } => {
-                    let (key, observed) = self
-                        .sealed_key(index, choice)?
-                        .ok_or_else(|| artifact("recorded role seal is missing"))?;
-                    if &observed != seal_digest {
-                        return Err(artifact("recorded role seal changed"));
-                    }
-                    Ok(key)
-                }
+                Observed::Generated { .. } => self
+                    .sealed_key(index, choice)?
+                    .map(|(key, _)| key)
+                    .ok_or_else(|| artifact("recorded role seal is missing")),
                 Observed::Native(found) => {
                     let reference = self.record.native.as_ref().ok_or_else(invalid)?;
                     let key = &found.key;
@@ -701,8 +719,10 @@ impl Registration {
                     let bytes =
                         crate::session::read_bounded(&key.public_key, ErrorLayer::Identity)?;
                     if digest(&bytes) != found.public_key_digest
-                        || crate::identity::signer_line(&self.record.principal, &key.public_key)?
-                            != key.public.allowed_signers_line
+                        || !crate::identity::matches_signer_line(
+                            &crate::identity::signer_line(&self.record.principal, &key.public_key)?,
+                            &key.public.allowed_signers_line,
+                        )
                     {
                         return Err(artifact("native public key changed"));
                     }

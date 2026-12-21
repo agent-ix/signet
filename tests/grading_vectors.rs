@@ -384,6 +384,29 @@ fn a_software_p256_key_never_passes_for_the_enclave_primary() {
 }
 
 #[test]
+#[trace("FR-016-AC-5")]
+fn release_and_package_select_independent_policy_rules() {
+    let policy: VerifierPolicy = serde_json::from_value(json!({
+        "version": 1,
+        "default_rule": rule("classical_256", false, None),
+        "purpose_rules": [
+            {"purpose": "release", "rule": rule("classical_256", true, None)},
+            {"purpose": "package", "rule": rule("classical_384", false, None)}
+        ],
+    }))
+    .unwrap();
+    let keys = KeyList::new([ok(touch())]).unwrap();
+    for (purpose, expected) in [
+        (PurposeKind::Release, Grade::PostQuantumMissing),
+        (PurposeKind::Package, Grade::BelowPolicy),
+        (PurposeKind::EaApproval, Grade::Approved),
+    ] {
+        let applied = policy.rule_in_force(Some(purpose), 1);
+        assert_eq!(grade(&keys, &applied.in_force).grade, expected);
+    }
+}
+
+#[test]
 #[trace("FR-017-AC-1", "FR-003-AC-1", "FR-003-AC-14")]
 fn observations_are_one_per_enrolled_role_and_unknown_stays_unknown() {
     let untrusted = runs(true, "ED25519-SK", &fingerprint('X'), false, Some(UP));

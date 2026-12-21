@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::{artifact, invalid};
 use crate::{
     enrollment::{EnrolledKey, EnrollmentPlan, KeyRequest, PublicKey},
-    identity::canonical_line,
+    identity::{canonical_line, matches_signer_line},
     keys::{KeyChoice, KeyRole, SignerMode},
     registration::{ScopeBinding, WorkerPhase},
     session::{integrated::FileIdentity, NativeReference, Provenance, PublicationIntent, StepKey},
@@ -68,6 +68,8 @@ pub(super) struct Attempt {
     pub(super) bindings: Vec<ScopeBinding>,
     pub(super) stopped: bool,
     pub(super) failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) allowed_namespaces_digest: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -170,6 +172,7 @@ impl Record {
 }
 
 impl Step {
+    #[implements("FR-004-AC-29")]
     fn validate(&self, choice: KeyChoice) -> Result<()> {
         let is_native = choice.mode() == SignerMode::MacosNative;
         if let Some(attempt) = &self.attempt {
@@ -181,6 +184,10 @@ impl Step {
                     .failure
                     .as_deref()
                     .is_some_and(|code| ErrorCode::from_code(code).is_none())
+                || attempt
+                    .allowed_namespaces_digest
+                    .as_deref()
+                    .is_some_and(|value| !is_digest(value))
             {
                 return Err(invalid());
             }
@@ -222,7 +229,7 @@ impl Attempt {
 }
 
 impl Seal {
-    #[implements("FR-004-AC-29")]
+    #[implements("FR-004-AC-29", "FR-015-AC-6")]
     pub(super) fn read_key(
         &self,
         record: &Record,
@@ -231,6 +238,7 @@ impl Seal {
         directory: &Path,
         private: &[u8],
         public: &[u8],
+        recorded: bool,
     ) -> Result<EnrolledKey> {
         if self.session != record.id
             || self.operation != attempt.id
@@ -238,11 +246,28 @@ impl Seal {
             || self.worker != record.worker
             || self.private_digest != digest(private)
             || self.public_digest != digest(public)
-            || self.public != public_facts(&record.principal, choice, public)?
         {
             return Err(artifact(
                 "sealed registration key differs from its operation",
             ));
+        }
+        let mut observed = public_facts(&record.principal, choice, public)?;
+        let line_matches = if recorded {
+            matches_signer_line(
+                &observed.allowed_signers_line,
+                &self.public.allowed_signers_line,
+            )
+        } else {
+            observed.allowed_signers_line == self.public.allowed_signers_line
+        };
+        if !line_matches {
+            return Err(artifact("sealed registration signer line changed"));
+        }
+        observed
+            .allowed_signers_line
+            .clone_from(&self.public.allowed_signers_line);
+        if self.public != observed {
+            return Err(artifact("sealed registration public key changed"));
         }
         Ok(EnrolledKey {
             public: self.public.clone(),

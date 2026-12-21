@@ -91,7 +91,7 @@ fn swift_static_client_matches_vectors_and_refuses_adverse_requests_without_a_pr
     ))
     .unwrap()
     .statements;
-    assert_eq!(vectors.len(), 4);
+    assert_eq!(vectors.len(), 6);
     // The helper signs the primary step, listed last.
     let primary = |statement: &Statement| {
         statement
