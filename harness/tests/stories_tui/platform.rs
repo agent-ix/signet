@@ -119,24 +119,22 @@ fn configure(view: &mut ViewDriver, existing: Option<&Identity>) {
     };
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(method);
-    assert!(row(&screen, &["Signing method"]) < row(&screen, &["Post-quantum"]));
     let secondary = row(&screen, &["Secondary key", "mldsa44-ed25519"]);
-    assert!(row(&screen, &["Post-quantum"]) < secondary);
+    assert!(row(&screen, &["Signing method"]) < secondary);
     assert!(secondary < row(&screen, &["Signer name"]));
-    row(&screen, &["Post-quantum", "Required"]);
+    row(&screen, &["Secondary key", "post-quantum"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
     row(&screen, &["Primary", "ecdsa-sk"]);
     // Check each direction on its own. Returning to the name field ensures
     // we read the frame after the key, even when nothing should change.
     view.send(ENTER);
     for arrow in [RIGHT, "\x1b[D"] {
-        view.step("› Post-quantum", &format!("{arrow}{ENTER}"));
         view.step("› Secondary key", &format!("{arrow}{ENTER}"));
         let name = view.see("› Signer name");
-        row(&name, &["Post-quantum", "Required"]);
+        row(&name, &["Secondary key", "post-quantum"]);
         row(&name, &["Companion", "mldsa44-ed25519"]);
         if arrow == RIGHT {
-            view.send("\x1b[A\x1b[A");
+            view.send("\x1b[A");
         }
     }
     view.send("operator\r");
@@ -860,7 +858,7 @@ fn platform_status_and_method_picker_agree_without_contacting_the_provider() {
             assert!(last.contains("Windows Hello declaration"), "{last}");
             assert!(last.contains("never in OpenSSH"), "{last}");
         }
-        row(&last, &["Post-quantum", "Required"]);
+        row(&last, &["Secondary key", "post-quantum"]);
         assert_eq!(last.contains("CTK reference"), native);
         assert!(!last.contains(hidden));
         view.send(RIGHT);
@@ -895,9 +893,9 @@ fn platform_round_trip(hello: bool) {
     menu(&mut view, ENROLL);
     view.step("Signing method", &RIGHT.repeat(steps));
     let screen = view.see(label);
-    row(&screen, &["Post-quantum", "Required"]);
+    row(&screen, &["Secondary key", "post-quantum"]);
     row(&screen, &["Companion", "mldsa44-ed25519"]);
-    view.send("\r\r\roperator\r\r");
+    view.send("\r\roperator\r\r");
     view.see("Review signer setup");
     assert!(signer.journal().is_empty());
     companion(&mut view);

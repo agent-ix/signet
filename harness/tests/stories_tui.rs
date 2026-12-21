@@ -214,14 +214,13 @@ fn dual_mode_from_the_view() {
     menu(&mut view, ENROLL);
     view.step("Signing method", &format!("{RIGHT}{ENTER}"));
     let choices = view.see("› Primary key");
-    row(&choices, &["Post-quantum", "On · software companion"]);
     row(&choices, &["Secondary key", "mldsa44-ed25519"]);
     row(&choices, &["›", "Primary key", "ed25519-sk"]);
-    assert!(row(&choices, &["Primary key"]) < row(&choices, &["Post-quantum"]));
+    assert!(row(&choices, &["Primary key"]) < row(&choices, &["Secondary key"]));
     view.send(&format!("{ENTER}{RIGHT}"));
-    let single = view.see("YubiKey only");
+    let single = view.see("‹ None ›");
     assert_eq!(
-        row(&single, &["Secondary key", "mldsa44-ed25519"]),
+        row(&single, &["Secondary key", "‹ None ›"]),
         row(&choices, &["Secondary key"])
     );
     assert!(!single.contains("Companion key"));
@@ -229,8 +228,7 @@ fn dual_mode_from_the_view() {
     let screen = view.see("Companion key");
     let companion = row(&screen, &["Companion key", "Software", "mldsa44-ed25519"]);
     assert!(row(&screen, &["Primary key", "YubiKey", "ed25519-sk"]) < companion);
-    row(&screen, &["›", "Post-quantum", "On"]);
-    view.send(ENTER);
+    row(&screen, &["›", "Secondary key", "post-quantum"]);
     view.step("› Secondary key", ENTER);
     view.step("Your public name", "attest\r\r");
     view.see("Registration unavailable");
@@ -430,10 +428,7 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
     row(&setup, &["ecdsa384-sk", "Not supported"]);
 
     menu(&mut view, ENROLL);
-    view.step(
-        "Signing method",
-        &format!("{RIGHT}\r{RIGHT}\r\r\rattest\r\r"),
-    );
+    view.step("Signing method", &format!("{RIGHT}\r{RIGHT}\r\rattest\r\r"));
     let refusal = view.see("› [ Next → ]");
     row(&refusal, &["Primary key", "ecdsa384-sk"]);
     assert_eq!(
@@ -1042,12 +1037,11 @@ fn linux_explains_unavailable_broker_and_filters_foreign_methods() {
         "YubiKey · no required touch",
     ] {
         let screen = view.see(label);
-        row(&screen, &["Post-quantum", "On · software companion"]);
         row(&screen, &["Secondary key", "mldsa44-ed25519"]);
         view.send(RIGHT);
     }
     let unavailable = view.see("Fingerprint · Linux TPM");
-    row(&unavailable, &["Post-quantum", "Required"]);
+    row(&unavailable, &["Secondary key", "post-quantum"]);
     view.send(RIGHT);
     let wrapped = view.see("Software key");
     assert!(
