@@ -532,7 +532,7 @@ fn keycaps_and_selection_have_contrast_and_text_does_not_choose_status() {
 }
 
 #[test]
-#[trace("FR-007-AC-8", "FR-007-AC-9")]
+#[trace("FR-007-AC-5", "FR-007-AC-8", "FR-007-AC-9")]
 fn signet_animates_and_hides_undersized_art_without_covering_controls() {
     fn art(c: char) -> bool {
         "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█".contains(c) || ('\u{2801}'..='\u{28ff}').contains(&c)
@@ -619,6 +619,12 @@ fn signet_animates_and_hides_undersized_art_without_covering_controls() {
             ..Dashboard::default()
         };
         let buffer = render(&app, 100, 32);
+        assert!((0..100).all(|x| buffer[(x, 1)].symbol() == " "));
+        let narrow = render(&app, 48, 12);
+        assert!((0..48)
+            .map(|x| narrow[(x, 1)].symbol())
+            .collect::<String>()
+            .contains(keycap));
         let footer: String = (0..100).map(|x| buffer[(x, 31)].symbol()).collect();
         assert!(footer.contains("Enter"));
         assert!(

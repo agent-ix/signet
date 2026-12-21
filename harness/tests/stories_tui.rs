@@ -410,7 +410,7 @@ fn dual_mode_from_the_view() {
 }
 
 #[test]
-#[trace("FR-005-AC-7", "FR-018-AC-3")]
+#[trace("FR-005-AC-7", "FR-007-AC-5", "FR-018-AC-3")]
 fn unsupported_primary_is_refused_before_enrollment_starts() {
     let signer = Installation::new();
     let mut view = launch(&signer, &[]);
@@ -424,12 +424,19 @@ fn unsupported_primary_is_refused_before_enrollment_starts() {
         "Signing method",
         &format!("{RIGHT}\r{RIGHT}\r{RIGHT}\rattest\r\r"),
     );
-    let refusal = view.see("unavailable/tool:");
-    assert!(
-        refusal.contains("does not support key type ecdsa384-sk"),
+    let refusal = view.see("› [ Next → ]");
+    row(&refusal, &["Primary key", "ecdsa384-sk"]);
+    assert_eq!(
+        refusal.matches("× OpenSSH does not support ecdsa384-sk").count(),
+        1,
         "{refusal}"
     );
-    view.step("Check", ESCAPE);
+    assert!(!refusal.contains("unavailable/tool:"));
+    view.send(DETAILS);
+    let details = view.see("SSH-KEYGEN KEY TYPES");
+    row(&details, &["ecdsa384-sk", "Not supported"]);
+    view.send(ESCAPE);
+    view.step("› [ Next → ]", ESCAPE);
     view.see("Not configured");
     quit(view);
 

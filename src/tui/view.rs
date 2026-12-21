@@ -151,6 +151,21 @@ pub enum Tone {
 /// Semantic content shared by workflow producers, the renderer and previews.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Section {
+    /// A selected key in the setup preview.
+    KeyPreview {
+        /// Match the column layout used by the preview heading.
+        wide: bool,
+        /// Role shown in the first column.
+        role: String,
+        /// Key provider.
+        source: String,
+        /// Selected key type.
+        algorithm: String,
+        /// Protection tier.
+        protection: String,
+        /// Whether this route failed the support check.
+        refused: bool,
+    },
     /// Position in a signing ceremony. Never derived from statement text.
     SigningStep {
         /// One-based position.
@@ -485,7 +500,7 @@ fn section_lines(
     sections: &[Section],
     palette: &Palette,
     width: u16,
-    quiet_positive: bool,
+    summary: bool,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let label_width = sections
@@ -522,9 +537,43 @@ fn section_lines(
             Section::Field { label, value } => {
                 row_lines(&mut lines, label, value, " ", palette.label(), label_width);
             }
+            Section::KeyPreview {
+                role,
+                source,
+                algorithm,
+                protection,
+                refused,
+                wide,
+            } => {
+                let key_style = if *refused {
+                    palette.tone(Tone::Negative).1
+                } else {
+                    Style::default()
+                };
+                let role = Span::styled(format!("  {:<15}", safe_text(role)), palette.label());
+                let source = safe_text(source);
+                let algorithm = safe_text(algorithm);
+                let protection = safe_text(protection);
+                if *wide {
+                    lines.push(Line::from(vec![
+                        role,
+                        Span::raw(format!("{source:<16}")),
+                        Span::styled(format!("{algorithm:<19}"), key_style),
+                        Span::raw(protection),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![role, Span::raw(source)]));
+                    lines.push(Line::from(vec![
+                        Span::raw("                 "),
+                        Span::styled(algorithm, key_style),
+                    ]));
+                    lines.push(Line::raw(format!("                 {protection}")));
+                }
+                continue;
+            }
             Section::Status { label, value, tone } => {
                 let (glyph, style) = palette.tone(*tone);
-                if quiet_positive && *tone == Tone::Positive && label.is_empty() {
+                if summary && matches!(tone, Tone::Positive | Tone::Negative) && label.is_empty() {
                     // Standalone status starts in the same column as the key names.
                     lines.push(Line::from(vec![
                         Span::raw("  "),
@@ -536,7 +585,7 @@ fn section_lines(
                 let start = lines.len();
                 row_lines(&mut lines, label, value, glyph, style, label_width);
                 for line in &mut lines[start..] {
-                    if quiet_positive && *tone == Tone::Positive {
+                    if summary && *tone == Tone::Positive {
                         line.style = palette.label();
                         line.spans[1].style = palette.label();
                     } else {
@@ -826,6 +875,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &Dashboard) {
     let context = if app.screen.kind == ScreenKind::Overview {
         if area.width < 90 && matches!(app.screen.controls, Controls::Menu) {
             Line::styled(format!(" › {action}"), palette.heading())
+        } else if matches!(app.screen.controls, Controls::Menu) {
+            Line::default()
         } else {
             Line::styled(format!("   {action}"), palette.label())
         }
