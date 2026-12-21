@@ -679,8 +679,8 @@ fn qualified_registration_package_tui() {
     let mut view = ViewDriver::launch_at(SIGNET, &hardware, &["--keygen", KEYGEN], 32, 100);
     view.step("Not configured", ENTER);
     view.step("Signing method", &format!("{RIGHT}\r\r{RIGHT}"));
-    let single = view.see("YubiKey only");
-    assert!(!single.contains("Secondary key type"));
+    let single = view.see("‹ None ›");
+    assert!(single.contains("Secondary key") && !single.contains("Companion key"));
     view.send("\rdevice\r\r");
     view.step("Review registration", ENTER);
     let secret = format!("{PASSPHRASE}{ENTER}");
@@ -790,8 +790,8 @@ fn simulated_registration_package_tui() {
         let home = temporary.path().join(name);
         let mut view = ViewDriver::launch_at(SIGNET, &home, &["--keygen", KEYGEN], 32, 100);
         view.step("Not configured", ENTER);
-        view.step("Signing method", "\x1b[C\r\r\r");
-        view.step("› Secondary key type", &format!("\r{name}\r\r"));
+        view.step("Signing method", "\x1b[C\r\r");
+        view.step("› Secondary key", &format!("\r{name}\r\r"));
         let plan = view.see("Review registration");
         assert!(plan.contains("Companion") && plan.contains("Primary"));
         view.send(ENTER);

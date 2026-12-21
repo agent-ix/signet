@@ -87,7 +87,7 @@ fn escape_in_real_forms_choices_confirmation_and_session_picker_is_neutral_back(
             if cfg!(target_os = "linux") {
                 "Fingerprint · Linux TPM"
             } else if cfg!(any(target_os = "macos", windows)) {
-                "Required · companion"
+                "Secondary key"
             } else {
                 "YubiKey · no required touch"
             },

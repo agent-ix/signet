@@ -86,6 +86,7 @@ fn route(mode: SignerMode, class: Option<AuthenticatorClass>) -> EnrollmentRoute
     route.companion = route.companion_rule() == CompanionRule::Required;
     route
 }
+const SECONDARY: &str = "mldsa44-ed25519 · post-quantum";
 struct Setup {
     report: SetupReport,
     details: Screen,
@@ -213,30 +214,23 @@ impl Draft for Setup {
             )),
             CompanionRule::Optional => {
                 rows.push(choice(
-                    "Primary key type",
+                    "Primary key",
                     &mut self.primary,
                     selected.key_types().into_iter().map(KeyType::keygen_name),
                     "Choose a type both sides support.",
                 ));
                 rows.push(choice(
-                    "Post-quantum",
+                    "Secondary key",
                     &mut self.post_quantum,
-                    ["On · software companion", "Off · YubiKey only"],
-                    "Add a post-quantum software key.",
+                    [SECONDARY, "None"],
+                    "Choose a post-quantum companion or None for YubiKey only.",
                 ));
             }
-            CompanionRule::Required => rows.push(Field::fixed(
-                "Post-quantum",
-                "Required · companion",
+            CompanionRule::Required => rows.push(Field::read_only_choice(
+                "Secondary key",
+                SECONDARY,
                 "This platform identity requires a second signature from a software key.",
             )),
-        }
-        if selected.companion {
-            rows.push(Field::read_only_choice(
-                "Secondary key type",
-                KeyType::COMPANION.keygen_name(),
-                "Signet supports one companion key type.",
-            ));
         }
         rows.push(
             text(
@@ -329,11 +323,9 @@ impl Draft for Setup {
                     .is_none_or(|r| r.reason.is_some() || r.capability != KeyCapability::Available),
             });
         }
-        rows.push(Section::Text(String::new()));
         if let Some(message) = self.blocked() {
+            rows.push(Section::Text(String::new()));
             rows.push(screens::status("", &message, Tone::Negative));
-        } else {
-            rows.push(screens::status("", "OpenSSH compatible", Tone::Positive));
         }
         if selected.companion_rule() == CompanionRule::Required {
             rows.push(Section::Note(screens::COMPANION_NOTE.into()));
@@ -594,8 +586,7 @@ mod tests {
             for hint in [
                 "Each signature",
                 "Choose a type",
-                "Add a post-quantum",
-                "Signet supports one",
+                "Choose a post-quantum",
                 "Your public name",
                 "Review your choices",
             ] {
@@ -623,9 +614,8 @@ mod tests {
                 };
                 let positions = [
                     "Signing method",
-                    "Primary key type",
-                    "Post-quantum",
-                    "Secondary key type",
+                    "Primary key",
+                    "Secondary key",
                     "Signer name",
                     "[ Next → ]",
                     if width >= 80 {
@@ -636,8 +626,12 @@ mod tests {
                 ]
                 .map(row);
                 assert!(positions.is_sorted());
-                let secondary = &rows[positions[3] as usize];
-                assert!(secondary.contains("‹ mldsa44-ed25519 ›"));
+                let secondary = &rows[positions[2] as usize];
+                assert!(secondary.contains(if width >= 80 {
+                    "‹ mldsa44-ed25519 · post-quantum ›"
+                } else {
+                    "‹ mldsa44-ed25519 · PQ ›"
+                }));
                 let x = secondary.chars().position(|c| c == '‹').unwrap();
                 assert_eq!(
                     rows[positions[1] as usize].chars().position(|c| c == '‹'),
@@ -645,10 +639,10 @@ mod tests {
                 );
                 for arrow in ['‹', '›'] {
                     let x = secondary[..secondary.rfind(arrow).unwrap()].chars().count() as u16;
-                    assert_eq!(buffer[(x, positions[3])].fg, Color::Rgb(163, 182, 200));
+                    assert_eq!(buffer[(x, positions[2])].fg, Color::Indexed(75));
                 }
-                if hint == "Signet supports one" {
-                    assert!(!rows.join("").contains("Change"));
+                if hint == "Choose a post-quantum" {
+                    assert!(rows.join("").contains("Change"));
                 }
                 assert_eq!(positions, *initial.get_or_insert(positions));
                 assert_eq!(rows[0].trim(), "⊖ S I G N E T");
@@ -665,19 +659,19 @@ mod tests {
                     }
                 }
                 if hint == "Review your choices" {
-                    assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(25, 51, 47));
+                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(25, 51, 47));
                 } else {
-                    assert_eq!(buffer[(3, positions[5])].fg, Color::Indexed(78));
-                    assert_eq!(buffer[(3, positions[5])].bg, Color::Rgb(23, 32, 40));
+                    assert_eq!(buffer[(3, positions[4])].fg, Color::Indexed(78));
+                    assert_eq!(buffer[(3, positions[4])].bg, Color::Rgb(23, 32, 40));
                 }
-                assert!(row(hint) > positions[6]);
-                let usb_row = row("YubiKey connected");
+                assert!(row(hint) > positions[5]);
+                let usb_row = row("✓ YubiKey connected");
                 assert_eq!(
                     usb_row,
                     if width >= 80 {
-                        row("✓ OpenSSH compatible")
+                        row("Companion key") + 2
                     } else {
-                        positions[6]
+                        positions[5]
                     }
                 );
                 assert!(!rows[1].contains("YubiKey"));
@@ -698,7 +692,12 @@ mod tests {
                     .all(|cell| cell.bg != Color::Rgb(121, 229, 192)));
                 assert!(!rows.join("").contains("Both keys must sign"));
                 if width >= 80 {
-                    let compatibility = row("✓ OpenSSH compatible");
+                    let compatibility = usb_row;
+                    for key in ["ed25519-sk ✓", "mldsa44-ed25519 ✓"] {
+                        let y = row(key);
+                        let x = rows[usize::from(y)].chars().position(|c| c == '✓').unwrap();
+                        assert_eq!(buffer[(x as u16, y)].fg, Color::Indexed(78));
+                    }
                     let primary = rows
                         .iter()
                         .rposition(|line| line.contains("Primary key"))
@@ -712,7 +711,7 @@ mod tests {
                         .position(|ch| ch == '✓')
                         .unwrap() as u16;
                     assert_eq!(
-                        rows[usize::from(positions[6])].find("KEY"),
+                        rows[usize::from(positions[5])].find("KEY"),
                         Some(usize::from(check))
                     );
                     assert_eq!(buffer[(check, compatibility)].fg, Color::Indexed(78));
@@ -724,7 +723,7 @@ mod tests {
                         buffer[(check + 2, compatibility)].bg,
                         Color::Rgb(23, 32, 40)
                     );
-                    assert_eq!(buffer[(1, positions[6])].bg, Color::Rgb(23, 32, 40));
+                    assert_eq!(buffer[(1, positions[5])].bg, Color::Rgb(23, 32, 40));
                 }
                 editor.key(&mut form, &mut app, KeyCode::Down);
             }
@@ -749,8 +748,8 @@ mod tests {
                 .map(|cell| cell.symbol())
                 .collect();
             assert!(plain.contains("× Check  Enter signer name."));
-            assert!(plain.contains("‹ mldsa44-ed25519 ›"));
-            assert!(plain.contains("YubiKey disconnected"));
+            assert!(plain.contains("‹ mldsa44-ed25519 ·"));
+            assert!(plain.contains("× YubiKey disconnected"));
             form.method = 0;
             form.post_quantum = 1;
             terminal
@@ -764,12 +763,8 @@ mod tests {
                     .chunks(usize::from(width))
                     .map(|row| row.iter().map(|cell| cell.symbol()).collect())
                     .collect();
-                let header = rows.iter().find(|line| line.contains("SOURCE")).unwrap();
-                let status = rows
-                    .iter()
-                    .find(|line| line.trim() == "✓ OpenSSH compatible")
-                    .unwrap();
-                assert_eq!(header.find("KEY"), status.find('✓'));
+                assert!(rows.iter().any(|line| line.contains("ed25519 ✓")));
+                assert!(!rows.iter().any(|line| line.contains("OpenSSH compatible")));
             }
             assert!(!terminal
                 .backend()
@@ -903,7 +898,7 @@ mod tests {
                 .collect();
             assert!(!after.contains("does not support"));
             if width >= 80 {
-                assert!(after.contains("✓ OpenSSH compatible"));
+                assert!(after.contains("ed25519-sk ✓"));
             }
         }
     }
@@ -942,9 +937,9 @@ mod tests {
         assert!(frames[0].contains("Keys to register") && frames[0].ends_with('↓'));
         for (index, detail) in [
             "Primary key",
-            "ed25519-sk",
+            "ed25519-sk ✓",
             "Companion key",
-            "mldsa44-ed25519",
+            "mldsa44-ed25519 ✓",
         ]
         .into_iter()
         .enumerate()
@@ -956,7 +951,7 @@ mod tests {
                 "Missing {detail} in {frames:#?}"
             );
         }
-        assert!(frames[11].contains("✓ OpenSSH compatible") && frames[11].ends_with('↑'));
+        assert!(frames[11].contains("Post-quantum hybrid") && frames[11].ends_with('↑'));
         for _ in 0..12 {
             editor.key(&mut form, &mut app, KeyCode::PageUp);
         }
@@ -990,18 +985,18 @@ mod tests {
             editor.key(&mut form, &mut app, key);
         }
         assert!(form.selected().companion);
-        assert_eq!(form.fields().len(), 5);
+        assert_eq!(form.fields().len(), 4);
         editor.key(&mut form, &mut app, Left);
         assert!(!form.selected().companion);
         assert_eq!(form.fields().len(), 4);
-        for key in [Right, Enter] {
-            editor.key(&mut form, &mut app, key);
-        }
-        for key in [Right, Left] {
-            editor.key(&mut form, &mut app, key);
-            assert!(form.selected().companion);
-            assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
-        }
+        assert_eq!(form.routes().len(), 1);
+        editor.key(&mut form, &mut app, Right);
+        assert!(form.selected().companion);
+        assert_eq!(form.routes()[0].1.unwrap().key_type, KeyType::COMPANION);
+        assert_eq!(
+            SECONDARY.split_whitespace().next(),
+            Some(KeyType::COMPANION.keygen_name())
+        );
     }
 
     fn draft(platform: Platform) -> Setup {
@@ -1052,7 +1047,7 @@ mod tests {
                 .iter()
                 .any(|m| m.1 == mode));
             form.method = form.methods.iter().position(|m| m.1 == mode).unwrap();
-            assert_eq!(form.fields().len(), 4);
+            assert_eq!(form.fields().len(), 3);
             assert_eq!(form.blocked(), None);
             let plan = form.selected().plan("alice").unwrap();
             assert_eq!(plan.keys().primary().key_type(), kind);

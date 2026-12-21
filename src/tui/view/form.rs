@@ -37,7 +37,6 @@ enum Value<'a> {
     Text(&'a mut String, fn(&str) -> Option<&'static str>),
     Choice(&'a mut usize, Vec<&'static str>),
     ReadOnlyChoice(&'static str),
-    Fixed(&'static str),
 }
 
 pub(in crate::tui) struct Field<'a> {
@@ -80,19 +79,6 @@ impl Field<'_> {
         self
     }
     #[implements("FR-007-AC-5")]
-    pub(in crate::tui) fn fixed(
-        name: &'static str,
-        value: &'static str,
-        hint: &'static str,
-    ) -> Self {
-        Self {
-            group: None,
-            name,
-            hint,
-            value: Value::Fixed(value),
-        }
-    }
-    #[implements("FR-007-AC-5")]
     pub(in crate::tui) fn read_only_choice(
         name: &'static str,
         value: &'static str,
@@ -100,7 +86,9 @@ impl Field<'_> {
     ) -> Self {
         Self {
             value: Value::ReadOnlyChoice(value),
-            ..Self::fixed(name, value, hint)
+            name,
+            hint,
+            group: None,
         }
     }
     #[implements("FR-007-AC-5")]
@@ -139,7 +127,6 @@ impl Field<'_> {
     #[implements("FR-007-AC-6")]
     fn value(&self, active: bool, width: usize) -> String {
         let option = match &self.value {
-            Value::Fixed(value) => return value.to_string(),
             Value::ReadOnlyChoice(value) => *value,
             Value::Choice(index, options) => options[**index],
             Value::Text(value, _) => {
@@ -155,6 +142,9 @@ impl Field<'_> {
             }
         };
         if option.chars().count() + 4 > width {
+            if let Some(key) = option.strip_suffix(" · post-quantum") {
+                return format!("‹ {key} · PQ ›");
+            }
             format!("‹{option}›")
         } else {
             format!("‹ {option} ›")
@@ -408,7 +398,7 @@ impl Editor {
             9.. => 2,
             _ => 1,
         };
-        // Keep all six dual-key rows in view at 48×12, with a scrollable summary.
+        // Keep all dual-key rows in view at 48×12, with a scrollable summary.
         let max_form = body.height.saturating_sub(status_height + 1).max(1);
         let height = rows_height.saturating_add(1).min(max_form);
         let [form, mut description, mut status] = Layout::vertical([
@@ -444,25 +434,39 @@ impl Editor {
                 // A compact summary can initially show only its heading. Keep
                 // the observation visible there until the whole preview fits.
                 let (label, tone) = usb_label(status);
-                let badge = Span::styled(label, palette.tone(tone).1);
-                let compact =
-                    lines.len() + usize::from(vertical) * 2 > usize::from(description.height);
-                let row = if compact {
-                    lines.first_mut()
+                let tone = if status == UsbStatus::Observed(Usb::Absent) {
+                    Tone::Negative
                 } else {
-                    lines.last_mut()
+                    tone
                 };
+                let (glyph, style) = palette.tone(tone);
+                let badge = [
+                    Span::styled(format!("{glyph} "), style),
+                    Span::styled(
+                        label,
+                        if tone == Tone::Negative {
+                            style
+                        } else {
+                            palette.label()
+                        },
+                    ),
+                ];
+                let compact =
+                    lines.len() + 2 + usize::from(vertical) * 2 > usize::from(description.height);
+                let row = lines.first_mut().filter(|_| compact);
                 // Reserve the widest observation so hot-plug never reflows the list.
-                let room = "   YubiKey status unavailable".len();
+                let room = "  · YubiKey status unavailable".chars().count();
                 if let Some(row) = row.filter(|row| row.width() + room <= usize::from(width)) {
-                    row.push_span(Span::styled("   ", palette.label()));
-                    row.push_span(badge);
+                    row.push_span(Span::styled("  ", palette.label()));
+                    row.spans.extend(badge);
                 } else {
-                    let badge = Line::from(vec![Span::raw("  "), badge]);
+                    let mut badge_line = Line::raw("  ");
+                    badge_line.spans.extend(badge);
                     if compact {
-                        lines.insert(0, badge);
+                        lines.insert(0, badge_line);
                     } else {
-                        lines.push(badge);
+                        lines.push(Line::default());
+                        lines.push(badge_line);
                     }
                 }
             }
