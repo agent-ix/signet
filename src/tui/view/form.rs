@@ -336,9 +336,13 @@ impl Editor {
             if i == self.focus {
                 selected = rows.len();
             }
-            let value = field.value(i == self.focus, width.saturating_sub(label_width + 4));
+            let gap = if width < 48 { " " } else { "  " };
+            let value = field.value(
+                i == self.focus,
+                width.saturating_sub(label_width + 2 + gap.len()),
+            );
             let name = field.name;
-            let row = format!("{name:label_width$}  {value}");
+            let row = format!("{name:label_width$}{gap}{value}");
             let choice = matches!(field.value, Value::Choice(..));
             let lines = row
                 .chars()
@@ -395,7 +399,8 @@ impl Editor {
             9.. => 2,
             _ => 1,
         };
-        let max_form = body.height.saturating_sub(status_height + 2).max(1);
+        // Keep all six dual-key rows in view at 48×12, with a scrollable summary.
+        let max_form = body.height.saturating_sub(status_height + 1).max(1);
         let height = rows_height.saturating_add(1).min(max_form);
         let [form, mut description, mut status] = Layout::vertical([
             Constraint::Length(height),
