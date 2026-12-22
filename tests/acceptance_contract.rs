@@ -244,7 +244,7 @@ impl SignatureProvider for AcceptingProvider {
             principal_trusted: true,
             observed_key_type: Some(input.key_type),
             fingerprint: Some(input.fingerprint.to_owned()),
-            flags: Flags::default(),
+            flags: Flags { raw: Some(1) },
         })
     }
 }
@@ -349,8 +349,11 @@ fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_to
 #[trace("FR-020-AC-2", "FR-020-AC-3")]
 fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
     let fixture = Fixture::new();
-    let public =
-        PublicEnrollment::new("operator", vec![companion(), public_key(&fixture)]).unwrap();
+    let public = PublicEnrollment::new(
+        "operator",
+        vec![companion(), hardware_primary(&fixture, KeyType::Ed25519Sk)],
+    )
+    .unwrap();
     let receiver = ReceiverEnrollment::from_public(&public, public.allowed_signers()).unwrap();
     let mut fields = fixture.fields();
     fields.signers = public.signers();
