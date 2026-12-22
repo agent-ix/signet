@@ -314,7 +314,7 @@ fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_to
     };
     for wrong in [
         ExpectedContext {
-            purpose: ix_signet::statement::PurposeKind::Release,
+            purpose: ix_signet::grading::PurposeKind::Release,
             ..expected
         },
         ExpectedContext {
