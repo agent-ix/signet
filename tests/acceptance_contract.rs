@@ -711,7 +711,11 @@ fn in_process_provider_refuses_bad_observations_roles_and_late_unsupported_type(
         ],
     )
     .unwrap();
-    for malformed in [reordered, repeated, unenrolled] {
+    for (malformed, malformed_receiver) in [
+        (&reordered, &dual_receiver),
+        (&repeated, &dual_receiver),
+        (&unenrolled, &single_receiver),
+    ] {
         let provider = ScriptedProvider {
             supported: RefCell::new(Vec::new()),
             observed: Cell::new(0),
@@ -726,8 +730,8 @@ fn in_process_provider_refuses_bad_observations_roles_and_late_unsupported_type(
         };
         assert!(
             reevaluate_with(
-                &malformed,
-                &dual_receiver,
+                malformed,
+                malformed_receiver,
                 &policy,
                 dual_context,
                 &At(NOW),
@@ -766,7 +770,7 @@ fn openssh_re_evaluation_keeps_successful_trust_flags_when_enrolled_identity_dif
             signature.as_bytes(),
             namespace,
             "operator",
-            &receiver.roles()[0].fingerprint,
+            &receiver.roles().iter().next().unwrap().fingerprint,
             &recognized,
             receiver.allowed_signers(),
         )
