@@ -13,12 +13,12 @@ use serde::Serialize;
 
 use crate::capability::Recognized;
 use crate::grading::{
-    grade, AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind,
-    RoleEvidence, RoleInput, SignatureObservation,
+    AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind, RoleEvidence,
+    RoleInput, SignatureObservation, grade,
 };
 use crate::identity::ReceiverEnrollment;
-use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode, Tier};
-use crate::openssh::{CheckRecord, Flags, OpenSsh};
+use crate::keys::{KeyList, KeyRole, KeyType, SignerMode, Tier, required_flags};
+use crate::openssh::{CheckRecord, Flags, OpenSsh, Verification};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
@@ -421,22 +421,33 @@ impl SignatureProvider for OpenSshProvider<'_> {
             recognized,
             input.allowed_signers,
         )?;
-        let record = (verification.check_exit == Some(0))
-            .then(|| CheckRecord::parse(verification.check_stdout.as_bytes(), input.namespace))
-            .flatten();
-        let (observed_key_type, fingerprint) = record.as_ref().map_or((None, None), |record| {
-            (
-                Some(*record.key_type().get()),
-                Some(record.fingerprint().get().clone()),
-            )
-        });
-        Ok(ProviderObservation {
-            signature_valid: verification.signature_valid,
-            principal_trusted: verification.principal_trusted,
-            observed_key_type,
-            fingerprint,
-            flags: verification.trust_flags,
-        })
+        Ok(open_ssh_observation(verification, input.namespace))
+    }
+}
+
+#[implements(
+    "FR-003-AC-2",
+    "FR-003-AC-4",
+    "FR-003-AC-11",
+    "FR-003-AC-14",
+    "FR-020-AC-2"
+)]
+fn open_ssh_observation(verification: Verification, namespace: &str) -> ProviderObservation {
+    let record = (verification.check_exit == Some(0))
+        .then(|| CheckRecord::parse(verification.check_stdout.as_bytes(), namespace))
+        .flatten();
+    let (observed_key_type, fingerprint) = record.as_ref().map_or((None, None), |record| {
+        (
+            Some(*record.key_type().get()),
+            Some(record.fingerprint().get().clone()),
+        )
+    });
+    ProviderObservation {
+        signature_valid: verification.signature_valid,
+        principal_trusted: verification.principal_trusted,
+        observed_key_type,
+        fingerprint,
+        flags: verification.trust_flags,
     }
 }
 
@@ -723,12 +734,40 @@ fn inspect_with(
 mod tests {
     use ix_trace_rs::trace;
 
-    use super::{AcceptanceVerdict, SelectedPolicy};
+    use super::{AcceptanceVerdict, SelectedPolicy, open_ssh_observation};
     use crate::authenticator::AuthenticatorClass;
     use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
     use crate::keys::{KeyRole, KeyType, SignerMode};
-    use crate::openssh::Flags;
+    use crate::openssh::{Flags, Verification};
     use crate::{ErrorCode, ErrorLayer};
+
+    #[test]
+    #[trace("FR-003-AC-2", "FR-003-AC-4", "FR-003-AC-14", "FR-020-AC-2")]
+    fn open_ssh_adapter_keeps_known_trust_flags_when_enrolled_fingerprint_fails() {
+        let fingerprint = format!("SHA256:{}A", "A".repeat(42));
+        let verification = Verification {
+            signature_valid: true,
+            principal_trusted: false,
+            fingerprint: Some(fingerprint.clone()),
+            flags: Flags::default(),
+            trust_flags: Flags { raw: Some(0x05) },
+            check_exit: Some(0),
+            check_stdout: format!("Good \"ns\" signature with ED25519 key {fingerprint}\n"),
+            check_stderr: String::new(),
+            verify_exit: Some(0),
+            verify_stdout: String::new(),
+            verify_stderr: String::new(),
+        };
+        let observation = open_ssh_observation(verification, "ns");
+        assert!(observation.signature_valid);
+        assert!(!observation.principal_trusted);
+        assert_eq!(observation.observed_key_type, Some(KeyType::Ed25519));
+        assert_eq!(
+            observation.fingerprint.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(observation.flags.raw, Some(0x05));
+    }
 
     #[test]
     #[trace("FR-017-AC-5", "FR-013-AC-7", "FR-003-AC-14")]

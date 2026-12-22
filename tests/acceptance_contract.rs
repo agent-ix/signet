@@ -420,6 +420,37 @@ fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_to
 }
 
 #[test]
+#[trace("FR-020-AC-5")]
+fn in_process_provider_re_evaluation_leaves_existing_replay_bytes_unchanged() {
+    let receiving = Receiving::new();
+    assert!(
+        receiving
+            .accept(&receiving.response, NOW)
+            .unwrap()
+            .accepted()
+    );
+    let store_bytes = std::fs::read(receiving.store()).unwrap();
+    let fields = receiving.response.request().statement().fields();
+    let context = ExpectedContext {
+        purpose: fields.purpose.kind(),
+        audience: "local",
+        subject_digest: &fields.subject_digest,
+    };
+    let verdict = reevaluate_with(
+        &receiving.response,
+        &receiving.receiver,
+        &receiving.policy,
+        context,
+        &At(201),
+        &AcceptingProvider::default(),
+    )
+    .unwrap();
+    assert!(!verdict.window_open());
+    assert!(!verdict.accepted());
+    assert_eq!(std::fs::read(receiving.store()).unwrap(), store_bytes);
+}
+
+#[test]
 #[trace("FR-020-AC-2", "FR-020-AC-3")]
 fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
     let fixture = Fixture::new();
