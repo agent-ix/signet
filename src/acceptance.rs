@@ -3,8 +3,9 @@
 
 //! Receiving a signature set and reaching a verdict on it.
 //!
-//! Audience, clock, enrollment, verifier policy, tool and replay store are the
-//! receiver's. Nothing in the response chooses any of them.
+//! Audience, clock, enrollment, verifier policy, signature provider and replay
+//! store are the receiver's. Nothing in the response chooses any of them.
+use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ix_trace_rs::implements;
@@ -12,18 +13,65 @@ use serde::Serialize;
 
 use crate::capability::Recognized;
 use crate::grading::{
-    grade, AppliedPolicy, EnrolledRole, Grade, Graded, RoleEvidence, RoleInput, RunOutput,
-    SignatureObservation,
+    AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind, RoleEvidence,
+    RoleInput, SignatureObservation, grade,
 };
 use crate::identity::ReceiverEnrollment;
-use crate::keys::{required_flags, KeyList, KeyRole, SignerMode, Tier};
-use crate::openssh::{Flags, OpenSsh};
+use crate::keys::{KeyList, KeyRole, KeyType, SignerMode, Tier, required_flags};
+use crate::openssh::{CheckRecord, Flags, OpenSsh, Verification};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 pub mod policy;
 pub use policy::{PolicySources, SelectedPolicy};
+
+/// The exact receiver- and statement-derived inputs for one present signature.
+pub struct SignatureInput<'a> {
+    /// Canonical Request signing bytes.
+    pub payload: &'a [u8],
+    /// Exact signature bytes from the Response entry.
+    pub signature: &'a [u8],
+    /// Signet purpose namespace.
+    pub namespace: &'a str,
+    /// Receiver-enrolled principal.
+    pub principal: &'a str,
+    /// Receiver-enrolled role.
+    pub role: KeyRole,
+    /// Receiver-enrolled key type.
+    pub key_type: KeyType,
+    /// Receiver-enrolled fingerprint.
+    pub fingerprint: &'a str,
+    /// Exact receiver-snapshotted allowed-signers bytes.
+    pub allowed_signers: &'a [u8],
+}
+
+/// Receiver-selected Response context that is checked before any signature
+/// provider call.
+#[derive(Clone, Copy)]
+pub struct ExpectedContext<'a> {
+    /// The exact purpose kind the receiver expects.
+    pub purpose: PurposeKind,
+    /// The exact audience the receiver expects.
+    pub audience: &'a str,
+    /// The exact subject digest the receiver expects.
+    pub subject_digest: &'a str,
+}
+
+/// Receiver-selected in-process verifier for one signature set.
+///
+/// Implementations receive only the exact signing bytes and receiver trust
+/// snapshot. Signet owns response admission, role comparisons, required flags,
+/// and grading; providers return observations and cannot return a grade.
+pub trait SignatureProvider {
+    /// Refuse before any signature observation when this provider does not
+    /// support an enrolled key type.
+    fn supports(&self, key_type: KeyType) -> Result<()>;
+
+    /// Verify one signature and return independent cryptographic and trust
+    /// observations.
+    fn observe(&self, input: SignatureInput<'_>) -> Result<ProviderObservation>;
+}
 
 /// The receiver's clock, in Unix seconds.
 pub trait ReceiverClock {
@@ -334,7 +382,73 @@ struct Receiver<'a> {
     enrollment: &'a ReceiverEnrollment,
     policy: &'a SelectedPolicy,
     audience: &'a str,
+    expected_context: Option<ExpectedContext<'a>>,
+    provider: &'a dyn SignatureProvider,
+}
+
+struct OpenSshProvider<'a> {
     tool: &'a OpenSsh,
+    recognized: RefCell<Vec<Recognized>>,
+}
+impl SignatureProvider for OpenSshProvider<'_> {
+    #[implements("FR-017-AC-8", "FR-020-AC-3")]
+    fn supports(&self, key_type: KeyType) -> Result<()> {
+        self.recognized
+            .borrow_mut()
+            .push(self.tool.recognize(key_type)?);
+        Ok(())
+    }
+
+    #[implements("FR-003-AC-6", "FR-003-AC-11", "FR-003-AC-14", "FR-020-AC-2")]
+    fn observe(&self, input: SignatureInput<'_>) -> Result<ProviderObservation> {
+        let cached = self.recognized.borrow();
+        let recognized = cached
+            .iter()
+            .find(|recognized| recognized.key_type() == input.key_type)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Unavailable,
+                    ErrorLayer::Tool,
+                    "key type was not preflighted by the selected tool",
+                )
+            })?;
+        let verification = self.tool.verify_raw(
+            input.payload,
+            input.signature,
+            input.namespace,
+            input.principal,
+            input.fingerprint,
+            recognized,
+            input.allowed_signers,
+        )?;
+        Ok(open_ssh_observation(verification, input.namespace))
+    }
+}
+
+#[implements(
+    "FR-003-AC-2",
+    "FR-003-AC-4",
+    "FR-003-AC-11",
+    "FR-003-AC-14",
+    "FR-020-AC-2"
+)]
+fn open_ssh_observation(verification: Verification, namespace: &str) -> ProviderObservation {
+    let record = (verification.check_exit == Some(0))
+        .then(|| CheckRecord::parse(verification.check_stdout.as_bytes(), namespace))
+        .flatten();
+    let (observed_key_type, fingerprint) = record.as_ref().map_or((None, None), |record| {
+        (
+            Some(*record.key_type().get()),
+            Some(record.fingerprint().get().clone()),
+        )
+    });
+    ProviderObservation {
+        signature_valid: verification.signature_valid,
+        principal_trusted: verification.principal_trusted,
+        observed_key_type,
+        fingerprint,
+        flags: verification.trust_flags,
+    }
 }
 
 /// An entry for each role must be enrolled, unrepeated and in signing order.
@@ -374,7 +488,11 @@ fn entries<'a>(
     "FR-003-AC-12",
     "FR-003-AC-13",
     "FR-016-AC-10",
-    "FR-001-AC-5"
+    "FR-001-AC-5",
+    "FR-020-AC-2",
+    "FR-020-AC-3",
+    "FR-020-AC-4",
+    "FR-020-AC-7"
 )]
 fn observe_set(
     state: &mut AcceptanceState,
@@ -386,53 +504,69 @@ fn observe_set(
     let statement = response.request().statement();
     let fields = statement.fields();
     let open = window_open(statement, now);
-    if fields.audience != receiver.audience || (consuming && !open) {
-        return Err(Error::new(
-            ErrorCode::Policy,
-            ErrorLayer::Request,
-            "audience or acceptance window does not match",
-        ));
+    let context_matches = receiver.expected_context.as_ref().is_none_or(|expected| {
+        fields.purpose.kind() == expected.purpose
+            && fields.subject_digest == expected.subject_digest
+    });
+    let principal_matches =
+        receiver.expected_context.is_none() || fields.principal == receiver.enrollment.principal();
+    if fields.audience != receiver.audience
+        || !context_matches
+        || !principal_matches
+        || (consuming && !open)
+    {
+        let (code, layer, message) = if !principal_matches {
+            (
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "request principal does not match receiver enrollment",
+            )
+        } else {
+            (
+                ErrorCode::Policy,
+                ErrorLayer::Request,
+                "receiver context or acceptance window does not match",
+            )
+        };
+        return Err(Error::new(code, layer, message));
     }
     *state = next(*state, AcceptanceStep::Admit)?;
 
     // The shape is checked before any command runs.
     let paired = entries(response, receiver.enrollment)?;
-    let recognized = paired
-        .iter()
-        .map(|(role, _)| receiver.tool.recognize(role.key_type))
-        .collect::<Result<Vec<Recognized>>>()?;
+    for (role, _) in &paired {
+        receiver.provider.supports(role.key_type)?;
+    }
     *state = next(*state, AcceptanceStep::OpenSet)?;
 
     let payload = response.request().signing_bytes()?;
     let namespace = fields.purpose.namespace();
     let mut inputs = Vec::new();
-    for ((enrolled, entry), recognized) in paired.into_iter().zip(&recognized) {
+    for (enrolled, entry) in paired {
         let evidence = match entry {
             None => RoleEvidence::ABSENT,
             Some(entry) => {
-                let raw = observe_role(
-                    receiver,
-                    recognized,
+                crate::native::check(
+                    receiver.enrollment.primary_mode(),
+                    entry.role,
                     &payload,
-                    entry,
                     namespace,
-                    &fields.principal,
+                    entry.signature.as_bytes(),
                 )?;
-                let evidence = RoleEvidence::observed(
-                    RunOutput {
-                        exit: raw.check_exit,
-                        stdout: raw.check_stdout.as_bytes(),
-                        stderr: raw.check_stderr.as_bytes(),
-                    },
-                    RunOutput {
-                        exit: raw.verify_exit,
-                        stdout: raw.verify_stdout.as_bytes(),
-                        stderr: raw.verify_stderr.as_bytes(),
-                    },
+                RoleEvidence::from_provider(receiver.provider.observe(SignatureInput {
+                    payload: &payload,
+                    signature: entry.signature.as_bytes(),
                     namespace,
-                    &fields.principal,
-                );
-                evidence
+                    principal: if receiver.expected_context.is_some() {
+                        receiver.enrollment.principal()
+                    } else {
+                        &fields.principal
+                    },
+                    role: enrolled.role,
+                    key_type: enrolled.key_type,
+                    fingerprint: &enrolled.fingerprint,
+                    allowed_signers: receiver.enrollment.allowed_signers(),
+                })?)
             }
         };
         inputs.push(RoleInput { enrolled, evidence });
@@ -473,40 +607,6 @@ fn observe_set(
     })
 }
 
-/// The cryptography and trust runs of one signature, with a tool observed to
-/// recognize the enrolled key type.
-#[implements("FR-003-AC-6", "FR-003-AC-5", "FR-017-AC-8", "FR-018-AC-10")]
-fn observe_role(
-    receiver: &Receiver<'_>,
-    recognized: &Recognized,
-    payload: &[u8],
-    entry: &SignatureEntry,
-    namespace: &str,
-    principal: &str,
-) -> Result<crate::openssh::Verification> {
-    if recognized.keygen() != receiver.tool.path() {
-        return Err(Error::new(
-            ErrorCode::Unavailable,
-            ErrorLayer::Tool,
-            "key type was recognized by another tool",
-        ));
-    }
-    crate::native::check(
-        receiver.enrollment.primary_mode(),
-        entry.role,
-        payload,
-        namespace,
-        entry.signature.as_bytes(),
-    )?;
-    receiver.tool.observe_raw(
-        payload,
-        entry.signature.as_bytes(),
-        namespace,
-        principal,
-        receiver.enrollment.allowed_signers(),
-    )
-}
-
 /// Verify a response and, when its grade is approved, consume its nonce.
 ///
 /// A set that is not approved returns a verdict with `accepted` false; its
@@ -522,11 +622,16 @@ pub fn accept(
     replay: &ReplayStore,
 ) -> Result<AcceptanceVerdict> {
     let mut state = AcceptanceState::Received;
+    let provider = OpenSshProvider {
+        tool,
+        recognized: RefCell::new(Vec::new()),
+    };
     let receiver = Receiver {
         enrollment: receiver,
         policy,
         audience,
-        tool,
+        expected_context: None,
+        provider: &provider,
     };
     let observed = observe_set(&mut state, response, &receiver, true, clock.now()?)?;
     let mut verdict = observed.verdict;
@@ -551,7 +656,42 @@ pub fn reevaluate(
     clock: &dyn ReceiverClock,
     tool: &OpenSsh,
 ) -> Result<AcceptanceVerdict> {
-    Ok(inspect(response, receiver, policy, audience, clock, tool)?.verdict)
+    let provider = OpenSshProvider {
+        tool,
+        recognized: RefCell::new(Vec::new()),
+    };
+    Ok(inspect_with(response, receiver, policy, audience, None, clock, &provider)?.verdict)
+}
+
+/// Re-evaluate a response using a receiver-selected in-process signature
+/// provider. Signet retains response admission, receiver identity comparisons,
+/// required-flag checks and grading. No replay store is read or written.
+#[implements(
+    "FR-020-AC-1",
+    "FR-020-AC-2",
+    "FR-020-AC-3",
+    "FR-020-AC-5",
+    "FR-020-AC-6",
+    "FR-020-AC-7"
+)]
+pub fn reevaluate_with(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    expected_context: ExpectedContext<'_>,
+    clock: &dyn ReceiverClock,
+    provider: &dyn SignatureProvider,
+) -> Result<AcceptanceVerdict> {
+    Ok(inspect_with(
+        response,
+        receiver,
+        policy,
+        expected_context.audience,
+        Some(expected_context),
+        clock,
+        provider,
+    )?
+    .verdict)
 }
 
 pub(crate) fn inspect(
@@ -562,12 +702,30 @@ pub(crate) fn inspect(
     clock: &dyn ReceiverClock,
     tool: &OpenSsh,
 ) -> Result<Observed> {
+    let provider = OpenSshProvider {
+        tool,
+        recognized: RefCell::new(Vec::new()),
+    };
+    inspect_with(response, receiver, policy, audience, None, clock, &provider)
+}
+
+#[implements("FR-020-AC-2", "FR-020-AC-5", "FR-020-AC-7")]
+fn inspect_with(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    audience: &str,
+    expected_context: Option<ExpectedContext<'_>>,
+    clock: &dyn ReceiverClock,
+    provider: &dyn SignatureProvider,
+) -> Result<Observed> {
     let mut state = AcceptanceState::Received;
     let receiver = Receiver {
         enrollment: receiver,
         policy,
         audience,
-        tool,
+        expected_context,
+        provider,
     };
     observe_set(&mut state, response, &receiver, false, clock.now()?)
 }
@@ -576,12 +734,40 @@ pub(crate) fn inspect(
 mod tests {
     use ix_trace_rs::trace;
 
-    use super::{AcceptanceVerdict, SelectedPolicy};
+    use super::{AcceptanceVerdict, SelectedPolicy, open_ssh_observation};
     use crate::authenticator::AuthenticatorClass;
     use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
     use crate::keys::{KeyRole, KeyType, SignerMode};
-    use crate::openssh::Flags;
+    use crate::openssh::{Flags, Verification};
     use crate::{ErrorCode, ErrorLayer};
+
+    #[test]
+    #[trace("FR-003-AC-2", "FR-003-AC-4", "FR-003-AC-14", "FR-020-AC-2")]
+    fn open_ssh_adapter_keeps_known_trust_flags_when_enrolled_fingerprint_fails() {
+        let fingerprint = format!("SHA256:{}A", "A".repeat(42));
+        let verification = Verification {
+            signature_valid: true,
+            principal_trusted: false,
+            fingerprint: Some(fingerprint.clone()),
+            flags: Flags::default(),
+            trust_flags: Flags { raw: Some(0x05) },
+            check_exit: Some(0),
+            check_stdout: format!("Good \"ns\" signature with ED25519 key {fingerprint}\n"),
+            check_stderr: String::new(),
+            verify_exit: Some(0),
+            verify_stdout: String::new(),
+            verify_stderr: String::new(),
+        };
+        let observation = open_ssh_observation(verification, "ns");
+        assert!(observation.signature_valid);
+        assert!(!observation.principal_trusted);
+        assert_eq!(observation.observed_key_type, Some(KeyType::Ed25519));
+        assert_eq!(
+            observation.fingerprint.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(observation.flags.raw, Some(0x05));
+    }
 
     #[test]
     #[trace("FR-017-AC-5", "FR-013-AC-7", "FR-003-AC-14")]
