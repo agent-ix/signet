@@ -1,29 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! One foreground EA approval. No writable registry, output file or standalone request.
+//! Foreground Git tag signing with pinned local keys.
 use super::key_sets::KeySet;
+use crate::acceptance::{ReceiverClock, SystemClock};
 use crate::attempt::{self, ChildOutcome};
 use crate::enrollment::{Enrollment, PublicEnrollment, PublicKey};
+use crate::git_tag;
 use crate::identity::{check_identity, LocalPolicy, PolicyState};
-use crate::keys::{KeyRole, SignerMode};
+use crate::keys::{required_flags, KeyRole, SignerMode};
 use crate::openssh::{signature_path, EvidencedGesture, KeyUse, OpenSsh};
 use crate::session::write_new;
+use crate::statement::{Request, Response, SignatureEntry};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 use ix_trace_rs::implements;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-/// A complete annotated tag and the public receiver policy used for preflight.
-/// EA must check the expected payload and independently apply its approval rules.
-pub struct SignedGitApproval {
+/// A complete annotated tag and the public receiver enrollment used for preflight.
+/// The caller independently applies its repository verification and publication rules.
+pub struct SignedGitTag {
     /// Exact signed Git tag object contents without Git's object header.
     pub tag: Vec<u8>,
     /// Pinned verifier enrollment. Use its allowed_signers() and keys() for verification.
     pub receiver: PublicEnrollment,
 }
+
+pub use SignedGitTag as SignedGitApproval;
 
 #[implements("FR-007-AC-20")]
 fn valid_payload(text: &str) -> bool {
@@ -74,6 +79,11 @@ fn binding(home: &Path, verifier: &LocalPolicy) -> Result<Binding> {
             "Select a verifier policy for a registered YubiKey touch signer.",
         ));
     }
+    registered_binding(home, receiver)
+}
+
+#[implements("FR-007-AC-19", "FR-021-AC-3")]
+fn registered_binding(home: &Path, receiver: PublicEnrollment) -> Result<Binding> {
     let mut found = None;
     for set in KeySet::list(home)? {
         let policy = set.policy(home, &home.join("policy"));
@@ -108,6 +118,13 @@ fn binding(home: &Path, verifier: &LocalPolicy) -> Result<Binding> {
 // Only verified output crosses the terminal handoff boundary.
 pub(crate) struct Verified(Vec<u8>);
 
+#[cfg(all(test, unix))]
+impl Verified {
+    pub(crate) fn fixture(armor: &[u8]) -> Self {
+        Self(armor.to_vec())
+    }
+}
+
 #[implements("FR-007-AC-19")]
 pub(crate) fn child_failure(error: Error) -> Result<Option<SignedGitApproval>> {
     if error.code == ErrorCode::Cancelled {
@@ -136,10 +153,11 @@ fn assemble<E: From<Error>>(
 
 pub(crate) struct Approval {
     home: PathBuf,
-    verifier: LocalPolicy,
+    verifier: Option<LocalPolicy>,
     pinned: Binding,
     tool: OpenSsh,
     payload: String,
+    require_user_verification: bool,
 }
 
 impl Approval {
@@ -157,10 +175,34 @@ impl Approval {
         let tool = OpenSsh::new(keygen)?;
         let plan = Self {
             home: home.into(),
-            verifier,
+            verifier: Some(verifier),
             pinned,
             tool,
             payload: text.into(),
+            require_user_verification: false,
+        };
+        plan.preflight()?;
+        Ok(plan)
+    }
+
+    #[implements("FR-021-AC-3")]
+    pub(crate) fn prepare_purpose(
+        home: &Path,
+        keygen: &Path,
+        text: &str,
+        receiver: &PublicEnrollment,
+        request: &Request,
+        require_user_verification: bool,
+    ) -> Result<Self> {
+        git_tag::check_request(text, request)?;
+        git_tag::check_enrollment(receiver)?;
+        let plan = Self {
+            home: home.into(),
+            verifier: None,
+            pinned: registered_binding(home, receiver.clone())?,
+            tool: OpenSsh::new(keygen)?,
+            payload: text.into(),
+            require_user_verification,
         };
         plan.preflight()?;
         Ok(plan)
@@ -176,9 +218,13 @@ impl Approval {
         Ok(())
     }
 
-    #[implements("FR-007-AC-19")]
+    #[implements("FR-007-AC-19", "FR-021-AC-3")]
     fn recheck(&self) -> Result<()> {
-        if binding(&self.home, &self.verifier)? != self.pinned {
+        let current = match &self.verifier {
+            Some(verifier) => binding(&self.home, verifier)?,
+            None => registered_binding(&self.home, self.pinned.receiver.clone())?,
+        };
+        if current != self.pinned {
             return Err(refusal(
                 "The registered signer or verifier changed. Restart the approval.",
             ));
@@ -200,6 +246,14 @@ impl Approval {
         self.pinned.receiver.keys().iter()
     }
 
+    pub(crate) fn payload(&self) -> &str {
+        &self.payload
+    }
+
+    pub(crate) fn receiver(&self) -> &PublicEnrollment {
+        &self.pinned.receiver
+    }
+
     #[implements("FR-007-AC-19", "FR-007-AC-20")]
     pub(crate) fn run<E: From<Error>>(
         self,
@@ -213,17 +267,9 @@ impl Approval {
             &self.payload,
             &self.pinned.receiver,
             |public, payload, namespace| -> std::result::Result<Verified, E> {
-                self.recheck()?;
-                let key = self
-                    .pinned
-                    .enrollment
-                    .keys()
-                    .iter()
-                    .find(|entry| &entry.public == public)
-                    .ok_or_else(|| refusal("Registered key changed."))?;
-                let signature = prompt(public, payload, &|| self.sign(key, payload, namespace))?;
-                self.recheck()?;
-                Ok(signature)
+                self.run_step(public, payload, namespace, &|| Ok(()), |sign| {
+                    prompt(public, payload, sign)
+                })
             },
         )?;
         Ok(SignedGitApproval {
@@ -232,12 +278,69 @@ impl Approval {
         })
     }
 
-    #[implements("FR-007-AC-19", "FR-007-AC-20")]
+    #[implements("FR-021-AC-3")]
+    pub(crate) fn run_purpose<E: From<Error>>(
+        &self,
+        request: &Request,
+        mut prompt: impl FnMut(
+            &PublicKey,
+            Option<&str>,
+            &dyn Fn() -> Result<Verified>,
+        ) -> std::result::Result<Verified, E>,
+    ) -> std::result::Result<SignedGitApproval, E> {
+        let open = || {
+            request
+                .statement()
+                .check_policy(&request.statement().fields().audience, SystemClock.now()?)
+        };
+        let tag = assemble_purpose(
+            &self.payload,
+            &self.pinned.receiver,
+            request,
+            |public, payload, namespace, proof_digest| {
+                self.run_step(public, payload, namespace, &open, |sign| {
+                    prompt(public, proof_digest, sign)
+                })
+            },
+        )?;
+        open()?;
+        Ok(SignedGitApproval {
+            tag,
+            receiver: self.pinned.receiver.clone(),
+        })
+    }
+
+    #[implements("FR-007-AC-19", "FR-021-AC-3")]
+    fn run_step<E: From<Error>>(
+        &self,
+        public: &PublicKey,
+        payload: &str,
+        namespace: &str,
+        guard: &dyn Fn() -> Result<()>,
+        prompt: impl FnOnce(&dyn Fn() -> Result<Verified>) -> std::result::Result<Verified, E>,
+    ) -> std::result::Result<Verified, E> {
+        self.recheck()?;
+        guard()?;
+        let key = self
+            .pinned
+            .enrollment
+            .keys()
+            .iter()
+            .find(|entry| &entry.public == public)
+            .ok_or_else(|| refusal("Registered key changed."))?;
+        let signature = prompt(&|| self.sign(key, payload, namespace, guard))?;
+        self.recheck()?;
+        guard()?;
+        Ok(signature)
+    }
+
+    #[implements("FR-007-AC-19", "FR-007-AC-20", "FR-021-AC-3")]
     fn sign(
         &self,
         key: &crate::enrollment::EnrolledKey,
         payload: &str,
         namespace: &str,
+        guard: &dyn Fn() -> Result<()>,
     ) -> Result<Verified> {
         let public = &key.public;
         let cap = self.tool.signer_capability(public.key_type, public.mode)?;
@@ -258,6 +361,7 @@ impl Approval {
             namespace,
         )?;
         self.recheck()?;
+        guard()?;
         let outcome = attempt::run(
             command,
             self.tool.attempt_deadline(None)?,
@@ -279,8 +383,7 @@ impl Approval {
         )?;
         if !observed.signature_valid
             || !observed.principal_trusted
-            || (public.role == KeyRole::Primary
-                && observed.trust_flags.evidenced_gesture() != EvidencedGesture::DeviceTouch)
+            || !self.flags_match(public, observed.trust_flags)
         {
             return Err(Error::new(
                 ErrorCode::Signature,
@@ -290,6 +393,50 @@ impl Approval {
         }
         Ok(Verified(signature))
     }
+
+    #[implements("FR-021-AC-3")]
+    fn flags_match(&self, key: &PublicKey, flags: crate::openssh::Flags) -> bool {
+        if self.verifier.is_some() {
+            return key.role != KeyRole::Primary
+                || flags.evidenced_gesture() == EvidencedGesture::DeviceTouch;
+        }
+        required_flags(key.role, key.mode).satisfied_by(flags)
+            && (key.role != KeyRole::Primary
+                || !self.require_user_verification
+                || flags.user_verified() == Some(true))
+    }
+}
+
+#[implements("FR-021-AC-3")]
+pub(crate) fn assemble_purpose<E: From<Error>>(
+    payload: &str,
+    receiver: &PublicEnrollment,
+    request: &Request,
+    mut next: impl FnMut(&PublicKey, &str, &str, Option<&str>) -> std::result::Result<Verified, E>,
+) -> std::result::Result<Vec<u8>, E> {
+    git_tag::check_request(payload, request)?;
+    let bytes = request.signing_bytes()?;
+    let signable = std::str::from_utf8(&bytes)
+        .map_err(|_| refusal("Invalid canonical Signet Request bytes."))?;
+    let namespace = request.statement().fields().purpose.namespace();
+    let mut signatures = Vec::new();
+    for key in receiver.keys().iter() {
+        let signature = next(key, signable, namespace, None)?;
+        signatures.push(SignatureEntry {
+            role: key.role,
+            signature: String::from_utf8(signature.0)
+                .map_err(|_| refusal("Invalid Signet purpose signature bytes."))?,
+        });
+    }
+    let (with_proof, proof_digest) =
+        git_tag::append_proof(payload, Response::new(request.clone(), signatures)?)?;
+    let tag = assemble(&with_proof, receiver, |key, data, namespace| {
+        next(key, data, namespace, Some(&proof_digest))
+    })?;
+    if tag.len() > git_tag::MAX_TAG_OBJECT {
+        return Err(refusal("Signed Git tag exceeds the purpose tag size limit.").into());
+    }
+    Ok(tag)
 }
 
 #[implements("FR-007-AC-20")]
