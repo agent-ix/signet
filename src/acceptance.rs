@@ -435,11 +435,7 @@ impl SignatureProvider for OpenSshProvider<'_> {
             principal_trusted: verification.principal_trusted,
             observed_key_type,
             fingerprint,
-            flags: if verification.principal_trusted {
-                verification.trust_flags
-            } else {
-                Flags::default()
-            },
+            flags: verification.trust_flags,
         })
     }
 }
@@ -501,12 +497,27 @@ fn observe_set(
         fields.purpose.kind() == expected.purpose
             && fields.subject_digest == expected.subject_digest
     });
-    if fields.audience != receiver.audience || !context_matches || (consuming && !open) {
-        return Err(Error::new(
-            ErrorCode::Policy,
-            ErrorLayer::Request,
-            "receiver context or acceptance window does not match",
-        ));
+    let principal_matches =
+        receiver.expected_context.is_none() || fields.principal == receiver.enrollment.principal();
+    if fields.audience != receiver.audience
+        || !context_matches
+        || !principal_matches
+        || (consuming && !open)
+    {
+        let (code, layer, message) = if !principal_matches {
+            (
+                ErrorCode::Identity,
+                ErrorLayer::Identity,
+                "request principal does not match receiver enrollment",
+            )
+        } else {
+            (
+                ErrorCode::Policy,
+                ErrorLayer::Request,
+                "receiver context or acceptance window does not match",
+            )
+        };
+        return Err(Error::new(code, layer, message));
     }
     *state = next(*state, AcceptanceStep::Admit)?;
 
@@ -535,7 +546,11 @@ fn observe_set(
                     payload: &payload,
                     signature: entry.signature.as_bytes(),
                     namespace,
-                    principal: &fields.principal,
+                    principal: if receiver.expected_context.is_some() {
+                        receiver.enrollment.principal()
+                    } else {
+                        &fields.principal
+                    },
                     role: enrolled.role,
                     key_type: enrolled.key_type,
                     fingerprint: &enrolled.fingerprint,

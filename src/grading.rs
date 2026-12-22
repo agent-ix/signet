@@ -597,11 +597,7 @@ impl RoleEvidence {
             signature_valid: observation.signature_valid,
             record,
             trusted_fingerprint,
-            flags: if observation.principal_trusted {
-                observation.flags
-            } else {
-                Flags::default()
-            },
+            flags: observation.flags,
         }))
     }
 }
