@@ -482,7 +482,9 @@ fn entries<'a>(
     "FR-003-AC-13",
     "FR-016-AC-10",
     "FR-001-AC-5",
+    "FR-020-AC-2",
     "FR-020-AC-3",
+    "FR-020-AC-4",
     "FR-020-AC-7"
 )]
 fn observe_set(
