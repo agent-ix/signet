@@ -13,14 +13,14 @@ use serde::Serialize;
 
 use crate::capability::Recognized;
 use crate::grading::{
-    grade, AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, RoleEvidence,
-    RoleInput, SignatureObservation,
+    grade, AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind,
+    RoleEvidence, RoleInput, SignatureObservation,
 };
 use crate::identity::ReceiverEnrollment;
 use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode, Tier};
 use crate::openssh::{CheckRecord, Flags, OpenSsh};
 use crate::replay::ReplayStore;
-use crate::statement::{PurposeKind, Response, SignatureEntry, Statement};
+use crate::statement::{Response, SignatureEntry, Statement};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 pub mod policy;
@@ -401,9 +401,8 @@ impl SignatureProvider for OpenSshProvider<'_> {
 
     #[implements("FR-003-AC-6", "FR-003-AC-11", "FR-003-AC-14", "FR-020-AC-2")]
     fn observe(&self, input: SignatureInput<'_>) -> Result<ProviderObservation> {
-        let recognized = self
-            .recognized
-            .borrow()
+        let cached = self.recognized.borrow();
+        let recognized = cached
             .iter()
             .find(|recognized| recognized.key_type() == input.key_type)
             .ok_or_else(|| {
@@ -425,11 +424,17 @@ impl SignatureProvider for OpenSshProvider<'_> {
         let record = (verification.check_exit == Some(0))
             .then(|| CheckRecord::parse(verification.check_stdout.as_bytes(), input.namespace))
             .flatten();
+        let (observed_key_type, fingerprint) = record.as_ref().map_or((None, None), |record| {
+            (
+                Some(*record.key_type().get()),
+                Some(record.fingerprint().get().clone()),
+            )
+        });
         Ok(ProviderObservation {
             signature_valid: verification.signature_valid,
             principal_trusted: verification.principal_trusted,
-            observed_key_type: record.map(|record| *record.key_type().get()),
-            fingerprint: record.map(|record| record.fingerprint().get().clone()),
+            observed_key_type,
+            fingerprint,
             flags: if verification.principal_trusted {
                 verification.trust_flags
             } else {
