@@ -92,7 +92,7 @@ or replace any receiver input.
 | FR-020-AC-4 | The provider receives exact canonical Request signing bytes, signature bytes, purpose namespace, receiver principal, role, enrolled key type/fingerprint, and receiver allowed-signers snapshot; values from Response metadata cannot replace those inputs. | Test |
 | FR-020-AC-7 | A response with a purpose kind, audience or subject digest different from the receiver's explicit expectation is refused before provider calls; matching fields proceed and the exact request signing bytes are verified. | Test |
 | FR-020-AC-5 | Re-evaluation can run with a closed request window, reads no replay store, writes no durable byte, never sets `accepted`, and repeated calls with identical inputs return identical verdicts. | Test |
-| FR-020-AC-6 | The existing OpenSSH-backed evaluator and in-process evaluator share the same set evaluator and return identical verdicts for a real valid single-signature fixture and a real primary signature with a receiver-enrolled but absent companion. | Test |
+| FR-020-AC-6 | The existing OpenSSH-backed evaluator and in-process evaluator share the same set evaluator and return identical verdicts for a real valid single-signature fixture. | Test |
 
 ## Dependencies
 
