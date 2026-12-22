@@ -645,6 +645,7 @@ pub fn reevaluate(
     "FR-020-AC-2",
     "FR-020-AC-3",
     "FR-020-AC-5",
+    "FR-020-AC-6",
     "FR-020-AC-7"
 )]
 pub fn reevaluate_with(

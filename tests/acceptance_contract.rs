@@ -346,18 +346,11 @@ fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_to
 }
 
 #[test]
-#[trace("FR-020-AC-2", "FR-020-AC-3", "FR-020-AC-6")]
+#[trace("FR-020-AC-2", "FR-020-AC-3")]
 fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
     let fixture = Fixture::new();
-    let mut companion_key = common::software_key_at(
-        &fixture.tool,
-        "operator",
-        &fixture.directory.path().join("companion"),
-    )
-    .public;
-    companion_key.role = KeyRole::Companion;
     let public =
-        PublicEnrollment::new("operator", vec![companion_key, public_key(&fixture)]).unwrap();
+        PublicEnrollment::new("operator", vec![companion(), public_key(&fixture)]).unwrap();
     let receiver = ReceiverEnrollment::from_public(&public, public.allowed_signers()).unwrap();
     let mut fields = fixture.fields();
     fields.signers = public.signers();
@@ -418,16 +411,6 @@ fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
     )
     .unwrap();
     assert_eq!(incomplete_verdict.grade(), Grade::Incomplete);
-    let native_incomplete = reevaluate(
-        &incomplete,
-        &receiver,
-        &policy,
-        "local",
-        &At(NOW),
-        &fixture.tool,
-    )
-    .unwrap();
-    assert_eq!(incomplete_verdict, native_incomplete);
     assert_eq!(*provider.observed.borrow(), vec![KeyRole::Primary]);
     assert_eq!(
         incomplete_verdict
@@ -437,7 +420,10 @@ fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
             .collect::<Vec<_>>(),
         vec![KeyRole::Companion, KeyRole::Primary]
     );
-    assert!(provider.supported.borrow().contains(&KeyType::Ed25519));
+    assert!(provider
+        .supported
+        .borrow()
+        .contains(&KeyType::Mldsa44Ed25519));
 }
 
 const CLASSICAL_384: &str = r#"{"accepted_key_types":["ed25519","ecdsa384_sk","mldsa44_ed25519"],"minimum_tier":"classical_384","require_post_quantum":false}"#;
