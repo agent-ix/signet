@@ -36,7 +36,8 @@ or replace any receiver input.
 - A `ReceiverEnrollment` created from receiver-selected local trust state.
 - A `SelectedPolicy` created from receiver-selected policy state or the built-in
   default.
-- The expected audience and receiver clock.
+- The receiver's expected purpose kind, audience and exact subject digest, and
+  receiver clock.
 - A signature provider implementing the public in-process verifier interface.
 
 ## Outputs
@@ -54,9 +55,10 @@ or replace any receiver input.
 ## Behavior
 
 - Before calling the provider, the evaluator checks audience, response signature
-  set shape and role ordering, and that the provider supports every enrolled key
-  type. A missing role produces the existing absent observation and does not
-  call the provider for that role.
+  set shape and role ordering, expected purpose kind, audience and exact subject
+  digest, and that the provider supports every enrolled key type. A context
+  mismatch refuses before provider calls. A missing role produces the existing
+  absent observation and does not call the provider for that role.
 - For every present role, the provider receives the exact Request signing bytes,
   exact signature bytes, purpose namespace, receiver principal, role, enrolled
   key type and fingerprint, and snapshotted allowed-signers bytes. Provider
@@ -88,6 +90,7 @@ or replace any receiver input.
 | FR-020-AC-2 | A valid dual-signature Response is observed in enrolled role order and grades approved; a missing companion, bad signature, changed fingerprint, key-type mismatch or missing required primary flag yields the corresponding existing non-approved grade. | Test |
 | FR-020-AC-3 | An unenrolled/repeated/out-of-order role is refused before any provider call; an unsupported enrolled key type refuses before any present-role verification call; a missing enrolled role yields one absent observation without a provider call for it. | Test |
 | FR-020-AC-4 | The provider receives exact canonical Request signing bytes, signature bytes, purpose namespace, receiver principal, role, enrolled key type/fingerprint, and receiver allowed-signers snapshot; values from Response metadata cannot replace those inputs. | Test |
+| FR-020-AC-7 | A response with a purpose kind, audience or subject digest different from the receiver's explicit expectation is refused before provider calls; matching fields proceed and the exact request signing bytes are verified. | Test |
 | FR-020-AC-5 | Re-evaluation can run with a closed request window, reads no replay store, writes no durable byte, never sets `accepted`, and repeated calls with identical inputs return identical verdicts. | Test |
 | FR-020-AC-6 | For every refusal and grade case in the acceptance suite, the existing OpenSSH-backed evaluator and in-process evaluator use the same FR-017 set admission and FR-016 grading behavior when given equivalent structured observations. | Test |
 
