@@ -18,7 +18,7 @@ relationships:
 
 ## Description
 
-When verifying a signature, Signet SHALL delegate SSH formats and cryptography to OpenSSH and report independent observations.
+When using the OpenSSH-backed adapter, Signet SHALL delegate SSH formats and cryptography to OpenSSH and report independent observations. Other receiver-selected local providers may implement SSHSIG parsing, cryptographic verification, trust evaluation and structured observation themselves, while Signet retains response admission, identity binding to receiver enrollment, required-flag evaluation and grading.
 
 ## Acceptance Criteria
 

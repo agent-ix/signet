@@ -28,7 +28,14 @@ signing payload, SSHSIG, namespace, principal, enrolled role/key/fingerprint,
 and the receiver's snapshotted allowed-signers bytes. It reports structured
 cryptographic and trust observations; it does not choose enrollment, policy,
 audience, purpose, subject, or the grading instant. The response cannot supply
-or replace any receiver input.
+or replace any receiver input. Signet refuses a request whose principal claim
+differs from the receiver-enrolled principal before provider callbacks, and
+passes the receiver-enrolled principal to the provider. The provider owns the
+selected SSHSIG parsing, cryptographic check, allowed-signers trust evaluation,
+and extraction of key type, fingerprint and successful trust-run flags. Signet
+owns binding those observations to the enrolled identity, required flags and
+grade. The OpenSSH adapter remains responsible for the OpenSSH-specific
+evidence rules in FR-003.
 
 ## Inputs
 
