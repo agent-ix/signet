@@ -100,4 +100,3 @@ Use FR-003 for SSH observation and required flag semantics, FR-015 for
 receiver-enrolled signature sets, FR-016 for policy and grading, and FR-017 for
 the existing read-only re-evaluation contract. The provider receives receiver
 trust inputs only after the caller selects and snapshots them.
-
