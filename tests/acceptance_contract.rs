@@ -6,19 +6,21 @@
 //! verified in the harness.
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::Fixture;
 use ix_signet::acceptance::{
-    self, accept, reevaluate, AcceptanceState, AcceptanceStep, AcceptanceVerdict, PolicySources,
-    ReceiverClock, SelectedPolicy,
+    self, accept, reevaluate, reevaluate_with, AcceptanceState, AcceptanceStep, AcceptanceVerdict,
+    ExpectedContext, PolicySources, ReceiverClock, SelectedPolicy, SignatureInput,
+    SignatureProvider,
 };
 use ix_signet::enrollment::{PublicEnrollment, PublicKey};
-use ix_signet::grading::{Grade, PolicySource, RuleName, VerifierPolicy};
+use ix_signet::grading::{Grade, PolicySource, ProviderObservation, RuleName, VerifierPolicy};
 use ix_signet::identity::{LocalPolicy, ReceiverEnrollment};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode, Tier};
+use ix_signet::openssh::Flags;
 use ix_signet::openssh::OpenSsh;
 use ix_signet::replay::{self, NonceState, NonceStep, ReplayStore};
 use ix_signet::statement::{
@@ -190,6 +192,254 @@ fn rule_policy(rule: &str, extra: &str) -> SelectedPolicy {
     let text = format!("{{\"version\":1,\"default_rule\":{rule}{extra}}}");
     SelectedPolicy::library(VerifierPolicy::decode(text.as_bytes()).unwrap()).unwrap()
 }
+
+struct DeterministicProvider {
+    calls: Cell<usize>,
+    payload: Vec<u8>,
+    signature: Vec<u8>,
+    allowed_signers: Vec<u8>,
+    fingerprint: String,
+}
+impl SignatureProvider for DeterministicProvider {
+    fn supports(&self, key_type: KeyType) -> ix_signet::Result<()> {
+        assert_eq!(key_type, KeyType::Ed25519);
+        Ok(())
+    }
+
+    fn observe(&self, input: SignatureInput<'_>) -> ix_signet::Result<ProviderObservation> {
+        assert_eq!(input.payload, self.payload);
+        assert_eq!(input.signature, self.signature);
+        assert_eq!(input.namespace, "signet.cli-approval.v2");
+        assert_eq!(input.principal, "operator");
+        assert_eq!(input.role, KeyRole::Primary);
+        assert_eq!(input.key_type, KeyType::Ed25519);
+        assert_eq!(input.fingerprint, self.fingerprint);
+        assert_eq!(input.allowed_signers, self.allowed_signers);
+        self.calls.set(self.calls.get() + 1);
+        Ok(ProviderObservation {
+            signature_valid: true,
+            principal_trusted: true,
+            observed_key_type: Some(KeyType::Ed25519),
+            fingerprint: Some(self.fingerprint.clone()),
+            flags: Flags::default(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct AcceptingProvider {
+    supported: RefCell<Vec<KeyType>>,
+    observed: RefCell<Vec<KeyRole>>,
+}
+impl SignatureProvider for AcceptingProvider {
+    fn supports(&self, key_type: KeyType) -> ix_signet::Result<()> {
+        self.supported.borrow_mut().push(key_type);
+        Ok(())
+    }
+
+    fn observe(&self, input: SignatureInput<'_>) -> ix_signet::Result<ProviderObservation> {
+        self.observed.borrow_mut().push(input.role);
+        Ok(ProviderObservation {
+            signature_valid: true,
+            principal_trusted: true,
+            observed_key_type: Some(input.key_type),
+            fingerprint: Some(input.fingerprint.to_owned()),
+            flags: Flags::default(),
+        })
+    }
+}
+
+struct UnsupportedProvider(Cell<usize>);
+impl SignatureProvider for UnsupportedProvider {
+    fn supports(&self, _key_type: KeyType) -> ix_signet::Result<()> {
+        Err(Error::new(
+            ErrorCode::Unavailable,
+            ErrorLayer::Tool,
+            "fixture provider does not support this key type",
+        ))
+    }
+
+    fn observe(&self, _input: SignatureInput<'_>) -> ix_signet::Result<ProviderObservation> {
+        self.0.set(self.0.get() + 1);
+        unreachable!("unsupported provider must be refused before observation")
+    }
+}
+
+#[test]
+#[trace(
+    "FR-020-AC-1",
+    "FR-020-AC-4",
+    "FR-020-AC-5",
+    "FR-020-AC-6",
+    "FR-020-AC-7"
+)]
+fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_tool() {
+    let fixture = Fixture::new();
+    let public = PublicEnrollment::new("operator", vec![public_key(&fixture)]).unwrap();
+    let allowed_signers = public.allowed_signers();
+    let receiver = ReceiverEnrollment::from_public(&public, allowed_signers.clone()).unwrap();
+    assert!(ReceiverEnrollment::from_public(&public, b"different trust".to_vec()).is_err());
+
+    let request = Request::new(fixture.statement(), Profile::FullV2).unwrap();
+    let signature = sign(
+        &fixture,
+        &fixture.enrollment.primary().handle,
+        &request,
+        request.statement().fields().purpose.namespace(),
+    );
+    let response = Response::new(request, vec![primary_entry(signature.clone())]).unwrap();
+    let payload = response.request().signing_bytes().unwrap();
+    let provider = DeterministicProvider {
+        calls: Cell::new(0),
+        payload,
+        signature: signature.into_bytes(),
+        allowed_signers,
+        fingerprint: fixture.fingerprint().to_owned(),
+    };
+    let policy = SelectedPolicy::built_in().unwrap();
+    let native = reevaluate(
+        &response,
+        &receiver,
+        &policy,
+        "local",
+        &At(NOW),
+        &fixture.tool,
+    )
+    .unwrap();
+    let fields = response.request().statement().fields();
+    let expected = ExpectedContext {
+        purpose: fields.purpose.kind(),
+        audience: "local",
+        subject_digest: &fields.subject_digest,
+    };
+    for wrong in [
+        ExpectedContext {
+            purpose: ix_signet::statement::PurposeKind::Release,
+            ..expected
+        },
+        ExpectedContext {
+            audience: "other-audience",
+            ..expected
+        },
+        ExpectedContext {
+            subject_digest: "sha256:different",
+            ..expected
+        },
+    ] {
+        assert!(
+            reevaluate_with(&response, &receiver, &policy, wrong, &At(NOW), &provider).is_err()
+        );
+    }
+    assert_eq!(
+        provider.calls.get(),
+        0,
+        "context refusal precedes provider use"
+    );
+    let first =
+        reevaluate_with(&response, &receiver, &policy, expected, &At(NOW), &provider).unwrap();
+    let second =
+        reevaluate_with(&response, &receiver, &policy, expected, &At(NOW), &provider).unwrap();
+    assert_eq!(first, native);
+    assert_eq!(second, first);
+    assert!(!first.accepted());
+    assert_eq!(provider.calls.get(), 2);
+}
+
+#[test]
+#[trace("FR-020-AC-2", "FR-020-AC-3", "FR-020-AC-6")]
+fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
+    let fixture = Fixture::new();
+    let mut companion_key = common::software_key_at(
+        &fixture.tool,
+        "operator",
+        &fixture.directory.path().join("companion"),
+    )
+    .public;
+    companion_key.role = KeyRole::Companion;
+    let public =
+        PublicEnrollment::new("operator", vec![companion_key, public_key(&fixture)]).unwrap();
+    let receiver = ReceiverEnrollment::from_public(&public, public.allowed_signers()).unwrap();
+    let mut fields = fixture.fields();
+    fields.signers = public.signers();
+    let request = Request::new(Statement::try_from(fields).unwrap(), Profile::FullV2).unwrap();
+    let signature = sign(
+        &fixture,
+        &fixture.enrollment.primary().handle,
+        &request,
+        request.statement().fields().purpose.namespace(),
+    );
+    let complete = Response::new(
+        request.clone(),
+        vec![
+            SignatureEntry {
+                role: KeyRole::Companion,
+                signature: "fixture companion signature".into(),
+            },
+            primary_entry(signature.clone()),
+        ],
+    )
+    .unwrap();
+    let incomplete = Response::new(request, vec![primary_entry(signature)]).unwrap();
+    let policy = SelectedPolicy::built_in().unwrap();
+    let fields = complete.request().statement().fields();
+    let context = ExpectedContext {
+        purpose: fields.purpose.kind(),
+        audience: "local",
+        subject_digest: &fields.subject_digest,
+    };
+    let unsupported = UnsupportedProvider(Cell::new(0));
+    assert!(reevaluate_with(
+        &complete,
+        &receiver,
+        &policy,
+        context,
+        &At(NOW),
+        &unsupported,
+    )
+    .is_err());
+    assert_eq!(unsupported.0.get(), 0);
+    let provider = AcceptingProvider::default();
+    let complete_verdict =
+        reevaluate_with(&complete, &receiver, &policy, context, &At(NOW), &provider).unwrap();
+    assert_eq!(complete_verdict.grade(), Grade::Approved);
+    assert_eq!(
+        *provider.observed.borrow(),
+        vec![KeyRole::Companion, KeyRole::Primary]
+    );
+
+    provider.observed.borrow_mut().clear();
+    let incomplete_verdict = reevaluate_with(
+        &incomplete,
+        &receiver,
+        &policy,
+        context,
+        &At(NOW),
+        &provider,
+    )
+    .unwrap();
+    assert_eq!(incomplete_verdict.grade(), Grade::Incomplete);
+    let native_incomplete = reevaluate(
+        &incomplete,
+        &receiver,
+        &policy,
+        "local",
+        &At(NOW),
+        &fixture.tool,
+    )
+    .unwrap();
+    assert_eq!(incomplete_verdict, native_incomplete);
+    assert_eq!(*provider.observed.borrow(), vec![KeyRole::Primary]);
+    assert_eq!(
+        incomplete_verdict
+            .signatures()
+            .iter()
+            .map(|signature| signature.role)
+            .collect::<Vec<_>>(),
+        vec![KeyRole::Companion, KeyRole::Primary]
+    );
+    assert!(provider.supported.borrow().contains(&KeyType::Ed25519));
+}
+
 const CLASSICAL_384: &str = r#"{"accepted_key_types":["ed25519","ecdsa384_sk","mldsa44_ed25519"],"minimum_tier":"classical_384","require_post_quantum":false}"#;
 const POST_QUANTUM: &str = r#"{"accepted_key_types":["ed25519","mldsa44_ed25519"],"minimum_tier":"classical_256","require_post_quantum":true}"#;
 

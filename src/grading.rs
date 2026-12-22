@@ -534,13 +534,13 @@ pub struct RunOutput<'run> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Observation {
     signature_valid: bool,
-    record: Option<CheckRecord>,
+    record: Option<(KeyType, String)>,
     trusted_fingerprint: Option<String>,
     flags: Flags,
 }
 
-/// What verification observed for one role. A present signature's values are
-/// read here from the two runs' output and from nowhere else.
+/// What verification observed for one role. A present signature's values come
+/// from either the OpenSSH output reader or a structured provider observation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleEvidence(Option<Observation>);
 impl RoleEvidence {
@@ -562,7 +562,8 @@ impl RoleEvidence {
             signature_valid,
             record: signature_valid
                 .then(|| CheckRecord::parse(check.stdout, namespace))
-                .flatten(),
+                .flatten()
+                .map(|record| (*record.key_type().get(), record.fingerprint().get().clone())),
             trusted_fingerprint: trusted
                 .then(|| successful_fingerprint(trust.stdout, principal, namespace))
                 .flatten(),
@@ -573,6 +574,51 @@ impl RoleEvidence {
             },
         }))
     }
+
+    /// Use structured facts returned by a receiver-selected signature provider.
+    ///
+    /// A key type and fingerprint are present only when the provider parsed a
+    /// unique successful check record. Trust and flags remain separate facts.
+    #[implements("FR-020-AC-2", "FR-020-AC-4", "FR-020-AC-6")]
+    pub fn from_provider(observation: ProviderObservation) -> Self {
+        let record = if observation.signature_valid {
+            match (observation.observed_key_type, observation.fingerprint) {
+                (Some(key_type), Some(fingerprint)) => Some((key_type, fingerprint)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let trusted_fingerprint = observation
+            .principal_trusted
+            .then(|| record.as_ref().map(|(_, fingerprint)| fingerprint.clone()))
+            .flatten();
+        Self(Some(Observation {
+            signature_valid: observation.signature_valid,
+            record,
+            trusted_fingerprint,
+            flags: if observation.principal_trusted {
+                observation.flags
+            } else {
+                Flags::default()
+            },
+        }))
+    }
+}
+
+/// The independent facts an in-process verifier observes for one SSHSIG.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderObservation {
+    /// Cryptographic verification over the exact payload and namespace.
+    pub signature_valid: bool,
+    /// The allowed-signers snapshot accepted the receiver principal and key.
+    pub principal_trusted: bool,
+    /// Key type parsed from a unique successful cryptographic record.
+    pub observed_key_type: Option<KeyType>,
+    /// Fingerprint parsed from that same successful record.
+    pub fingerprint: Option<String>,
+    /// Flags from the successful trust verification, or unknown otherwise.
+    pub flags: Flags,
 }
 
 /// One enrolled role with what was observed for it.
@@ -645,8 +691,8 @@ impl SignatureObservation {
         let enrolled = &input.enrolled;
         let observed = input.evidence.0.as_ref();
         let record = observed.and_then(|observation| observation.record.as_ref());
-        let fingerprint = record.map(|record| record.fingerprint().get().clone());
-        let key_type = record.map(|record| *record.key_type().get());
+        let fingerprint = record.map(|(_, fingerprint)| fingerprint.clone());
+        let key_type = record.map(|(key_type, _)| *key_type);
         let flags = observed.map_or_else(Flags::default, |observation| observation.flags);
         let principal_trusted = observed.is_some_and(|observation| {
             fingerprint.as_ref() == Some(&enrolled.fingerprint)

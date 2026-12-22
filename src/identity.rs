@@ -245,8 +245,8 @@ pub enum PolicyState {
     /// Mismatched, malformed, symlinked, mixed or non-private content.
     Damaged(Error),
 }
-/// The receiver's trusted facts about one signer. Only a policy directory
-/// yields one.
+/// The receiver's snapshotted facts about one signer, from a local policy
+/// directory or explicitly selected public enrollment.
 #[derive(Debug)]
 pub struct ReceiverEnrollment {
     principal: String,
@@ -306,6 +306,22 @@ impl ReceiverEnrollment {
     /// The signer bytes OpenSSH is given.
     pub fn allowed_signers(&self) -> &[u8] {
         &self.allowed_signers
+    }
+    /// Construct receiver trust from an explicitly selected public enrollment
+    /// and its exact allowed-signers snapshot.
+    ///
+    /// This checks that the two inputs agree. It does not establish who
+    /// authorized either input; the caller selects and trusts their source.
+    #[implements("FR-020-AC-4")]
+    pub fn from_public(enrollment: &PublicEnrollment, allowed_signers: Vec<u8>) -> Result<Self> {
+        if enrollment.allowed_signers() != allowed_signers {
+            return Err(policy_refusal());
+        }
+        Self::new(
+            enrollment.principal(),
+            enrollment.keys().iter(),
+            allowed_signers,
+        )
     }
 }
 /// Identity adapter seam for later trusted provider integrations.
@@ -531,9 +547,8 @@ impl LocalPolicy {
     pub fn receiver(&self) -> Result<ReceiverEnrollment> {
         match self.locked_state()? {
             PolicyState::Configured(snapshot) => ReceiverEnrollment::of_signer(&snapshot),
-            PolicyState::Verifier(snapshot) => ReceiverEnrollment::new(
-                snapshot.enrollment.principal(),
-                snapshot.enrollment.keys().iter(),
+            PolicyState::Verifier(snapshot) => ReceiverEnrollment::from_public(
+                &snapshot.enrollment,
                 snapshot.allowed_signers.clone(),
             ),
             PolicyState::Absent | PolicyState::Incomplete => Err(policy_refusal()),
