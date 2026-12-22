@@ -39,17 +39,18 @@ fn invalid(message: &str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)
 }
 
-fn carrier(line: &str, name: &str) -> bool {
-    line.split_once(':')
-        .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+fn carrier(line: &[u8], name: &str) -> bool {
+    line.split(|byte| *byte == b':')
+        .next()
+        .is_some_and(|key| key.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
 }
 
 /// Identify purpose-marked candidates, including malformed reserved trailers.
 /// An error decoding a marked candidate is a refusal on the purpose route.
 #[implements("FR-021-AC-1")]
-pub fn has_purpose_marker(payload: &str) -> bool {
+pub fn has_purpose_marker(payload: &[u8]) -> bool {
     payload
-        .lines()
+        .split(|byte| *byte == b'\n')
         .any(|line| carrier(line, MODE) || carrier(line, PROOF))
 }
 
@@ -75,9 +76,9 @@ fn parse_base(payload: &str) -> Result<&str> {
             .chars()
             .any(|char| char != '\n' && char.is_control())
         || body.lines().any(|line| {
-            carrier(line, MODE)
-                || carrier(line, PROOF)
-                || carrier(line, SECOND)
+            carrier(line.as_bytes(), MODE)
+                || carrier(line.as_bytes(), PROOF)
+                || carrier(line.as_bytes(), SECOND)
                 || line.starts_with("-----BEGIN SSH SIGNATURE-----")
                 || line.starts_with("-----END SSH SIGNATURE-----")
         })
@@ -193,15 +194,25 @@ pub(crate) fn append_proof(payload: &str, response: Response) -> Result<(String,
     Ok((format!("{payload}{PROOF}: {value}\n"), digest))
 }
 
-/// Remove the two final carrier lines from the native signed payload. The raw
-/// Git SSH signature armour must already have been split off by the caller.
-/// The returned slice is exactly the subject of the decoded purpose Response.
+/// Check the complete object's bound and remove the two final carrier lines
+/// from its native signed payload. Supply the exact payload length located
+/// by the caller's Git signature parser. The returned slice is the exact
+/// subject of the purpose Response. Native signature verification is separate.
 #[implements("FR-021-AC-1", "FR-021-AC-2")]
-pub fn decode_payload(payload: &str) -> Result<(&str, Response)> {
+pub fn decode_payload(tag_object: &[u8], native_payload_len: usize) -> Result<(&str, Response)> {
     let refused = || invalid("invalid or missing Git tag purpose carrier");
-    if payload.len() > MAX_TAG_OBJECT {
+    if tag_object.len() > MAX_TAG_OBJECT {
         return Err(refused());
     }
+    let (payload, armor) = tag_object
+        .split_at_checked(native_payload_len)
+        .ok_or_else(refused)?;
+    if !armor.starts_with(b"-----BEGIN SSH SIGNATURE-----\n")
+        || !armor.ends_with(b"\n-----END SSH SIGNATURE-----\n")
+    {
+        return Err(refused());
+    }
+    let payload = std::str::from_utf8(payload).map_err(|_| refused())?;
     let (purpose_payload, second) = payload
         .strip_suffix('\n')
         .and_then(|text| text.rsplit_once('\n'))

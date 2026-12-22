@@ -92,11 +92,11 @@ fn interrupted_child_releases_no_tag() {
     assert!(child_failure(ChildOutcome::TimedOut.refusal()).is_err());
 }
 
-fn payload() -> String {
+pub(crate) fn payload() -> String {
     format!("object {}\ntype commit\ntag ea-check\ntagger A <a@example.org> 1234567890 +0000\n\nApprove change-assurance record R1\n\nApproved-Record-Id: R1\nApproved-Record-Digest: sha256:{}\nSigned-off-meaning: live check\nSigning-Gesture: device_touch\n","a".repeat(40),"b".repeat(64))
 }
 
-fn enrollment(root: &Path, dual: bool) -> (Enrollment, PublicEnrollment) {
+pub(crate) fn enrollment(root: &Path, dual: bool) -> (Enrollment, PublicEnrollment) {
     let key = |role, key_type: KeyType, mode, declared_class, letter: &str| {
         let blob = if role == KeyRole::Primary {
             "AAAA"
@@ -331,7 +331,8 @@ fn git_purpose_routes_sign_four_ordered_steps_or_cancel() {
             format!("{}Second-Signature: YWJj\n", native_companion.1)
         );
         assert_eq!(native_primary.2, "git");
-        let (recovered, response) = crate::git_tag::decode_payload(&native_primary.1).unwrap();
+        let (recovered, response) =
+            crate::git_tag::decode_payload(&tag, native_primary.1.len()).unwrap();
         assert_eq!(recovered, base);
         assert_eq!(response.request(), &request);
         assert_eq!(response.signatures()[0].signature.as_bytes(), armor);
@@ -354,4 +355,186 @@ fn git_purpose_routes_sign_four_ordered_steps_or_cancel() {
             assert_eq!(calls, cancel_at);
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[trace("FR-021-AC-3", "FR-021-AC-6")]
+fn git_verify_tag_accepts_the_purpose_bridge_with_real_native_signatures() {
+    use crate::statement::{digest, Profile, Purpose, Request};
+    use crate::workflow::{statement_for, DEFAULT_LIFETIME_SECONDS};
+    use std::io::Write;
+    use std::process::{Command, Output, Stdio};
+
+    fn run(command: &mut Command, input: &[u8]) -> Output {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn success(command: &mut Command, input: &[u8]) -> Vec<u8> {
+        let output = run(command, input);
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = || {
+        let mut command = Command::new("git");
+        command.current_dir(root);
+        command
+    };
+    success(git().args(["init", "--quiet"]), b"");
+    let tree = String::from_utf8(success(git().arg("mktree"), b"")).unwrap();
+    let commit = format!(
+        "tree {tree}author Fixture <fixture@example.org> 1 +0000\ncommitter Fixture <fixture@example.org> 1 +0000\n\nFixture tree\n",
+    );
+    let oid = String::from_utf8(success(
+        git().args(["hash-object", "-w", "-t", "commit", "--stdin"]),
+        commit.as_bytes(),
+    ))
+    .unwrap();
+    let base = format!(
+        "{}{}",
+        payload().replacen(&"a".repeat(40), oid.trim_end(), 1),
+        crate::git_tag::MODE_LINE,
+    );
+
+    // Ordinary software keys exercise Git and OpenSSH transport. Hardware
+    // presence, enrolled post-quantum keys and purpose grading have separate fixtures.
+    let generate = |name: &str| {
+        let key = root.join(name);
+        success(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&key),
+            b"",
+        );
+        key
+    };
+    let companion = generate("companion");
+    let primary = generate("primary");
+    let primary_signers = root.join("primary-signers");
+    let companion_signers = root.join("companion-signers");
+    for (name, signers) in [
+        ("primary.pub", &primary_signers),
+        ("companion.pub", &companion_signers),
+    ] {
+        let public = std::fs::read_to_string(root.join(name)).unwrap();
+        std::fs::write(signers, format!("alice {public}")).unwrap();
+    }
+
+    let (_, receiver) = enrollment(root, true);
+    let request = Request::new(
+        statement_for(
+            &receiver,
+            Purpose::EaApproval {
+                repository: "example/project".to_owned(),
+                record_id: "R1".to_owned(),
+            },
+            "example/project".to_owned(),
+            digest(base.as_bytes()),
+            &DEFAULT_LIFETIME_SECONDS.to_string(),
+        )
+        .unwrap(),
+        Profile::FullV2,
+    )
+    .unwrap();
+    let mut split = 0;
+    let mut native_companion = None;
+    let tag = assemble_purpose(
+        &base,
+        &receiver,
+        &request,
+        |key, bytes, namespace, _| -> Result<Verified> {
+            let handle = if key.role == KeyRole::Companion {
+                &companion
+            } else {
+                &primary
+            };
+            let armor = success(
+                Command::new("ssh-keygen")
+                    .args(["-Y", "sign", "-n", namespace, "-f"])
+                    .arg(handle),
+                bytes.as_bytes(),
+            );
+            if namespace == "engineering-assurance-second-signature" {
+                native_companion = Some((bytes.to_owned(), armor.clone()));
+            }
+            if namespace == "git" {
+                split = bytes.len();
+            }
+            Ok(Verified(armor))
+        },
+    )
+    .unwrap();
+
+    let (covered, armor) = native_companion.unwrap();
+    let signature = root.join("companion.sig");
+    std::fs::write(&signature, armor).unwrap();
+    success(
+        Command::new("ssh-keygen")
+            .args([
+                "-Y",
+                "verify",
+                "-I",
+                "alice",
+                "-n",
+                "engineering-assurance-second-signature",
+                "-f",
+            ])
+            .arg(&companion_signers)
+            .arg("-s")
+            .arg(&signature),
+        covered.as_bytes(),
+    );
+    let (recovered, proof) = crate::git_tag::decode_payload(&tag, split).unwrap();
+    assert_eq!(recovered, base);
+    assert_eq!(proof.request(), &request);
+
+    let store = |object: &[u8]| {
+        let oid = String::from_utf8(success(git().arg("mktag"), object)).unwrap();
+        success(
+            git().args(["update-ref", "refs/tags/ea-check", oid.trim_end()]),
+            b"",
+        );
+    };
+    let verify = || {
+        let mut command = git();
+        command
+            .args(["-c", "gpg.format=ssh", "-c"])
+            .arg(format!(
+                "gpg.ssh.allowedSignersFile={}",
+                primary_signers.display()
+            ))
+            .args(["verify-tag", "ea-check"]);
+        run(&mut command, b"")
+    };
+    store(&tag);
+    let verified = verify();
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+
+    let proof_value = base.len() + "Signet-Purpose-Proof: ".len();
+    let mut tampered = tag;
+    tampered[proof_value] = if tampered[proof_value] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    store(&tampered);
+    assert!(!verify().status.success());
 }

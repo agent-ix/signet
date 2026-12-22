@@ -17,7 +17,7 @@ use ix_trace_rs::implements;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A complete annotated tag and the public receiver enrollment used for preflight.
 /// The caller independently applies its repository verification and publication rules.
@@ -117,6 +117,13 @@ fn registered_binding(home: &Path, receiver: PublicEnrollment) -> Result<Binding
 
 // Only verified output crosses the terminal handoff boundary.
 pub(crate) struct Verified(Vec<u8>);
+
+#[cfg(all(test, unix))]
+impl Verified {
+    pub(crate) fn fixture(armor: &[u8]) -> Self {
+        Self(armor.to_vec())
+    }
+}
 
 #[implements("FR-007-AC-19")]
 pub(crate) fn child_failure(error: Error) -> Result<Option<SignedGitApproval>> {
@@ -243,6 +250,10 @@ impl Approval {
         &self.payload
     }
 
+    pub(crate) fn receiver(&self) -> &PublicEnrollment {
+        &self.pinned.receiver
+    }
+
     #[implements("FR-007-AC-19", "FR-007-AC-20")]
     pub(crate) fn run<E: From<Error>>(
         self,
@@ -269,8 +280,8 @@ impl Approval {
 
     #[implements("FR-021-AC-3")]
     pub(crate) fn run_purpose<E: From<Error>>(
-        self,
-        request: Request,
+        &self,
+        request: &Request,
         mut prompt: impl FnMut(
             &PublicKey,
             Option<&str>,
@@ -285,7 +296,7 @@ impl Approval {
         let tag = assemble_purpose(
             &self.payload,
             &self.pinned.receiver,
-            &request,
+            request,
             |public, payload, namespace, proof_digest| {
                 self.run_step(public, payload, namespace, &open, |sign| {
                     prompt(public, proof_digest, sign)
@@ -295,7 +306,7 @@ impl Approval {
         open()?;
         Ok(SignedGitApproval {
             tag,
-            receiver: self.pinned.receiver,
+            receiver: self.pinned.receiver.clone(),
         })
     }
 
@@ -397,7 +408,7 @@ impl Approval {
 }
 
 #[implements("FR-021-AC-3")]
-fn assemble_purpose<E: From<Error>>(
+pub(crate) fn assemble_purpose<E: From<Error>>(
     payload: &str,
     receiver: &PublicEnrollment,
     request: &Request,

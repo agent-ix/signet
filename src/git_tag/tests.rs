@@ -108,6 +108,11 @@ fn response(base: &str, purpose: Purpose) -> Response {
 }
 
 const SECOND_LINE: &str = "Second-Signature: YWJj\n";
+const ARMOR: &[u8] = b"-----BEGIN SSH SIGNATURE-----\nYWJj\n-----END SSH SIGNATURE-----\n";
+
+fn complete_object(payload: &[u8]) -> Vec<u8> {
+    [payload, ARMOR].concat()
+}
 
 #[test]
 #[trace("FR-021-AC-1", "FR-021-AC-2")]
@@ -116,11 +121,14 @@ fn decodes_exact_payload_and_refuses_malformed_carriers() {
     let supplied = response(&base, release());
     let (unsigned, _) = append_proof(&base, supplied.clone()).unwrap();
     let payload = format!("{unsigned}{SECOND_LINE}");
-    assert!(has_purpose_marker(&payload));
-    assert_eq!(decode_payload(&payload).unwrap(), (base.as_str(), supplied));
-    assert!(!has_purpose_marker("an unmarked message"));
-    assert!(has_purpose_marker(" signet-purpose-proof : invalid"));
-    assert!(has_purpose_marker("signet-tag-mode: unsupported"));
+    assert!(has_purpose_marker(payload.as_bytes()));
+    assert_eq!(
+        decode_payload(&complete_object(payload.as_bytes()), payload.len()).unwrap(),
+        (base.as_str(), supplied)
+    );
+    assert!(!has_purpose_marker(b"an unmarked message"));
+    assert!(has_purpose_marker(b" signet-purpose-proof : invalid"));
+    assert!(has_purpose_marker(b"signet-tag-mode: unsupported"));
 
     let proof_line = unsigned.strip_prefix(&base).unwrap();
     let proof_b64 = proof_line
@@ -151,17 +159,37 @@ fn decodes_exact_payload_and_refuses_malformed_carriers() {
         as_payload(&json.replacen("{\"protocol\":", "{\"protocol\":null,\"protocol\":", 1)),
         as_payload(&json.replace(PROTOCOL, "signet.git-tag-purpose-proof/v2")),
     ] {
-        assert!(decode_payload(&invalid).is_err());
+        assert!(decode_payload(&complete_object(invalid.as_bytes()), invalid.len()).is_err());
     }
     let mut reversed: serde_json::Value = serde_json::from_str(json).unwrap();
     reversed["response"]["signatures"]
         .as_array_mut()
         .unwrap()
         .reverse();
-    assert!(decode_payload(&as_payload(
-        &String::from_utf8(statement::canonical(&reversed).unwrap()).unwrap()
-    ))
-    .is_err());
+    let invalid = as_payload(&String::from_utf8(statement::canonical(&reversed).unwrap()).unwrap());
+    assert!(decode_payload(&complete_object(invalid.as_bytes()), invalid.len()).is_err());
+}
+
+#[test]
+#[trace("FR-021-AC-1")]
+fn raw_marker_and_full_object_limit_cannot_fall_through() {
+    let base = base();
+    let (proof, _) = append_proof(&base, response(&base, release())).unwrap();
+    let payload = format!("{proof}{SECOND_LINE}");
+    let mut bytes = payload.as_bytes().to_vec();
+    bytes[0] = 0xff;
+    assert!(has_purpose_marker(&bytes));
+    assert!(decode_payload(&complete_object(&bytes), bytes.len()).is_err());
+    assert!(has_purpose_marker(b"\xff\nSignet-Purpose-Proof: \xff"));
+    assert!(has_purpose_marker(b"\xff\nSignet-Tag-Mode"));
+    assert!(!has_purpose_marker(b"\xff\nnot a reserved marker"));
+
+    // A small, otherwise valid payload must still refuse oversized native armor.
+    let mut object = payload.as_bytes().to_vec();
+    object.extend_from_slice(b"-----BEGIN SSH SIGNATURE-----\n");
+    object.resize(MAX_TAG_OBJECT, b'A');
+    object.extend_from_slice(b"\n-----END SSH SIGNATURE-----\n");
+    assert!(decode_payload(&object, payload.len()).is_err());
 }
 
 struct HardwareObservation {
@@ -266,4 +294,79 @@ fn requires_exact_expected_purpose_and_preserves_independent_observation() {
     assert_eq!(verdict.grade(), Grade::PresenceMissing);
     assert_eq!(verdict.signatures()[1].user_present, None);
     assert_eq!(verdict.signatures()[1].user_verified, None);
+}
+
+#[test]
+#[trace("FR-021-AC-7")]
+fn generated_schema_matches_the_structural_proof_decoder_offline() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../schemas/git-tag-purpose-proof-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let base = base();
+    for purpose in [approval(), release()] {
+        let (payload, _) = append_proof(&base, response(&base, purpose)).unwrap();
+        let encoded = payload
+            .strip_prefix(&base)
+            .unwrap()
+            .strip_prefix("Signet-Purpose-Proof: ")
+            .unwrap()
+            .trim_end();
+        let value: serde_json::Value =
+            serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
+        let verdicts = |proof: &serde_json::Value| {
+            let carrier = STANDARD.encode(statement::canonical(proof).unwrap());
+            let native = format!("{base}{PROOF}: {carrier}\n{SECOND_LINE}");
+            (
+                validator.is_valid(proof),
+                decode_payload(&complete_object(native.as_bytes()), native.len()).is_ok(),
+            )
+        };
+        assert_eq!(verdicts(&value), (true, true));
+
+        let mut extra = value.clone();
+        extra["response"]["request"]["statement"]["unsigned_hint"] = true.into();
+        let mut missing_approval = value.clone();
+        let fields = missing_approval["response"]["request"]["statement"]["purpose"]
+            .as_object_mut()
+            .unwrap();
+        let mandatory_key = if fields["kind"] == "ea_approval" {
+            "record_id"
+        } else {
+            "subjects"
+        };
+        fields.remove(mandatory_key);
+        let mut wrong_roles = value.clone();
+        wrong_roles["response"]["signatures"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let mut wrong_signers = value.clone();
+        wrong_signers["response"]["request"]["statement"]["signers"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let mut null_nonce = value.clone();
+        null_nonce["response"]["request"]["statement"]["nonce"] = serde_json::Value::Null;
+        let mut wrong_profile = value.clone();
+        wrong_profile["response"]["request"]["binding"]["profile"] = "sas_v2".into();
+        let mut wrong_protocol = value;
+        wrong_protocol["protocol"] = "signet.git-tag-purpose-proof/v2".into();
+
+        for invalid in [
+            extra,
+            missing_approval,
+            wrong_roles,
+            wrong_signers,
+            null_nonce,
+            wrong_profile,
+            wrong_protocol,
+        ] {
+            assert_eq!(verdicts(&invalid), (false, false));
+        }
+    }
 }

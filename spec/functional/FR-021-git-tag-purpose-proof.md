@@ -66,6 +66,8 @@ and purpose acceptance decision, publication and repository policy.
 | FR-021-AC-3 | Each signing layer uses exactly the independently enrolled companion and hardware primary, with purpose and native namespaces and byte coverage as specified; cancellation returns no native tag. | Test |
 | FR-021-AC-4 | The purpose verifier preserves independently observed flags and grade for the dual enrollment, reports a closed historical request window, and neither accepts nor mutates replay state. | Test |
 | FR-021-AC-5 | The locked TypeSpec build regenerates the closed private carrier schema, with no dependency on schema downloads at validation time. | Inspection |
+| FR-021-AC-6 | Ordinary Git accepts the complete emitted tag with a valid native OpenSSH signature, and refuses a change to the signed purpose carrier. | Test |
+| FR-021-AC-7 | The generated schema and Rust decoder agree offline on both purpose variants and on shared structural defects in the Response, roles, or purpose fields. | Test |
 
 ## Dependencies
 
