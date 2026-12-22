@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Foreground Git approval using the same terminal owner as standalone signing.
+//! Foreground Git tag signing using the same terminal owner as standalone signing.
 use super::{
     screens, Dashboard, FlowError, FlowResult, Screen, ScreenKind, Section, SignedGitApproval,
-    TerminalOwner,
+    SignedGitTag, TerminalOwner,
 };
+use crate::enrollment::PublicEnrollment;
+use crate::git_tag;
+use crate::statement::{self, Profile, Purpose, Request};
 use crate::workflow::git_approval::Approval;
+use crate::workflow::{statement_for, DEFAULT_LIFETIME_SECONDS};
 use crate::Result;
 use ix_trace_rs::implements;
 use std::path::Path;
@@ -26,6 +30,104 @@ pub fn sign_git_approval(
 ) -> Result<Option<SignedGitApproval>> {
     let approval = Approval::prepare(home, verifier_policy, keygen, payload)?;
     interact(approval)
+}
+
+/// Present and sign an exact carrier-free annotated tag as a Signet purpose
+/// followed by native Git transport. The receiver, audience and tool location
+/// are selected and trusted by the caller. Back or quit returns Ok(None).
+/// The caller owns verification of the completed tag and publication of refs.
+#[implements("FR-021-AC-3")]
+pub fn sign_git_tag(
+    home: &Path,
+    keygen: &Path,
+    payload: &str,
+    purpose: Purpose,
+    audience: &str,
+    receiver: &PublicEnrollment,
+    require_user_verification: bool,
+) -> Result<Option<SignedGitTag>> {
+    git_tag::check_purpose(payload, &purpose, audience)?;
+    let statement = statement_for(
+        receiver,
+        purpose,
+        audience.to_owned(),
+        statement::digest(payload.as_bytes()),
+        &DEFAULT_LIFETIME_SECONDS.to_string(),
+    )?;
+    let request = Request::new(statement, Profile::FullV2)?;
+    let plan = Approval::prepare_purpose(
+        home,
+        keygen,
+        payload,
+        receiver,
+        &request,
+        require_user_verification,
+    )?;
+    let mut owner = TerminalOwner::enter()?;
+    owner.begin();
+    match guide_purpose(&mut owner, plan, request) {
+        Ok(tag) => Ok(Some(tag)),
+        Err(FlowError::Back | FlowError::Quit) => Ok(None),
+        Err(FlowError::Failed(error)) => crate::workflow::git_approval::child_failure(error),
+    }
+}
+
+#[implements("FR-021-AC-3")]
+fn guide_purpose(
+    owner: &mut TerminalOwner,
+    plan: Approval,
+    request: Request,
+) -> FlowResult<SignedGitTag> {
+    let mut app = Dashboard {
+        color: ix_cli_kit::streams::ColorChoice::Auto
+            .decide(true, std::env::var_os("NO_COLOR").is_some()),
+        ..Default::default()
+    };
+    let label = plan.label();
+    let count = plan.keys().count() * 2;
+    let base = plan.payload().replace('\\', "\\\\");
+    let rendering = statement::render(request.statement(), Profile::FullV2)?;
+    let mut number = 0;
+    plan.run_purpose(request, |key, proof_digest, sign| {
+        number += 1;
+        let step = screens::KeyStep {
+            mode: key.mode,
+            declared_class: key.declared_class,
+            number,
+            count,
+            enrolling: false,
+        };
+        let layer = if proof_digest.is_some() {
+            "Git transport"
+        } else {
+            "Signet purpose"
+        };
+        let heading = format!("{layer} / {:?} key", key.role);
+        let mut sections = vec![
+            screens::field("Signer", &label),
+            screens::field("Fingerprint", &key.fingerprint),
+            Section::SigningStep {
+                current: number,
+                total: count,
+            },
+            Section::Note(step.instruction().into()),
+        ];
+        if let Some(digest) = proof_digest {
+            sections.push(screens::field("Signet purpose proof digest", digest));
+            sections.push(Section::Heading("EXACT TAG PROPOSAL".into()));
+            sections.push(Section::ExactText(base.clone()));
+        } else {
+            sections.push(Section::ExactText(rendering.clone()));
+        }
+        owner.confirm(
+            &mut app,
+            Screen::choice(ScreenKind::Confirm, &heading, sections, &["Sign", "Cancel"]),
+        )?;
+        owner.hand_off(|| {
+            screens::prompt(&heading, None, app.color, &step)?;
+            sign()
+        })
+    })
 }
 
 #[implements("FR-007-AC-19")]

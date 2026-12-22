@@ -4,6 +4,19 @@ name: CI
 on:
   workflow_dispatch:
 jobs:
+  schemas:
+    name: Generated Signet schemas
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: typespec/package.json
+      - run: pnpm --dir typespec check
+
   windows:
     name: Windows build and device-free contracts
     runs-on: windows-2025

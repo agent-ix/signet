@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agent-ix:signet:git-tag-purpose-proof:v1",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "string",
+      "const": "signet.git-tag-purpose-proof/v1"
+    },
+    "response": {
+      "$ref": "#/$defs/Response"
+    }
+  },
+  "required": [
+    "protocol",
+    "response"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Response": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "request": {
+          "$ref": "#/$defs/Request"
+        },
+        "signatures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignatureEntry"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "allOf": [
+            {
+              "prefixItems": [
+                {
+                  "properties": {
+                    "role": {
+                      "const": "companion"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "role": {
+                      "const": "primary"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "request",
+        "signatures"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "statement": {
+          "$ref": "#/$defs/Statement"
+        },
+        "binding": {
+          "$ref": "#/$defs/DisplayBinding"
+        }
+      },
+      "required": [
+        "version",
+        "statement",
+        "binding"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "SignatureEntry": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/KeyRole"
+        },
+        "signature": {
+          "$ref": "#/$defs/SshSignature"
+        }
+      },
+      "required": [
+        "role",
+        "signature"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "Statement": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalPurpose"
+            },
+            {
+              "$ref": "#/$defs/ReleasePurpose"
+            }
+          ]
+        },
+        "audience": {
+          "$ref": "#/$defs/LiteralIdentity"
+        },
+        "subject_digest": {
+          "$ref": "#/$defs/Sha256Digest"
+        },
+        "principal": {
+          "$ref": "#/$defs/LiteralIdentity"
+        },
+        "signers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignerKey"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "allOf": [
+            {
+              "prefixItems": [
+                {
+                  "properties": {
+                    "role": {
+                      "const": "companion"
+                    },
+                    "key_type": {
+                      "const": "mldsa44_ed25519"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "role": {
+                      "const": "primary"
+                    },
+                    "key_type": {
+                      "enum": [
+                        "ed25519_sk",
+                        "ecdsa_sk",
+                        "ecdsa384_sk"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "request_id": {
+          "$ref": "#/$defs/LiteralIdentity"
+        },
+        "nonce": {
+          "$ref": "#/$defs/LiteralIdentity"
+        },
+        "issued_at": {
+          "$ref": "#/$defs/UnixSeconds"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/UnixSeconds"
+        }
+      },
+      "required": [
+        "version",
+        "purpose",
+        "audience",
+        "subject_digest",
+        "principal",
+        "signers",
+        "request_id",
+        "nonce",
+        "issued_at",
+        "expires_at"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Bridge specialization of the existing Signet Statement v2. The decoder\nadditionally checks the relative time window and the exact rendered binding.",
+      "additionalProperties": false
+    },
+    "DisplayBinding": {
+      "type": "object",
+      "properties": {
+        "renderer_version": {
+          "type": "number",
+          "const": 2
+        },
+        "profile": {
+          "type": "string",
+          "const": "full_v2"
+        },
+        "text_digest": {
+          "$ref": "#/$defs/Sha256Digest"
+        }
+      },
+      "required": [
+        "renderer_version",
+        "profile",
+        "text_digest"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "KeyRole": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "companion"
+        },
+        {
+          "type": "string",
+          "const": "primary"
+        }
+      ]
+    },
+    "SshSignature": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536,
+      "pattern": "^[ -~\\r\\n]+$"
+    },
+    "ApprovalPurpose": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "ea_approval"
+        },
+        "repository": {
+          "$ref": "#/$defs/LiteralIdentity"
+        },
+        "record_id": {
+          "$ref": "#/$defs/DisplayText"
+        }
+      },
+      "required": [
+        "kind",
+        "repository",
+        "record_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "ReleasePurpose": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "release"
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 256,
+          "pattern": "^refs/tags/[!-~]+$"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/Sha256Digest"
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtifactSubject"
+          },
+          "minItems": 2,
+          "maxItems": 4
+        }
+      },
+      "required": [
+        "kind",
+        "tag",
+        "manifest_digest",
+        "subjects"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Release ref grammar and unique subject names are also checked by the Signet reader.",
+      "additionalProperties": false
+    },
+    "LiteralIdentity": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9@._:/+-]{1,256}$",
+      "description": "Signet's existing literal wire identity accepts non-Quire identifiers, including SSH principals."
+    },
+    "Sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "SignerKey": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/KeyRole"
+        },
+        "key_type": {
+          "$ref": "#/$defs/KeyType"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/SshFingerprint"
+        }
+      },
+      "required": [
+        "role",
+        "key_type",
+        "fingerprint"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "UnixSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "DisplayText": {
+      "type": "string",
+      "pattern": "^[!-~](?:[ -~]{0,254}[!-~])?$"
+    },
+    "ArtifactSubject": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "digest": {
+          "$ref": "#/$defs/Sha256Digest"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "additionalProperties": false
+    },
+    "KeyType": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "mldsa44_ed25519"
+        },
+        {
+          "type": "string",
+          "const": "ed25519_sk"
+        },
+        {
+          "type": "string",
+          "const": "ecdsa_sk"
+        },
+        {
+          "type": "string",
+          "const": "ecdsa384_sk"
+        }
+      ]
+    },
+    "SshFingerprint": {
+      "type": "string",
+      "pattern": "^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$"
+    }
+  }
+}

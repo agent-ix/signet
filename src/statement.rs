@@ -218,7 +218,7 @@ impl Purpose {
 }
 
 #[implements("FR-001-AC-8")]
-fn is_full_tag_ref(tag: &str) -> bool {
+pub(crate) fn is_full_tag_ref(tag: &str) -> bool {
     tag.strip_prefix("refs/tags/").is_some_and(|name| {
         !name.ends_with('.')
             && !name.contains("..")

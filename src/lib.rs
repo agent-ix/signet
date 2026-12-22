@@ -21,6 +21,8 @@ pub mod capability;
 pub mod enrollment;
 #[cfg(feature = "runtime")]
 pub mod error;
+#[cfg(feature = "runtime")]
+pub mod git_tag;
 pub mod grading;
 #[cfg(feature = "runtime")]
 pub mod identity;
