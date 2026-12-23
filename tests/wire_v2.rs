@@ -872,6 +872,24 @@ fn earlier_v2_enrollments_keep_the_original_namespace_bytes() {
 }
 
 #[test]
+#[trace("FR-007-AC-29")]
+fn a_plan_awaits_its_primary_key_until_that_key_is_recorded() {
+    let companion = KeyRequest {
+        role: KeyRole::Companion,
+        ..KeyRequest::primary(SignerMode::Software)
+    };
+    let plan = EnrollmentPlan::admit(
+        "operator",
+        [companion, KeyRequest::primary(SignerMode::YubikeyTouch)],
+    )
+    .unwrap();
+    let recorded = dual_keys();
+    assert!(plan.awaits_primary(&[]));
+    assert!(plan.awaits_primary(&recorded[..1]));
+    assert!(!plan.awaits_primary(&recorded));
+}
+
+#[test]
 #[trace("FR-015-AC-1", "FR-015-AC-2")]
 fn a_plan_is_admitted_by_the_table_and_the_companion_rules() {
     use AuthenticatorClass::{Software, WindowsHelloTpm, YubikeyFido2};

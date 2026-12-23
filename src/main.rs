@@ -616,13 +616,7 @@ fn receive(
         .as_deref()
         .zip(timestamp.timestamp_trusted_root.as_deref());
     let evidence = evidence
-        .map(|(proof, root)| {
-            TimestampTrust::read(root)
-                .map(|trust| (proof, trust))
-                .map_err(|error| {
-                    Error::new(ErrorCode::Invalid, ErrorLayer::Policy, error.to_string())
-                })
-        })
+        .map(|(proof, root)| TimestampTrust::read(root).map(|trust| (proof, trust)))
         .transpose()?;
     let bytes = read_request_file(path)?;
     let response = Response::decode(&bytes)?;
