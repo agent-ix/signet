@@ -109,7 +109,7 @@ fn a_key_certified_for_verification_never_approves_with_a_touch() {
             &fixture.tool,
             &store,
         )
-        .is_ok_and(|verdict| verdict.accepted)
+        .is_ok_and(|verdict| verdict.accepted())
     };
     assert!(approves(7, "yubikey_touch", TOUCHED));
     assert!(!approves(8, "yubikey_uv", TOUCHED));

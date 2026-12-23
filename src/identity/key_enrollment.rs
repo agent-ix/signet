@@ -367,7 +367,8 @@ pub struct IntakeRecord {
     state: EnrollmentState,
     accepted_at: u64,
     subject: String,
-    policy_digest: String,
+    /// The policy in force at intake.
+    policy: OrganisationPolicy,
     challenge: EnrollmentChallenge,
     request: EnrollmentRequest,
     provider_keys: KeySet,
@@ -405,11 +406,11 @@ impl IntakeRecord {
             &self.request,
             &self.challenge,
             &self.provider_keys,
-            policy,
+            &self.policy,
             self.accepted_at,
             tool,
         )?;
-        if person.subject != self.subject || policy.digest()? != self.policy_digest {
+        if person.subject != self.subject || self.state != EnrollmentState::Completed {
             return Err(refused("the intake record does not match its evidence"));
         }
         (0..self.binding().keys.len())
@@ -756,7 +757,7 @@ impl Enrollments {
             state: EnrollmentState::Taken,
             accepted_at,
             subject: person.subject.clone(),
-            policy_digest: self.policy.digest()?,
+            policy: self.policy.clone(),
             challenge,
             request,
             provider_keys: keys,
@@ -824,6 +825,36 @@ impl EnrollmentEvidence {
     /// The organisation policy in force.
     pub const fn policy(&self) -> &OrganisationPolicy {
         self.0.policy()
+    }
+    /// Resolve every key of one enrollment, which must still be the newest of
+    /// each of its keys.
+    #[implements("FR-024-AC-4", "FR-025-AC-6")]
+    pub(crate) fn resolve_set(
+        &self,
+        number: u64,
+        at: u64,
+    ) -> std::result::Result<(IntakeRecord, Vec<Binding>), NonApproval> {
+        let invalid = |reason| NonApproval::new(Outcome::Invalid, reason);
+        let record = self
+            .0
+            .record(number)
+            .map_err(|_| invalid("unknown_enrollment"))?;
+        let bindings = record
+            .binding()
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(position, key)| {
+                let public_key = public_key_line(key).ok_or_else(|| invalid("unknown_key"))?;
+                let binding = self.resolve(&Credential::Key { public_key }, at, None)?;
+                let own = record.bind(self.policy(), position, Vec::new())?;
+                if binding.evidence_digest != own.evidence_digest {
+                    return Err(invalid("a_newer_enrollment"));
+                }
+                Ok(binding)
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok((record, bindings))
     }
 }
 impl KeyOwnership for EnrollmentEvidence {

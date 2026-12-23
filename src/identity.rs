@@ -16,11 +16,18 @@ use crate::session::{read_bounded, read_private};
 use crate::statement::{decode, digest, validate_atom, NAMESPACES};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
+pub mod archive;
 pub mod certificate;
 pub mod evidence;
 #[cfg(feature = "identity")]
 pub mod key_enrollment;
 pub mod policy;
+#[cfg(feature = "identity")]
+pub mod provider;
+#[cfg(feature = "identity")]
+pub mod push;
+#[cfg(all(feature = "identity", any(test, feature = "test-support")))]
+pub mod scripted;
 #[cfg(feature = "identity")]
 pub mod token;
 
@@ -306,6 +313,14 @@ impl ReceiverEnrollment {
         let mut enrollment = Self::from_public(public, public.allowed_signers())?;
         enrollment.basis = Basis::Resolved(limits);
         Ok(enrollment)
+    }
+    /// The same trust as a record of the decision made with it at `at`. It can
+    /// be judged at that instant and never consumed.
+    #[implements("FR-019-AC-6", "FR-017-AC-6")]
+    pub(crate) fn recorded(mut self, purpose: PurposeKind, at: u64) -> Result<Self> {
+        self.require_current(purpose, at)?;
+        self.basis = Basis::Recorded { purpose, at };
+        Ok(self)
     }
     /// Refuse a purpose or an instant this trust does not cover.
     pub(crate) fn require_current(&self, purpose: PurposeKind, now: u64) -> Result<()> {

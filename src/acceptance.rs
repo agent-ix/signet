@@ -362,24 +362,60 @@ pub(crate) fn presence_refusal(primary_mode: SignerMode, flags: Flags) -> Error 
 #[derive(Debug)]
 pub(crate) struct Approved<'a> {
     statement: &'a Statement,
-    enrollment: &'a ReceiverEnrollment,
+    support: Support<'a>,
+}
+/// What an approval rests on until its commit.
+#[derive(Debug)]
+enum Support<'a> {
+    Signatures(&'a ReceiverEnrollment),
+    /// A provider's token, and the first instant after it ended.
+    #[cfg(feature = "identity")]
+    Push(u64),
 }
 impl<'a> Approved<'a> {
     /// A statement whose signature set was graded approved under `enrollment`.
     const fn by_signatures(statement: &'a Statement, enrollment: &'a ReceiverEnrollment) -> Self {
         Self {
             statement,
-            enrollment,
+            support: Support::Signatures(enrollment),
+        }
+    }
+    /// A statement a person approved through a provider.
+    #[cfg(feature = "identity")]
+    pub(crate) const fn by_push(evaluated: &'a crate::identity::push::Evaluated<'a>) -> Self {
+        Self {
+            statement: evaluated.statement(),
+            support: Support::Push(evaluated.token_ends()),
         }
     }
     pub(crate) const fn statement(&self) -> &Statement {
         self.statement
     }
+    /// Whether the commit consumes the nonce. A push always does.
+    #[implements("FR-019-AC-5")]
+    pub(crate) const fn single_use(&self) -> bool {
+        match self.support {
+            Support::Signatures(_) => self.statement.fields().purpose.single_use(),
+            #[cfg(feature = "identity")]
+            Support::Push(_) => true,
+        }
+    }
     /// Whether the trust behind the approval still holds at the commit.
     #[implements("FR-002-AC-5", "FR-025-AC-7")]
     pub(crate) fn require_committable(&self, now: u64) -> Result<()> {
-        self.enrollment
-            .require_committable(self.statement.fields().purpose.kind(), now)
+        match self.support {
+            Support::Signatures(enrollment) => {
+                enrollment.require_committable(self.statement.fields().purpose.kind(), now)
+            }
+            #[cfg(feature = "identity")]
+            Support::Push(ends) if now < ends => Ok(()),
+            #[cfg(feature = "identity")]
+            Support::Push(_) => Err(Error::new(
+                ErrorCode::Policy,
+                ErrorLayer::Policy,
+                "the provider's token ended before the commit",
+            )),
+        }
     }
 }
 

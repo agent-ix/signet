@@ -3,7 +3,6 @@
 
 //! Checks of a provider's ID token against keys the receiver fetched itself.
 //! Pure functions of their arguments: no file, network or environment.
-use std::collections::BTreeMap;
 use std::fmt;
 
 use ix_trace_rs::implements;
@@ -11,9 +10,9 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse,
 };
 use jsonwebtoken::{decode_header, Algorithm, DecodingKey, Validation};
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use super::evidence::{NonApproval, Outcome};
@@ -71,39 +70,80 @@ impl KeySet {
     }
 }
 
-/// The signed claims of one token, each name at most once.
-#[derive(Clone)]
-pub(crate) struct Claims(BTreeMap<String, Value>);
-impl<'de> Deserialize<'de> for Claims {
-    #[implements("FR-022-AC-2")]
+/// A JSON value in which every object names each member once.
+struct Unique(Value);
+impl<'de> Deserialize<'de> for Unique {
+    #[implements("FR-022-AC-2", "FR-019-AC-5")]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Unique;
-        impl<'de> Visitor<'de> for Unique {
-            type Value = Claims;
+        struct AnyValue;
+        impl<'de> Visitor<'de> for AnyValue {
+            type Value = Unique;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object with unique names")
+                f.write_str("a value whose objects have unique names")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_bool<E>(self, value: bool) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> std::result::Result<Unique, A::Error> {
+                let mut list = Vec::new();
+                while let Some(Unique(entry)) = entries.next_element()? {
+                    list.push(entry);
+                }
+                Ok(Unique(list.into()))
             }
             fn visit_map<A: MapAccess<'de>>(
                 self,
-                mut map: A,
-            ) -> std::result::Result<Claims, A::Error> {
-                let mut claims = BTreeMap::new();
-                while let Some((name, value)) = map.next_entry::<String, Value>()? {
-                    if claims.insert(name, value).is_some() {
-                        return Err(A::Error::custom("a claim appears twice"));
+                mut members: A,
+            ) -> std::result::Result<Unique, A::Error> {
+                let mut object = Map::new();
+                while let Some((name, Unique(member))) = members.next_entry()? {
+                    if object.insert(name, member).is_some() {
+                        return Err(A::Error::custom("a name appears twice"));
                     }
                 }
-                Ok(Claims(claims))
+                Ok(Unique(object.into()))
             }
         }
-        deserializer.deserialize_map(Unique)
+        deserializer.deserialize_any(AnyValue)
+    }
+}
+/// The signed claims of one token.
+#[derive(Clone)]
+pub(crate) struct Claims(Map<String, Value>);
+impl<'de> Deserialize<'de> for Claims {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        match Unique::deserialize(deserializer)?.0 {
+            Value::Object(claims) => Ok(Self(claims)),
+            _ => Err(D::Error::custom("claims are an object")),
+        }
     }
 }
 impl Claims {
+    pub(crate) fn value(&self, name: &str) -> Option<&Value> {
+        self.0.get(name)
+    }
     pub(crate) fn text(&self, name: &str) -> Option<&str> {
         self.0.get(name)?.as_str()
     }
-    fn instant(&self, name: &str) -> Option<u64> {
+    pub(crate) fn instant(&self, name: &str) -> Option<u64> {
         self.0.get(name)?.as_u64()
     }
     /// Whether the token is made for this client alone.
@@ -312,13 +352,8 @@ pub(crate) mod tests {
             }
         }
         fn ed25519() -> Self {
-            // RFC 8410: a fixed prefix, then the 32-byte seed.
-            let mut der =
-                b"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20".to_vec();
-            der.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-            der.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
             Self {
-                key: EncodingKey::from_ed_der(&der),
+                key: super::super::scripted::ed25519([5; 32]),
                 algorithm: Algorithm::EdDSA,
             }
         }
@@ -521,23 +556,21 @@ pub(crate) mod tests {
         login(&token, &keys, &["ES256"], 759).unwrap();
         assert_eq!(login(&token, &keys, &["ES256"], 760), Err(vec!["token"]));
 
-        // A claim twice: the signature is good and the token still refuses.
+        // A name twice, at any depth: the signature is good and it refuses.
         let text = serde_json::to_string(&claims(LOGIN.nonce)).unwrap();
-        let twice = format!("{{\"acr\":\"0\",{}", &text[1..]);
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","kid":"k1"}"#);
-        let message = format!("{header}.{}", URL_SAFE_NO_PAD.encode(twice));
-        let signature =
-            jsonwebtoken::crypto::sign(message.as_bytes(), &provider.key, Algorithm::ES256)
-                .unwrap();
-        assert_eq!(
-            login(
-                &Secret::new(format!("{message}.{signature}")),
-                &keys,
-                &["ES256"],
-                200
-            ),
-            Err(vec!["token_signature"])
-        );
+        for twice in ["\"acr\":\"0\"", "\"nested\":[{\"a\":1,\"a\":1}]"] {
+            let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","kid":"k1"}"#);
+            let body = URL_SAFE_NO_PAD.encode(format!("{{{twice},{}", &text[1..]));
+            let message = format!("{header}.{body}");
+            let signature =
+                jsonwebtoken::crypto::sign(message.as_bytes(), &provider.key, Algorithm::ES256)
+                    .unwrap();
+            let token = Secret::new(format!("{message}.{signature}"));
+            assert_eq!(
+                login(&token, &keys, &["ES256"], 200),
+                Err(vec!["token_signature"])
+            );
+        }
     }
 
     #[test]

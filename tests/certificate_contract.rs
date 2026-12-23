@@ -15,6 +15,7 @@ use certificates::{Authority, Certificate, ISSUER, PERSON};
 use common::Fixture;
 use ix_signet::acceptance::{self, PolicySources, ReceiverClock, SelectedPolicy};
 use ix_signet::grading::PurposeKind;
+use ix_signet::identity::archive::{Archive, Verifier};
 use ix_signet::identity::certificate::{
     install_revocations, Certificates, CertifiedCredential, CertifiedKeys,
 };
@@ -30,6 +31,7 @@ use serde_json::json;
 
 const POLICY: (ErrorCode, ErrorLayer) = (ErrorCode::Policy, ErrorLayer::Policy);
 const DIFFERS: (ErrorCode, ErrorLayer) = (ErrorCode::Artifact, ErrorLayer::Policy);
+const REPLAYED: (ErrorCode, ErrorLayer) = (ErrorCode::Replay, ErrorLayer::Replay);
 const DAY: u64 = 86_400;
 
 struct At(u64);
@@ -562,7 +564,7 @@ fn trust_that_ended_or_changed_accepts_nothing_and_consumes_nothing() {
     assert_eq!(kind(accept(&resolved, 160)), POLICY);
     // Nothing was consumed: a fresh resolution accepts once.
     let fresh = resolve(160);
-    assert!(accept(&fresh, 160).unwrap().accepted);
+    assert!(accept(&fresh, 160).unwrap().accepted());
     assert_eq!(
         kind(accept(&fresh, 160)),
         (ErrorCode::Replay, ErrorLayer::Replay)
@@ -591,4 +593,68 @@ fn a_purpose_without_a_nonce_is_checked_at_the_commit_too() {
         &ReplayStore::new(&bench.base.join("replay")).unwrap(),
     );
     assert_eq!(kind(verdict), POLICY);
+}
+
+/// PM-413, PM-414.
+#[test]
+#[trace("FR-019-AC-6", "FR-025-AC-7", "FR-017-AC-6")]
+fn a_recorded_decision_is_judged_after_the_certificate_and_the_policy_ended() {
+    let bench = Bench::new();
+    let keys = bench.keys(bench.certify(&Certificate::software(7).valid(100, 180)));
+    let selected = PolicySources::default().select().unwrap();
+    let store = ReplayStore::new(&bench.base.join("replay")).unwrap();
+    let archive = Archive::new(&bench.base.join("records"), &bench.base.join("anchors")).unwrap();
+    let accept = |response: &Response, now| {
+        let clock = At(now);
+        archive.accept_certified(
+            response,
+            &keys,
+            &bench.authority.directory,
+            &Verifier {
+                policy: &selected,
+                audience: "local",
+                clock: &clock,
+                tool: &bench.signer.tool,
+                replay: &store,
+            },
+        )
+    };
+    let response = bench.response();
+
+    // Another person's signature: a verdict, no record.
+    let other = bench.response();
+    let forged = Response::new(response.request().clone(), other.signatures().to_vec()).unwrap();
+    let (verdict, name) = accept(&forged, 150).unwrap();
+    assert!(!verdict.accepted() && name.is_none());
+
+    let (verdict, name) = accept(&response, 150).unwrap();
+    assert!(verdict.accepted());
+    let name = name.unwrap();
+    assert_eq!(kind(accept(&response, 151)), REPLAYED);
+    assert_eq!(kind(accept(&bench.response(), 180)), POLICY);
+
+    // The certificate is revoked and the receiver's policy is gone. The record
+    // still holds what was true at 150.
+    let authority = &bench.authority;
+    authority.write(
+        "revocations-main.json",
+        &authority.list(2, 0, DAY, "serial: 7\n"),
+    );
+    std::fs::remove_file(authority.directory.join("organisation.json")).unwrap();
+    let replayed = archive.replay(&name, &bench.signer.tool).unwrap();
+    assert_eq!((replayed.recorded_at(), replayed.subject()), (150, PERSON));
+    assert_eq!(replayed.principal(), "operator");
+    assert_eq!(
+        std::fs::read_dir(bench.base.join("records"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let anchor = bench.base.join("anchors").join(&name["sha256:".len()..]);
+    std::fs::remove_file(anchor).unwrap();
+    assert_eq!(
+        kind(archive.replay(&name, &bench.signer.tool)),
+        (ErrorCode::Artifact, ErrorLayer::Policy)
+    );
 }

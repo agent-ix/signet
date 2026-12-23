@@ -296,7 +296,7 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-410 | - trust ended or a watched file changed before the commit | refused | policy/policy | no change | resolve again | - | FR-025-AC-7, FR-002-AC-5 | U |
 | PM-411 | - a revocation list numbered below the installed one | unchanged | policy/policy | no change | fetch the newest list | - | FR-025-AC-3 | U |
 | PM-412 | - phone approval through Keycloak | refused | unavailable/policy | nothing | approve with a key | - | FR-023-AC-1 | U |
-| PM-413 | + accept_recorded, then replay after certificates and keys changed | recorded | - | record, nonce, anchor | - | - | FR-019-AC-6 | U |
+| PM-413 | + accept with a record, then replay after certificates and keys changed | recorded | - | record, nonce, anchor | - | - | FR-019-AC-6 | U |
 | PM-414 | - record without its anchor, or changed | refused | artifact/policy | no change | - | - | FR-019-AC-6 | U |
 
 ### Terminal view and command line

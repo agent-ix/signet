@@ -445,8 +445,7 @@ impl RevocationStatement {
         canonical(self).map_err(|error| error.at(ErrorLayer::Policy))
     }
 }
-#[derive(Deserialize)]
-#[cfg_attr(any(feature = "ca", test), derive(Serialize))]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RevocationFields {
     version: u32,
@@ -460,29 +459,17 @@ struct RevocationFields {
 }
 /// A revocation list with the authority's signature. Until
 /// [`RevocationList::verify`] it is a claim.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "RevocationFields", into = "RevocationFields")]
 pub struct RevocationList {
     statement: RevocationStatement,
     krl: Vec<u8>,
     signature: String,
 }
-impl RevocationList {
-    #[cfg(any(feature = "ca", test))]
-    pub(crate) const fn new(
-        statement: RevocationStatement,
-        krl: Vec<u8>,
-        signature: String,
-    ) -> Self {
-        Self {
-            statement,
-            krl,
-            signature,
-        }
-    }
-    /// Decode bounded strict JSON whose list has the stated digest.
+impl TryFrom<RevocationFields> for RevocationList {
+    type Error = Error;
     #[implements("FR-025-AC-3")]
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let fields: RevocationFields = decode(bytes, ErrorLayer::Policy)?;
+    fn try_from(fields: RevocationFields) -> Result<Self> {
         let krl = STANDARD
             .decode(&fields.krl)
             .map_err(|_| refused("the revocation list is not base64"))?;
@@ -508,21 +495,44 @@ impl RevocationList {
             signature: fields.signature,
         })
     }
-    /// The file form.
-    #[cfg(any(feature = "ca", test))]
-    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
-        let statement = &self.statement;
-        serde_json::to_vec_pretty(&RevocationFields {
+}
+impl From<RevocationList> for RevocationFields {
+    fn from(list: RevocationList) -> Self {
+        let statement = list.statement;
+        Self {
             version: statement.version,
-            ca: statement.ca.clone(),
+            ca: statement.ca,
             number: statement.number,
             issued_at: statement.issued_at,
             next_update: statement.next_update,
-            krl_digest: statement.krl_digest.clone(),
-            krl: STANDARD.encode(&self.krl),
-            signature: self.signature.clone(),
-        })
-        .map_err(Error::json_at(ErrorLayer::Policy))
+            krl_digest: statement.krl_digest,
+            krl: STANDARD.encode(&list.krl),
+            signature: list.signature,
+        }
+    }
+}
+impl RevocationList {
+    #[cfg(any(feature = "ca", test))]
+    pub(crate) const fn new(
+        statement: RevocationStatement,
+        krl: Vec<u8>,
+        signature: String,
+    ) -> Self {
+        Self {
+            statement,
+            krl,
+            signature,
+        }
+    }
+    /// Decode bounded strict JSON whose list has the stated digest.
+    #[implements("FR-025-AC-3")]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from(decode::<RevocationFields>(bytes, ErrorLayer::Policy)?)
+    }
+    /// The file form.
+    #[cfg(any(feature = "ca", test))]
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec_pretty(self).map_err(Error::json_at(ErrorLayer::Policy))
     }
     /// Number of the list; it only rises.
     pub const fn number(&self) -> u64 {
@@ -753,6 +763,13 @@ impl<'a> Certificates<'a> {
         list.verify(policy, fingerprint, self.tool)?;
         list.require_current(at)?;
         Ok((list, watched))
+    }
+    /// The list that a key set is judged by, for a record of the decision.
+    #[implements("FR-019-AC-6")]
+    pub(crate) fn current_list(&self, keys: &CertifiedKeys, at: u64) -> Evidence<RevocationList> {
+        let credential = keys.credentials.first().ok_or_else(|| invalid("no_key"))?;
+        let inspected = self.inspect(credential)?;
+        Ok(self.revocations(inspected.authority, at)?.0)
     }
     /// Ask OpenSSH whether the list names the certificate or its plain key.
     #[implements("FR-025-AC-3")]

@@ -9,9 +9,16 @@ use serde_json::json;
 use super::super::policy::tests::{document, ISSUER, PERSON};
 use super::super::token::tests::{claims, Provider};
 use super::*;
+use crate::acceptance::SelectedPolicy;
+use crate::identity::archive::{Archive, Verifier};
 use crate::identity::canonical_line;
 use crate::keys::KeyType;
+use crate::replay::ReplayStore;
 use crate::session::private_dir;
+use crate::statement::{
+    Profile, Purpose, Request, Response, SignatureEntry, SignerKey, Statement, StatementFields,
+    PROTOCOL_VERSION,
+};
 
 #[path = "../../../tests/common/security_key.rs"]
 mod security_key;
@@ -469,4 +476,80 @@ fn a_challenge_is_only_made_for_keys_the_policy_lets_this_person_use() {
     touch[0].mode = SignerMode::YubikeyTouch;
     touch[0].declared_class = AuthenticatorClass::YubikeyFido2;
     assert_eq!(kind(ask(ISSUER, "operator", "laptop-1", touch)), POLICY);
+}
+
+#[test]
+#[trace("FR-019-AC-6", "FR-024-AC-4")]
+fn a_decision_by_an_enrolled_key_is_judged_from_its_intake_record() {
+    let bench = Bench::new();
+    let key = SoftwareKey::new(&bench.tool);
+    let number = bench.enrolled(&key);
+    let statement = Statement::try_from(StatementFields {
+        version: PROTOCOL_VERSION,
+        purpose: Purpose::CliApproval {
+            command: "cargo check".into(),
+            working_directory: "/src".into(),
+        },
+        audience: "local".into(),
+        subject_digest: digest(b"subject"),
+        principal: "operator".into(),
+        signers: vec![SignerKey {
+            role: KeyRole::Primary,
+            key_type: KeyType::Ed25519,
+            fingerprint: key.public.fingerprint.clone(),
+        }],
+        request_id: "request-1".into(),
+        nonce: Some("nonce-1".into()),
+        issued_at: 4_900,
+        expires_at: Some(5_100),
+    })
+    .unwrap();
+    let request = Request::new(statement, Profile::FullV2).unwrap();
+    let signature = key.sign(
+        request.statement().fields().purpose.namespace(),
+        &request.signing_bytes().unwrap(),
+    );
+    let role = KeyRole::Primary;
+    let response = Response::new(request, vec![SignatureEntry { role, signature }]).unwrap();
+    let base = bench.directory.path().canonicalize().unwrap();
+    let archive = Archive::new(&base.join("records"), &base.join("anchors")).unwrap();
+    let replay = ReplayStore::new(&base.join("replay")).unwrap();
+    let selected = SelectedPolicy::built_in().unwrap();
+    let accept = |number, now| {
+        archive.accept_enrolled(
+            &response,
+            &EnrollmentEvidence::new(bench.store()),
+            number,
+            &Verifier {
+                policy: &selected,
+                audience: "local",
+                clock: &At(now),
+                tool: &bench.tool,
+                replay: &replay,
+            },
+        )
+    };
+    assert_eq!(kind(accept(number + 1, 5_000)), POLICY);
+    // The person renewed the key since: only the newest enrollment serves.
+    let renewal = bench.store().renew(number, 150).unwrap();
+    let newer = bench
+        .take(bench.answer(&renewal, &key), 200)
+        .unwrap()
+        .number();
+    bench.store().complete(newer).unwrap();
+    assert_eq!(kind(accept(number, 5_000)), POLICY);
+    let (verdict, name) = accept(newer, 5_000).unwrap();
+    assert!(verdict.accepted());
+
+    // Another revision, a revoked key and an ended login change no record.
+    let mut document = document();
+    document["revision"] = json!(2);
+    bench.set_policy(&document);
+    bench.store().revoke(newer).unwrap();
+    let replayed = archive.replay(&name.unwrap(), &bench.tool).unwrap();
+    assert_eq!(
+        (replayed.recorded_at(), replayed.subject()),
+        (5_000, PERSON)
+    );
+    assert_eq!(replayed.policy_revision(), 1);
 }

@@ -113,6 +113,10 @@ required-features = ["runtime"]
 name = "security_key_contract"
 required-features = ["identity"]
 
+[[test]]
+name = "identity_contract"
+required-features = ["test-support"]
+
 [dependencies]
 base64 = { version = "0.22.1", optional = true }
 p256 = { version = "0.14", features = ["ecdsa"], optional = true }

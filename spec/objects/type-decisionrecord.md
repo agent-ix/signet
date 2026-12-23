@@ -27,4 +27,13 @@ Everything needed to judge one accepted decision again after certificates, keys 
 ## Field Rules
 
 - `decided_at`: receiver clock of the decision. It is a recorded time and not a trusted signing time
-- `evidence`: tagged `kind`. `signature` holds the Response, the CertifiedKeys, the RevocationList, the verifier policy and the audience. `push` holds the Request, the original token, the provider's key set as fetched and its source
+- `renderer`: name and version of the renderer whose text the request binds
+- `evidence`: tagged `kind`, one of the forms below. Each holds the receiver's audience
+
+| Kind | Holds |
+|---|---|
+| `certificates` | the Response, the CertifiedKeys, the RevocationList and the verifier policy |
+| `enrollment` | the Response, the receiver's own intake record and the verifier policy |
+| `push` | the Request, the issuer and the expected subject, the original token, the provider's key set as fetched and its source |
+
+A record is at most 1 MiB. One that a later reader could not judge is refused before its nonce is consumed.

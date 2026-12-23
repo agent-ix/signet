@@ -159,7 +159,7 @@ impl ReplayStore {
             ));
         }
         approved.require_committable(now)?;
-        if !fields.purpose.single_use() {
+        if !approved.single_use() {
             return Ok(ConsumeReceipt(()));
         }
         let path = self.directory.join("nonces.json");
