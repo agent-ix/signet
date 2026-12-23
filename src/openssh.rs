@@ -6,9 +6,8 @@
 #[cfg(feature = "runtime")]
 use std::{
     fs::File,
-    io::{Read, Seek},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -648,81 +647,15 @@ impl OpenSsh {
         })
     }
     #[implements("FR-003-AC-5", "FR-011-AC-5", "FR-018-AC-5")]
-    pub(crate) fn capture(&self, mut command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
-        if self.expired(Instant::now()) {
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                ErrorLayer::Tool,
-                "OpenSSH operation deadline expired before start",
-            ));
-        }
-        let storage = Error::io_at(ErrorLayer::Tool);
-        let mut stdout = tempfile::tempfile().map_err(&storage)?;
-        let mut stderr = tempfile::tempfile().map_err(&storage)?;
-        command
-            .stdout(stdout.try_clone().map_err(&storage)?)
-            .stderr(stderr.try_clone().map_err(&storage)?);
-        #[cfg(windows)]
-        let (child, _job) = signet_win32::console::spawn(&mut command).map_err(&storage)?;
-        #[cfg(windows)]
-        let mut child = ReapedChild(child);
-        #[cfg(not(windows))]
-        let mut child = ReapedChild(command.spawn().map_err(|_| {
-            Error::new(
-                ErrorCode::Unavailable,
-                ErrorLayer::Tool,
-                "OpenSSH command could not start",
-            )
-        })?);
-        let started = Instant::now();
-        let status = loop {
-            let oversized = stdout.metadata().map_err(&storage)?.len() > self.output_limit
-                || stderr.metadata().map_err(&storage)?.len() > self.output_limit;
-            if oversized || self.expired(started) {
-                return Err(Error::new(
-                    if oversized {
-                        ErrorCode::Oversized
-                    } else {
-                        ErrorCode::Timeout
-                    },
-                    ErrorLayer::Tool,
-                    "OpenSSH verification exceeded its bound",
-                ));
-            }
-            if let Some(status) = child.0.try_wait().map_err(&storage)? {
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        if stdout.metadata().map_err(&storage)?.len() > self.output_limit
-            || stderr.metadata().map_err(&storage)?.len() > self.output_limit
-        {
-            return Err(Error::new(
-                ErrorCode::Oversized,
-                ErrorLayer::Tool,
-                "OpenSSH output exceeds its bound",
-            ));
-        }
-        stdout.rewind().map_err(&storage)?;
-        stderr.rewind().map_err(&storage)?;
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        stdout.read_to_end(&mut out).map_err(&storage)?;
-        stderr.read_to_end(&mut err).map_err(&storage)?;
-        Ok((status.code(), out, err))
-    }
-}
-/// Every error path terminates and reaps a live child before returning.
-#[cfg(feature = "runtime")]
-struct ReapedChild(Child);
-#[cfg(feature = "runtime")]
-impl Drop for ReapedChild {
-    #[implements("NFR-001-AC-3", "FR-003-AC-5")]
-    fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-        }
-        let _ = self.0.wait();
+    pub(crate) fn capture(&self, command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+        crate::attempt::capture(
+            command,
+            crate::attempt::Bounds {
+                output: self.output_limit,
+                expired: &|started| self.expired(started),
+                group: false,
+            },
+        )
     }
 }
 
