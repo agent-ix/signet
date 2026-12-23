@@ -325,6 +325,7 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-257 | - unrelated helper outside the selected flat installation | undetermined | - | nothing | select complete build | - | FR-018-AC-18 | U |
 | PM-300 | + the writer replaces its record while it holds the Windows session lock | unchanged lock | - | record | - | session lock | FR-018-AC-20 | U |
 | PM-301 | - replacement in a session held by a Windows reader | unchanged | storage/session | unchanged | wait | session lock | FR-018-AC-20 | U |
+| PM-302 | + OpenSSH reads a generated key by its resolved Windows path | identity observed | - | nothing | - | - | FR-018-AC-21 | U |
 | PM-258 | + platform.dispatch | pending | - | model only | await reply | DispatchGuard | FR-018-AC-17 | U |
 | PM-259 | + platform.receive | checking | - | model only | verify | ReplyGuard | FR-018-AC-17 | U |
 | PM-260 | + platform.complete | closed | - | model only | none | CompleteGuard | FR-018-AC-17 | U |
