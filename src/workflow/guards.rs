@@ -48,7 +48,9 @@ macro_rules! evidence {
 
 evidence!(
     /// An attempt admitted by every begin check.
-    Begun { action: OperatorAction }
+    Begun {
+        action: OperatorAction
+    }
 );
 evidence!(
     /// The operating system did not start this invocation's child.
@@ -106,7 +108,9 @@ evidence!(
 );
 evidence!(
     /// A new publication into a fresh directory.
-    PublishAdmitted { intent: PublicationIntent }
+    PublishAdmitted {
+        intent: PublicationIntent
+    }
 );
 evidence!(
     /// Whether every intended policy file exists.
