@@ -34,6 +34,7 @@ struct GitTagPurposeProof {
     protocol: String,
     response: Response,
 }
+statement::canonical_records!(GitTagPurposeProof);
 
 fn invalid(message: &str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)

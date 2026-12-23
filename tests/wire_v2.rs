@@ -405,7 +405,7 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
         -0.0,
     ];
     assert_eq!(
-        String::from_utf8(statement::canonical(&values).unwrap()).unwrap(),
+        String::from_utf8(statement::canonical(&json!(values)).unwrap()).unwrap(),
         "[333333333.3333333,1e+30,4.5,0.002,1e-27,0]"
     );
     let map: BTreeMap<&str, u8> = [
@@ -420,23 +420,21 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
     .into_iter()
     .collect();
     assert_eq!(
-        String::from_utf8(statement::canonical(&map).unwrap()).unwrap(),
+        String::from_utf8(statement::canonical(&json!(map)).unwrap()).unwrap(),
         "{\"\\r\":2,\"1\":4,\"\u{80}\":6,\"ö\":7,\"€\":1,\"😀\":5,\"\u{fb33}\":3}"
     );
 }
 
-/// A number JSON cannot hold and an object key that is not text refuse with the
-/// strict protocol's own error.
+/// A JSON value never holds NaN or an infinity: `serde_json` makes it `null`
+/// first, so it has the bytes of the `null` it already is.
 #[test]
 #[trace("FR-001-AC-2")]
-fn a_value_without_a_canonical_form_refuses_as_an_invalid_request() {
+fn a_json_value_holds_null_where_a_caller_put_a_non_finite_number() {
     for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let refused = statement::canonical(&number).unwrap_err();
-        assert_eq!(kind(&refused), INVALID_REQUEST);
+        let value = json!({ "number": number });
+        assert_eq!(value, json!({ "number": null }));
+        assert_eq!(statement::canonical(&value).unwrap(), b"{\"number\":null}");
     }
-    let keyed_by_list = BTreeMap::from([(vec![1_u8], 1_u8)]);
-    let refused = statement::canonical(&keyed_by_list).unwrap_err();
-    assert_eq!(kind(&refused), INVALID_REQUEST);
 }
 
 /// Add an unknown field, then repeat an existing one, in the object at `pointer`.

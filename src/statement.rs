@@ -674,11 +674,33 @@ fn wire_name(value: &impl Serialize) -> Result<String> {
         )),
     }
 }
-/// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON. A NaN
-/// or an infinity refuses as the whole value, but inside a list, map or option
-/// it is written as `null`. No Signet record holds a floating-point number.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+/// A record with one canonical form, for [`canonical`].
+///
+/// Sealed, and implemented only for types that hold no floating-point number:
+/// RFC 8785 has no form for NaN or an infinity, and the serializer writes a
+/// nested one as `null`, so two different values would get the same bytes.
+///
+/// ```compile_fail,E0277
+/// let _ = ix_signet::statement::canonical(&1.5_f64);
+/// ```
+///
+/// [`serde_json::Value`] holds only finite numbers. `serde_json` turns a NaN or
+/// an infinity into `null` when a caller builds the value, before Signet sees it.
+pub trait Canonical: Serialize + sealed::Sealed {}
+macro_rules! canonical_records {
+    ($($record:ty),+ $(,)?) => {$(
+        impl $crate::statement::sealed::Sealed for $record {}
+        impl $crate::statement::Canonical for $record {}
+    )+};
+}
+pub(crate) use canonical_records;
+canonical_records!(Statement, Request, Response, serde_json::Value);
+/// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON.
 #[implements("FR-001-AC-2")]
-pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+pub fn canonical<T: Canonical>(value: &T) -> Result<Vec<u8>> {
     serde_json_canonicalizer::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
 }
 /// Lowercase SHA-256 digest with algorithm prefix.

@@ -19,7 +19,7 @@ use crate::openssh::OpenSsh;
 use crate::replay::ReplayStore;
 use crate::routing::outbox::{Outbox, Waiting};
 use crate::routing::{ApprovalResult, Decision, Exchange, ExchangeReply, Name};
-use crate::statement::{canonical, digest, Profile, Purpose, Request, Response};
+use crate::statement::{canonical, canonical_records, digest, Profile, Purpose, Request, Response};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 /// Pause between two looks at the outbox.
@@ -99,6 +99,7 @@ pub fn request_approval(home: &Path, ask: ApprovalAsk<'_>) -> Result<Waiting> {
         command: &'a str,
         working_directory: &'a str,
     }
+    canonical_records!(Subject<'_>);
     let approver = select_approver(home, ask.approver)?;
     let (_, snapshot) = approver_policy(home, &approver)?;
     let subject_digest = match ask.subject_digest {
