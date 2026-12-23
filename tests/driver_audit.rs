@@ -424,6 +424,7 @@ fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
 fn drivers(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![
         root.join("src/main.rs"),
+        root.join("src/approval_cli.rs"),
         root.join("src/settings.rs"),
         root.join("src/tui.rs"),
     ];

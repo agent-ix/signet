@@ -61,6 +61,10 @@ name = "pty_contract"
 required-features = ["cli"]
 
 [[test]]
+name = "routing_contract"
+required-features = ["cli"]
+
+[[test]]
 name = "driver_parity"
 required-features = ["cli"]
 

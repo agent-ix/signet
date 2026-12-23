@@ -37,6 +37,8 @@ pub mod registration;
 #[cfg(feature = "runtime")]
 pub mod replay;
 #[cfg(feature = "runtime")]
+pub mod routing;
+#[cfg(feature = "runtime")]
 pub mod session;
 #[cfg(feature = "cli")]
 pub mod settings;
