@@ -27,7 +27,7 @@ One immutable revision of whom a receiver trusts, and through what. The receiver
 ## Field Rules
 
 - `providers`: each has `issuer`, `audience` (the login client), `algorithms`, `acr` (never `0`), `freshness_seconds` and `capabilities`, a nonempty set of `ownership` and `approval`. One entry per issuer.
-- `authorities`: each has `name`, `issuer` (the login whose subjects it certifies), `public_key` (one line, no comment) and `maximum_life_seconds`. One entry per name and per key.
+- `authorities`: each has `name` (lower-case letters, digits and `-`), `issuer` (the login whose subjects it certifies), `public_key` (one line, no comment) and `maximum_life_seconds`, at most 366 days. One entry per name and per key.
 - `subjects`: each has `issuer`, `subject`, `principal`, `account_kind` (`human`, `nonhuman` or `unknown`), `classified_by` (who decided that), `purposes` and `keys`. One entry per issuer and subject. A principal has at most one human per purpose.
 - `purposes`: purpose kinds of the verifier policy. A denial of a command is judged as `cli_approval`.
 - `keys`: allowed combinations of `role`, `mode` and `declared_class`. A combination that FR-015 admits for no key type refuses.

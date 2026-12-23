@@ -50,8 +50,8 @@ certificate together with that line, and OpenSSH must report the same
 fingerprint for both. An approval is still a signature by the enrolled key over
 the Request.
 
-An authority directory of the receiver holds `organisation.json` and the
-installed `revocations.json`. The [revocation list](../objects/type-revocationlist.md)
+An authority directory of the receiver holds `organisation.json` and, for each
+authority, the installed `revocations-NAME.json`. The [revocation list](../objects/type-revocationlist.md)
 is signed by the authority under `signet.ca-revocations.v1` because an OpenSSH
 list carries no signature. It names its number and the time the next list is due,
 7 days later by default. A receiver whose list is late trusts no certificate of

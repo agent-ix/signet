@@ -357,13 +357,29 @@ pub(crate) fn presence_refusal(primary_mode: SignerMode, flags: Flags) -> Error 
     refused
 }
 
-/// A graded statement whose grade is approved: the authority to consume its
-/// nonce.
+/// An approved statement: the authority to consume its nonce. Only a graded
+/// approval builds one.
 #[derive(Debug)]
-pub(crate) struct Approved<'a>(&'a Statement);
-impl Approved<'_> {
+pub(crate) struct Approved<'a> {
+    statement: &'a Statement,
+    enrollment: &'a ReceiverEnrollment,
+}
+impl<'a> Approved<'a> {
+    /// A statement whose signature set was graded approved under `enrollment`.
+    const fn by_signatures(statement: &'a Statement, enrollment: &'a ReceiverEnrollment) -> Self {
+        Self {
+            statement,
+            enrollment,
+        }
+    }
     pub(crate) const fn statement(&self) -> &Statement {
-        self.0
+        self.statement
+    }
+    /// Whether the trust behind the approval still holds at the commit.
+    #[implements("FR-002-AC-5", "FR-025-AC-7")]
+    pub(crate) fn require_committable(&self, now: u64) -> Result<()> {
+        self.enrollment
+            .require_committable(self.statement.fields().purpose.kind(), now)
     }
 }
 
@@ -530,6 +546,9 @@ fn observe_set(
         };
         return Err(Error::new(code, layer, message));
     }
+    receiver
+        .enrollment
+        .require_current(fields.purpose.kind(), now)?;
     *state = next(*state, AcceptanceStep::Admit)?;
 
     // The shape is checked before any command runs.
@@ -639,7 +658,10 @@ pub fn accept(
         next(state, AcceptanceStep::Refuse)?;
         return Ok(verdict);
     }
-    replay.consume(&Approved(response.request().statement()), clock)?;
+    replay.consume(
+        &Approved::by_signatures(response.request().statement(), receiver.enrollment),
+        clock,
+    )?;
     next(state, AcceptanceStep::Accept)?;
     verdict.accepted = true;
     Ok(verdict)

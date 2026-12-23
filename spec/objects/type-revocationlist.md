@@ -27,5 +27,5 @@ The signed revocation list of one certificate authority, as one strict JSON file
 
 - `ca`: fingerprint of the authority key
 - `next_update`: exclusive end of the list's use
-- `krl`: the OpenSSH list as standard base64, at most 1 MiB decoded
+- `krl`: the OpenSSH list as standard base64; the whole file is at most 1 MiB
 - `signature`: SSHSIG by the authority key over the RFC 8785 form of the first six fields, namespace `signet.ca-revocations.v1`

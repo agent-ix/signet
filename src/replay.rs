@@ -158,6 +158,7 @@ impl ReplayStore {
                 "acceptance window closed before the commit",
             ));
         }
+        approved.require_committable(now)?;
         if !fields.purpose.single_use() {
             return Ok(ConsumeReceipt(()));
         }

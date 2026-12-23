@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Local identity snapshots; declarations never become hardware evidence.
+//! Local identity snapshots; declarations never become hardware evidence. The
+//! submodules turn outside identity evidence into the same receiver trust.
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 
 use crate::enrollment::{Enrollment, PublicEnrollment, PublicKey};
-use crate::grading::EnrolledRole;
+use crate::grading::{EnrolledRole, PurposeKind};
 use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode};
 use crate::openssh::OpenSsh;
 use crate::session::{read_bounded, read_private};
 use crate::statement::{decode, digest, validate_atom, NAMESPACES};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
+
+pub mod evidence;
+pub mod policy;
+
+use evidence::{Basis, Resolved};
 
 const ALLOWED_SIGNERS: &str = "allowed-signers";
 const SIGNER_RECORD: &str = "enrollment.json";
@@ -253,6 +259,7 @@ pub struct ReceiverEnrollment {
     roles: KeyList<EnrolledRole>,
     allowed_signers: Vec<u8>,
     primary_mode: SignerMode,
+    basis: Basis,
 }
 impl ReceiverEnrollment {
     #[implements("FR-003-AC-14", "FR-017-AC-3")]
@@ -280,7 +287,23 @@ impl ReceiverEnrollment {
             roles: KeyList::new(roles).map_err(|_| policy_refusal())?,
             allowed_signers,
             primary_mode,
+            basis: Basis::Stored,
         })
+    }
+    /// Trust that rests on identity evidence and ends with it.
+    #[implements("FR-025-AC-7")]
+    pub(crate) fn resolved(public: &PublicEnrollment, limits: Resolved) -> Result<Self> {
+        let mut enrollment = Self::from_public(public, public.allowed_signers())?;
+        enrollment.basis = Basis::Resolved(limits);
+        Ok(enrollment)
+    }
+    /// Refuse a purpose or an instant this trust does not cover.
+    pub(crate) fn require_current(&self, purpose: PurposeKind, now: u64) -> Result<()> {
+        self.basis.require_current(purpose, now)
+    }
+    /// The same at the commit, with the files behind the trust compared again.
+    pub(crate) fn require_committable(&self, purpose: PurposeKind, now: u64) -> Result<()> {
+        self.basis.require_committable(purpose, now)
     }
     /// The mode this side enrolled the primary key with.
     pub const fn primary_mode(&self) -> SignerMode {
@@ -324,7 +347,8 @@ impl ReceiverEnrollment {
         )
     }
 }
-/// Identity adapter seam for later trusted provider integrations.
+/// The signer's own local authority. Outside identity evidence enters through
+/// [`evidence::KeyOwnership`] instead and never authorizes signing.
 pub trait IdentityPolicy {
     /// Resolve local authority; request data cannot expand trust.
     fn snapshot(&self) -> Result<IdentitySnapshot>;
