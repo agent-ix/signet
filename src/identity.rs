@@ -18,7 +18,11 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 pub mod certificate;
 pub mod evidence;
+#[cfg(feature = "identity")]
+pub mod key_enrollment;
 pub mod policy;
+#[cfg(feature = "identity")]
+pub mod token;
 
 use certificate::CertifiedRecord;
 use evidence::{Basis, Resolved, Watched};

@@ -1025,6 +1025,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dbus",
+ "getrandom 0.4.3",
  "ix-cli-kit",
  "ix-trace-rs",
  "jsonschema",
