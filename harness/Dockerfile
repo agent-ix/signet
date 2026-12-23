@@ -86,8 +86,9 @@ COPY --chown=harness helpers/linux /src/helpers/linux
 COPY --chown=harness assets /src/assets
 # The scenarios read the golden vectors.
 COPY --chown=harness spec/assurance/golden-vectors-v2.json /src/spec/assurance/
-# The unit tests compare their enums with the object types.
+# The unit tests read the object types and the Git tag proof schema.
 COPY --chown=harness spec/objects /src/spec/objects
+COPY --chown=harness schemas /src/schemas
 # Signet's manifest names its test targets, so cargo needs them present.
 COPY --chown=harness tests /src/tests
 # The helper boundary's ABI tests; its Swift tests need macOS.
