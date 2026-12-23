@@ -425,10 +425,15 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
     );
 }
 
-/// An object key that is not text refuses with the strict protocol's own error.
+/// A number JSON cannot hold and an object key that is not text refuse with the
+/// strict protocol's own error.
 #[test]
 #[trace("FR-001-AC-2")]
 fn a_value_without_a_canonical_form_refuses_as_an_invalid_request() {
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let refused = statement::canonical(&number).unwrap_err();
+        assert_eq!(kind(&refused), INVALID_REQUEST);
+    }
     let keyed_by_list = BTreeMap::from([(vec![1_u8], 1_u8)]);
     let refused = statement::canonical(&keyed_by_list).unwrap_err();
     assert_eq!(kind(&refused), INVALID_REQUEST);
