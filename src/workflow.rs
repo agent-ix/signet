@@ -23,6 +23,7 @@ use crate::session::{
 use crate::statement::{digest, render, Profile, Response, SignatureEntry, MAX_SIGNATURE};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
+mod certified;
 mod enroll;
 #[cfg(feature = "cli")]
 pub(crate) mod git_approval;
@@ -50,6 +51,7 @@ mod sign;
 mod trust;
 
 pub use crate::session::{archive, ArchivedSession};
+pub use certified::{import_certificates, preview_certificates, CertificatePreview};
 pub use enroll::{begin_enrollment, enroll_step};
 pub use offer::{
     admit_prompts, home_offers, next_step, policy_overview, published_enrollment, require_home,

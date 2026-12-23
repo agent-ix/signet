@@ -212,6 +212,7 @@ Operations that need no session are keyed by the state of the selected policy di
 | incomplete | offered | - | offered | - | - | - | - | offered |
 | configured | offered | - | offered | offered | offered | offered | offered | - |
 | verifier | offered | - | offered | - | offered | offered | - | offered |
+| certified | offered | - | offered | - | offered | offered | - | offered |
 | damaged | offered | - | offered | - | - | - | - | - |
 
-`trust import` is offered on a verifier policy only to repeat the import that made it: identical content succeeds and writes nothing, and different content is `artifact/policy`. A directory that offers `trust import` and holds an entry an import does not leave refuses it `artifact/policy` (FR-014-AC-2). `create request` writes a file and uses no state of the policy directory.
+`trust import` is offered on a verifier policy only to repeat the import that made it: identical content succeeds and writes nothing, and different content is `artifact/policy`. On a certified policy it repeats the import of the same certificates or replaces them as FR-014-AC-7 states. A directory that offers `trust import` and holds an entry an import does not leave refuses it `artifact/policy` (FR-014-AC-2). `create request` writes a file and uses no state of the policy directory.

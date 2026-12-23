@@ -27,6 +27,7 @@ use crate::{Error, ErrorCode, ErrorLayer, Result};
 pub fn signer_enrollment(policy: &LocalPolicy) -> Result<PublicEnrollment> {
     match policy.observe() {
         PolicyState::Verifier(snapshot) => Ok(snapshot.enrollment),
+        PolicyState::Certified(record) => Ok(record.keys().enrollment().clone()),
         PolicyState::Damaged(error) => Err(error),
         PolicyState::Absent | PolicyState::Incomplete | PolicyState::Configured(_) => {
             public_form(policy)
@@ -86,6 +87,20 @@ pub struct TrustedKey {
     /// What a signature in this mode is required to show, and what it does not.
     pub promise: String,
 }
+impl TrustedKey {
+    #[implements("FR-014-AC-5")]
+    pub(super) fn of(key: &PublicKey) -> Self {
+        Self {
+            role: key.role,
+            fingerprint: key.fingerprint.clone(),
+            mode: key.mode,
+            key_type: key.key_type,
+            declared_class: key.declared_class,
+            tier: key.key_type.tier(),
+            promise: promise(key.role, key.mode),
+        }
+    }
+}
 /// What an import trusts, and whether it was written.
 #[derive(Clone, Debug, Serialize)]
 pub struct TrustPreview {
@@ -135,7 +150,7 @@ impl Checked {
     }
 }
 
-fn mismatch(message: &'static str) -> Error {
+pub(super) fn mismatch(message: &'static str) -> Error {
     Error::new(ErrorCode::Identity, ErrorLayer::Identity, message)
 }
 
@@ -215,15 +230,7 @@ fn check(
         .iter()
         .map(|key| {
             observed(tool, key)?;
-            Ok(TrustedKey {
-                role: key.role,
-                fingerprint: key.fingerprint.clone(),
-                mode: key.mode,
-                key_type: key.key_type,
-                declared_class: key.declared_class,
-                tier: key.key_type.tier(),
-                promise: promise(key.role, key.mode),
-            })
+            Ok(TrustedKey::of(key))
         })
         .collect::<Result<Vec<_>>>()?;
     policy.trusted_files(&public, false)?;

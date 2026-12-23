@@ -35,7 +35,7 @@ pub struct Receiving<'a> {
     pub audience: &'a str,
 }
 /// Verify one Response as the receiver.
-#[implements("FR-012-AC-2", "FR-017-AC-5", "FR-017-AC-6")]
+#[implements("FR-012-AC-2", "FR-017-AC-5", "FR-017-AC-6", "FR-014-AC-6")]
 pub fn receive(
     receiving: Receiving<'_>,
     tool: &OpenSsh,
@@ -43,7 +43,11 @@ pub fn receive(
     receipt: Receipt,
 ) -> Result<AcceptanceVerdict> {
     let verifier = receiving.verifier.select()?;
-    let receiver = receiving.policy.receiver()?;
+    let receiver = receiving.policy.resolve_receiver(
+        response.request().statement().fields().purpose.kind(),
+        &SystemClock,
+        tool,
+    )?;
     match receipt {
         Receipt::Accept => {
             let replay = ReplayStore::new(&receiving.home.join("replay"))?;

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 
+use crate::acceptance::ReceiverClock;
 use crate::enrollment::{Enrollment, PublicEnrollment, PublicKey};
 use crate::grading::{EnrolledRole, PurposeKind};
 use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode};
@@ -15,14 +16,17 @@ use crate::session::{read_bounded, read_private};
 use crate::statement::{decode, digest, validate_atom, NAMESPACES};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
+pub mod certificate;
 pub mod evidence;
 pub mod policy;
 
-use evidence::{Basis, Resolved};
+use certificate::CertifiedRecord;
+use evidence::{Basis, Resolved, Watched};
 
 const ALLOWED_SIGNERS: &str = "allowed-signers";
 const SIGNER_RECORD: &str = "enrollment.json";
 const VERIFIER_RECORD: &str = "trusted-signer.json";
+const CERTIFIED_RECORD: &str = "certified-signer.json";
 /// The file the directory's writers lock.
 const LOCK: &str = "lock";
 const LEGACY_NAMESPACES: &str = "git,signet.ea-approval.v2,signet.manual-attestation.v2,signet.relay-instruction.v2,signet.cli-approval.v2,engineering-assurance-second-signature";
@@ -248,6 +252,8 @@ pub enum PolicyState {
     Configured(IdentitySnapshot),
     /// A digest-bound verifier policy.
     Verifier(VerifierSnapshot),
+    /// Certified keys, resolved again on every use.
+    Certified(CertifiedRecord),
     /// Mismatched, malformed, symlinked, mixed or non-private content.
     Damaged(Error),
 }
@@ -420,7 +426,7 @@ impl LocalPolicy {
             return Ok(false);
         }
         crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
-        self.only_import_files()?;
+        self.only_import_files(&[ALLOWED_SIGNERS, VERIFIER_RECORD])?;
         let record =
             serde_json::to_vec_pretty(public).map_err(Error::json_at(ErrorLayer::Policy))?;
         self.pair(
@@ -430,10 +436,10 @@ impl LocalPolicy {
         )
     }
     /// A trust import takes a fresh directory, or one holding only what an
-    /// import leaves: the two files, whose bytes [`Self::pair`] compares, the
-    /// lock, and a staged file of a stopped write.
+    /// import leaves: its own `records`, whose bytes are compared, the lock, and
+    /// a staged file of a stopped write.
     #[implements("FR-014-AC-2", "FR-014-AC-4")]
-    fn only_import_files(&self) -> Result<()> {
+    fn only_import_files(&self, records: &[&str]) -> Result<()> {
         let storage = Error::io_at(ErrorLayer::Policy);
         for entry in std::fs::read_dir(&self.directory).map_err(&storage)? {
             let entry = entry.map_err(&storage)?;
@@ -441,10 +447,7 @@ impl LocalPolicy {
             let staged = name
                 .to_str()
                 .is_some_and(|name| name.starts_with(crate::session::STAGED_PREFIX));
-            let ours = staged
-                || [ALLOWED_SIGNERS, VERIFIER_RECORD, LOCK]
-                    .iter()
-                    .any(|expected| name == *expected);
+            let ours = staged || name == LOCK || records.iter().any(|expected| name == *expected);
             if !ours || !entry.file_type().map_err(&storage)?.is_file() {
                 return Err(Error::new(
                     ErrorCode::Artifact,
@@ -454,6 +457,31 @@ impl LocalPolicy {
             }
         }
         Ok(())
+    }
+    /// Whether the directory may take a certified record: it is absent, fresh or
+    /// already holds one.
+    #[implements("FR-014-AC-6")]
+    pub(crate) fn admit_certified(&self) -> Result<()> {
+        if matches!(
+            std::fs::symlink_metadata(&self.directory),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            return Ok(());
+        }
+        crate::session::check_private(&self.directory, true, ErrorLayer::Policy)?;
+        self.only_import_files(&[CERTIFIED_RECORD])
+    }
+    /// Write the certified record whole, replacing the one the caller compared.
+    /// The caller holds the directory's lock.
+    #[implements("FR-014-AC-6", "FR-014-AC-7")]
+    pub(crate) fn write_certified(&self, record: &CertifiedRecord) -> Result<()> {
+        let bytes =
+            serde_json::to_vec_pretty(record).map_err(Error::json_at(ErrorLayer::Policy))?;
+        crate::session::atomic_write(
+            &self.directory.join(CERTIFIED_RECORD),
+            &bytes,
+            ErrorLayer::Policy,
+        )
     }
     /// The lock under which the directory's files are written.
     pub(crate) fn exclusive(&self) -> Result<crate::session::FileLock> {
@@ -529,6 +557,14 @@ impl LocalPolicy {
             present(SIGNER_RECORD)?,
             present(VERIFIER_RECORD)?,
         );
+        if present(CERTIFIED_RECORD)? {
+            if signers || signer || verifier {
+                return Err(policy_refusal());
+            }
+            return CertifiedRecord::decode(&read(CERTIFIED_RECORD)?)
+                .map(PolicyState::Certified)
+                .map_err(|_| policy_refusal());
+        }
         match (signers, signer, verifier) {
             (false, false, false) => Ok(PolicyState::Absent),
             (true, false, false) => Ok(PolicyState::Incomplete),
@@ -566,7 +602,8 @@ impl LocalPolicy {
             crate::session::lock_file_shared(&self.directory.join("lock"), ErrorLayer::Policy)?;
         Ok(self.observe())
     }
-    /// The receiver's facts, from either policy form.
+    /// The receiver's facts from a signer or verifier policy. A certified policy
+    /// states none by itself; see [`Self::resolve_receiver`].
     #[implements("FR-005-AC-3")]
     pub fn receiver(&self) -> Result<ReceiverEnrollment> {
         match self.locked_state()? {
@@ -575,9 +612,29 @@ impl LocalPolicy {
                 &snapshot.enrollment,
                 snapshot.allowed_signers.clone(),
             ),
-            PolicyState::Absent | PolicyState::Incomplete => Err(policy_refusal()),
+            PolicyState::Absent | PolicyState::Incomplete | PolicyState::Certified(_) => {
+                Err(policy_refusal())
+            }
             PolicyState::Damaged(error) => Err(error),
         }
+    }
+    /// The receiver's facts for one purpose at this instant, from any policy
+    /// form. The certificates of a certified policy are resolved again.
+    #[implements("FR-014-AC-6", "FR-025-AC-7")]
+    pub fn resolve_receiver(
+        &self,
+        purpose: PurposeKind,
+        clock: &dyn ReceiverClock,
+        tool: &OpenSsh,
+    ) -> Result<ReceiverEnrollment> {
+        if !matches!(self.locked_state()?, PolicyState::Certified(_)) {
+            return self.receiver();
+        }
+        let now = clock.now().map_err(|error| error.at(ErrorLayer::Policy))?;
+        let (bytes, file) =
+            Watched::read(&self.directory.join(CERTIFIED_RECORD)).map_err(|_| policy_refusal())?;
+        let record = CertifiedRecord::decode(&bytes).map_err(|_| policy_refusal())?;
+        Ok(record.resolve(file, purpose, now, tool)?)
     }
 }
 impl IdentityPolicy for LocalPolicy {
@@ -586,9 +643,10 @@ impl IdentityPolicy for LocalPolicy {
     fn snapshot(&self) -> Result<IdentitySnapshot> {
         match self.locked_state()? {
             PolicyState::Configured(snapshot) => Ok(snapshot),
-            PolicyState::Absent | PolicyState::Incomplete | PolicyState::Verifier(_) => {
-                Err(policy_refusal())
-            }
+            PolicyState::Absent
+            | PolicyState::Incomplete
+            | PolicyState::Verifier(_)
+            | PolicyState::Certified(_) => Err(policy_refusal()),
             PolicyState::Damaged(error) => Err(error),
         }
     }

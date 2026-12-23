@@ -14,9 +14,12 @@ use ix_cli_kit::{
 };
 use ix_signet::interrupt::SurviveInterrupt;
 use ix_signet::{
-    acceptance::{AcceptanceVerdict, PolicySources},
+    acceptance::{AcceptanceVerdict, PolicySources, ReceiverClock, SystemClock},
     enrollment::{Enrollment, EnrollmentRoute, PublicEnrollment},
-    identity::{LocalPolicy, NativeImport},
+    identity::{
+        certificate::{install_revocations, InstalledRevocations},
+        LocalPolicy, NativeImport,
+    },
     keys::{KeyType, SignerMode},
     openssh::{AuthenticatorClass, OpenSsh},
     session::{self, OperatorAction, Session, SessionView},
@@ -24,9 +27,9 @@ use ix_signet::{
     statement::{Profile, Request, Response, Statement},
     timestamp::{TimestampEvidence, TimestampTrust},
     workflow::{
-        self, ArchivedSession, AttemptReport, EvidenceExport, Expectation, FreshOutput, NextStep,
-        Prompts, Receipt, Receiving, Reconciled, Refusal, SessionEntry, SessionSummary,
-        SetupReport, TrustPreview,
+        self, ArchivedSession, AttemptReport, CertificatePreview, EvidenceExport, Expectation,
+        FreshOutput, NextStep, Prompts, Receipt, Receiving, Reconciled, Refusal, SessionEntry,
+        SessionSummary, SetupReport, TrustPreview,
     },
     Error, ErrorCode, ErrorLayer, Result,
 };
@@ -230,6 +233,27 @@ enum TrustCommand {
         #[arg(long, value_name = "DIGEST")]
         confirm: Option<String>,
     },
+    /// Show what certified keys would trust under your organisation policy; with
+    /// --confirm and the shown digest, make or renew the certified policy.
+    ImportCertificates {
+        #[arg(long)]
+        file: PathBuf,
+        /// Your private directory with organisation.json and revocation lists.
+        #[arg(long, value_name = "DIR")]
+        authority: PathBuf,
+        /// Write the certified policy from the previewed file, named by the
+        /// digest the preview showed.
+        #[arg(long, value_name = "DIGEST")]
+        confirm: Option<String>,
+    },
+    /// Check a certificate authority's signed revocation list and install it.
+    ImportRevocations {
+        #[arg(long)]
+        file: PathBuf,
+        /// Your private directory with organisation.json and revocation lists.
+        #[arg(long, value_name = "DIR")]
+        authority: PathBuf,
+    },
 }
 struct Settings {
     home: PathBuf,
@@ -286,6 +310,8 @@ enum Output {
     Evidence(Box<EvidenceExport>),
     PublicEnrollment(Box<PublicEnrollment>),
     Trust(TrustPreview),
+    Certificates(Box<CertificatePreview>),
+    Revocations(InstalledRevocations),
 }
 /// A command's complete payload, with why it falls short when it does.
 struct Done {
@@ -641,6 +667,24 @@ fn trust(settings: &Settings, command: &TrustCommand) -> Result<Output> {
             };
             Ok(Output::Trust(preview))
         }
+        TrustCommand::ImportCertificates {
+            file,
+            authority,
+            confirm,
+        } => {
+            let tool = settings.tool()?;
+            let now = SystemClock.now()?;
+            let preview = match confirm {
+                Some(previewed) => {
+                    workflow::import_certificates(&policy, &tool, file, authority, now, previewed)?
+                }
+                None => workflow::preview_certificates(&policy, &tool, file, authority, now)?,
+            };
+            Ok(Output::Certificates(Box::new(preview)))
+        }
+        TrustCommand::ImportRevocations { file, authority } => Ok(Output::Revocations(
+            install_revocations(authority, file, &settings.tool()?, SystemClock.now()?)?,
+        )),
     }
 }
 /// Enroll a new plan, or continue a saved enrollment.

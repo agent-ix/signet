@@ -20,7 +20,7 @@ relationships:
 
 ## Context
 
-Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --class --policy`, with `--companion-fingerprint` for a dual enrollment, previewing without `--confirm` and writing the previewed bytes with `--confirm <digest>`; the terminal trust flow for both.
+Actions: `trust export --policy --output`; `trust import --file --fingerprint --mode --class --policy`, with `--companion-fingerprint` for a dual enrollment, previewing without `--confirm` and writing the previewed bytes with `--confirm <digest>`; the terminal trust flow for both. A receiver with an organisation policy uses `trust import-certificates --file --authority --policy` in the same two steps, and `trust import-revocations --file --authority`.
 
 ## Acceptance Examples (Illustrative)
 
@@ -29,6 +29,7 @@ Actions: `trust export --policy --output`; `trust import --file --fingerprint --
 - US-010-EX-3: A tampered or mismatched file writes nothing (FR-014-AC-2).
 - US-010-EX-4: The receiver's policy can verify and accept but never sign (FR-014-AC-3).
 - US-010-EX-5: An interrupted import is finished by repeating it (FR-014-AC-4).
+- US-010-EX-6: With certified keys the receiver types no fingerprint; a revoked or ended certificate stops the next verification (FR-014-AC-6, FR-025-AC-3).
 
 ## Traceability (Informative)
 

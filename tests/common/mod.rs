@@ -10,7 +10,10 @@ use ix_signet::{
     keys::{KeyRole, KeyType, SignerMode},
     openssh::{AuthenticatorClass, KeyUse, OpenSsh},
     session::{self, OperatorAction, Session},
-    statement::{digest, Profile, Purpose, Request, Statement, StatementFields},
+    statement::{
+        digest, ArtifactSubject, Profile, Purpose, Request, Response, SignatureEntry, Statement,
+        StatementFields,
+    },
     statement::{NAMESPACES, PROTOCOL_VERSION},
     workflow::{self, CompletionEvidence},
     ErrorLayer,
@@ -131,6 +134,42 @@ impl Fixture {
             issued_at: 100,
             expires_at: Some(200),
         }
+    }
+    /// A release over the same window; it carries no nonce.
+    pub fn release_fields(&self) -> StatementFields {
+        StatementFields {
+            purpose: Purpose::Release {
+                tag: "refs/tags/v1.0.0".into(),
+                manifest_digest: digest(b"manifest"),
+                subjects: vec![ArtifactSubject {
+                    name: "artifact.tar".into(),
+                    digest: digest(b"artifact"),
+                }],
+            },
+            nonce: None,
+            ..self.fields()
+        }
+    }
+    /// The signer's Response to a statement, whatever its window.
+    pub fn response(&self, statement: Statement) -> Response {
+        let request = Request::new(statement, Profile::FullV2).unwrap();
+        let payload = self.directory.path().join(uuid::Uuid::new_v4().to_string());
+        std::fs::write(&payload, request.signing_bytes().unwrap()).unwrap();
+        let namespace = request.statement().fields().purpose.namespace();
+        let handle = &self.enrollment.primary().handle;
+        assert_eq!(
+            sign(&self.tool, handle, &payload, namespace).unwrap(),
+            Some(0)
+        );
+        let signature = ix_signet::openssh::signature_path(&payload);
+        Response::new(
+            request,
+            vec![SignatureEntry {
+                role: KeyRole::Primary,
+                signature: std::fs::read_to_string(signature).unwrap(),
+            }],
+        )
+        .unwrap()
     }
     /// A statement whose window is open now, which signing requires.
     pub fn live(&self) -> Statement {

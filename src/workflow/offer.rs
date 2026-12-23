@@ -42,6 +42,7 @@ const fn state_name(state: &PolicyState) -> &'static str {
         PolicyState::Incomplete => "incomplete",
         PolicyState::Configured(_) => "configured",
         PolicyState::Verifier(_) => "verifier",
+        PolicyState::Certified(_) => "certified",
         PolicyState::Damaged(_) => "damaged",
     }
 }
@@ -98,6 +99,9 @@ pub fn policy_overview(policy: &LocalPolicy) -> PolicyOverview {
         }
         PolicyState::Verifier(snapshot) => {
             PolicyOverview::Verifier(snapshot.enrollment.principal().to_owned())
+        }
+        PolicyState::Certified(record) => {
+            PolicyOverview::Verifier(record.keys().enrollment().principal().to_owned())
         }
         PolicyState::Incomplete => PolicyOverview::Attention(Error::new(
             ErrorCode::Policy,
