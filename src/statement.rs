@@ -674,10 +674,12 @@ fn wire_name(value: &impl Serialize) -> Result<String> {
         )),
     }
 }
-/// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON.
+/// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON. No
+/// Signet record holds a floating-point number; a NaN or an infinity in another
+/// value is written as `null`, not refused.
 #[implements("FR-001-AC-2")]
 pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    serde_jcs::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
+    serde_json_canonicalizer::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
 }
 /// Lowercase SHA-256 digest with algorithm prefix.
 pub fn digest(bytes: &[u8]) -> String {

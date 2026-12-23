@@ -425,6 +425,15 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
     );
 }
 
+/// An object key that is not text refuses with the strict protocol's own error.
+#[test]
+#[trace("FR-001-AC-2")]
+fn a_value_without_a_canonical_form_refuses_as_an_invalid_request() {
+    let keyed_by_list = BTreeMap::from([(vec![1_u8], 1_u8)]);
+    let refused = statement::canonical(&keyed_by_list).unwrap_err();
+    assert_eq!(kind(&refused), INVALID_REQUEST);
+}
+
 /// Add an unknown field, then repeat an existing one, in the object at `pointer`.
 fn unknown_and_duplicate(document: &Value, pointer: &str) -> [String; 2] {
     let object = document.pointer(pointer).unwrap();

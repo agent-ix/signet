@@ -137,7 +137,7 @@ fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure()
         "signal-hook",
         "uuid",
         "serde_json",
-        "serde_jcs",
+        "serde_json_canonicalizer",
         "sha2",
         "thiserror",
     ] {
@@ -152,7 +152,7 @@ fn observation_consumer_excludes_runtime_and_cli_from_normal_and_build_closure()
 #[trace("FR-010-AC-6")]
 fn policy_consumer_adds_only_the_json_canonicalization_and_hash_libraries() {
     let names = normal_build_closure(&consumer_metadata("policy"));
-    for required in ["serde_json", "serde_jcs", "sha2"] {
+    for required in ["serde_json", "serde_json_canonicalizer", "sha2"] {
         assert!(
             names.contains(required),
             "missing policy dependency {required}"
@@ -183,7 +183,7 @@ fn runtime_consumer_has_runtime_dependencies_without_cli_dependencies() {
     for required in [
         "tempfile",
         "serde_json",
-        "serde_jcs",
+        "serde_json_canonicalizer",
         "sha2",
         "thiserror",
         "uuid",
