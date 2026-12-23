@@ -176,6 +176,7 @@ fn host_rows(report: &SetupReport, host: &Observations) -> [Section; 5] {
         ProviderFact::ExternalOnly => ("Not built into this OpenSSH", Tone::Negative),
         ProviderFact::HelperBroken => ("Helper failed to load", Tone::Negative),
         ProviderFact::HelperNotFound => ("Helper not found", Tone::Caution),
+        ProviderFact::HelperNotStarted => ("Helper could not start", Tone::Caution),
         ProviderFact::Unanswered => ("Could not verify", Tone::Caution),
     };
     [
@@ -1160,6 +1161,7 @@ pub(super) mod tests {
             (ProviderFact::ExternalOnly, Tone::Negative),
             (ProviderFact::HelperBroken, Tone::Negative),
             (ProviderFact::HelperNotFound, Tone::Caution),
+            (ProviderFact::HelperNotStarted, Tone::Caution),
             (ProviderFact::Unanswered, Tone::Caution),
         ] {
             for usb in [

@@ -253,7 +253,7 @@ fn read_record(directory: &Path, id: Uuid) -> Result<SessionRecord> {
 
 /// A held lock on a session directory itself, so a session whose files are
 /// wrong can still be locked and nothing is created inside it.
-#[implements("FR-004-AC-22", "FR-018-AC-19", "FR-018-AC-4")]
+#[implements("FR-004-AC-22", "FR-018-AC-19", "FR-018-AC-4", "FR-018-AC-20")]
 fn lock_directory(path: &Path, shared: bool) -> Result<FileLock> {
     require_private_storage(ErrorLayer::Session)?;
     let refused = |message| Error::new(ErrorCode::Interrupted, ErrorLayer::Session, message);
@@ -936,6 +936,64 @@ mod tests {
         assert_eq!(read_private(&file, layer).unwrap(), b"first");
         atomic_write(&file, b"last", layer).unwrap();
         assert_eq!(read_private(&file, layer).unwrap(), b"last");
+    }
+
+    /// PM-067 and PM-300: the writer replaces its record and moves its directory
+    /// under its lock, and no other lock is admitted before, between or after.
+    #[test]
+    #[trace("FR-018-AC-20", "FR-018-AC-4", "FR-004-AC-4")]
+    fn the_writer_replaces_and_moves_under_a_lock_that_excludes_every_other() {
+        let parent = tempfile::tempdir().unwrap();
+        let layer = ErrorLayer::Session;
+        let staging = parent.path().join("staging");
+        let session = parent.path().join("session");
+        private_dir(&staging, layer).unwrap();
+        let lock = lock_directory(&staging, false).unwrap();
+        let excluded = |directory: &Path| {
+            for shared in [true, false] {
+                let refused = lock_directory(directory, shared).unwrap_err();
+                assert_eq!(refused.code, ErrorCode::Locked, "shared: {shared}");
+            }
+        };
+        for bytes in [b"first".as_slice(), b"second"] {
+            excluded(&staging);
+            atomic_write(&staging.join(RECORD), bytes, layer).unwrap();
+            assert_eq!(read_private(&staging.join(RECORD), layer).unwrap(), bytes);
+        }
+        rename(&staging, &session, layer).unwrap();
+        excluded(&session);
+        atomic_write(&session.join(RECORD), b"third", layer).unwrap();
+        excluded(&session);
+        drop(lock);
+        let _reader = lock_directory(&session, true).unwrap();
+        assert_eq!(
+            read_private(&session.join(RECORD), layer).unwrap(),
+            b"third"
+        );
+    }
+
+    /// PM-301: nothing in the directory is replaced under a reader.
+    #[cfg(windows)]
+    #[test]
+    #[trace("FR-018-AC-20", "FR-018-AC-4")]
+    fn windows_readers_admit_each_other_and_no_replacement() {
+        let parent = tempfile::tempdir().unwrap();
+        let layer = ErrorLayer::Session;
+        let session = parent.path().join("session");
+        private_dir(&session, layer).unwrap();
+        let record = session.join(RECORD);
+        write_new(&record, b"before", layer).unwrap();
+        let _readers = [true, true].map(|shared| lock_directory(&session, shared).unwrap());
+        assert_eq!(
+            lock_directory(&session, false).unwrap_err().code,
+            ErrorCode::Locked
+        );
+        assert_eq!(
+            atomic_write(&record, b"after", layer).unwrap_err().code,
+            ErrorCode::Storage
+        );
+        assert_eq!(read_private(&record, layer).unwrap(), b"before");
+        assert_eq!(fs::read_dir(&session).unwrap().count(), 1);
     }
 
     /// PM-246: a process that opened the directory before an archive moved it,

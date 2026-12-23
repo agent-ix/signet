@@ -116,6 +116,17 @@ pub fn classify_helper(exit: Option<i32>, stderr: &[u8]) -> bool {
         })
 }
 
+/// Whether the exit status is Windows refusing to start the program because
+/// its libraries are missing or do not load. Such a helper gave no answer. Unix
+/// exit codes never take these values.
+#[implements("FR-005-AC-9")]
+pub fn helper_not_started(exit: Option<i32>) -> bool {
+    /// `STATUS_INVALID_IMAGE_FORMAT`, `STATUS_DLL_NOT_FOUND`,
+    /// `STATUS_ENTRYPOINT_NOT_FOUND` and `STATUS_DLL_INIT_FAILED`.
+    const REFUSED: [u32; 4] = [0xC000_007B, 0xC000_0135, 0xC000_0139, 0xC000_0142];
+    exit.is_some_and(|exit| REFUSED.contains(&exit.cast_unsigned()))
+}
+
 /// The helper of the installation holding `keygen`, if it has one.
 #[implements("FR-005-AC-9", "FR-018-AC-18")]
 pub fn find_helper(keygen: &Path) -> Option<PathBuf> {
@@ -201,8 +212,10 @@ pub enum ProviderFact {
     BuiltIn,
     /// Only an external provider.
     ExternalOnly,
-    /// Built in, and the helper does not load.
+    /// Built in, and the helper does not answer as one.
     HelperBroken,
+    /// Built in, and Windows could not start the helper.
+    HelperNotStarted,
     /// The sibling `ssh` is missing or answered neither way.
     Unanswered,
     /// Built in, and no helper is under the installation.
@@ -305,9 +318,11 @@ pub fn observe(
             Event::Provider(ProviderFact::ExternalOnly | ProviderFact::HelperBroken) => {
                 Ok(State::NoFidoProvider)
             }
-            Event::Provider(ProviderFact::Unanswered | ProviderFact::HelperNotFound) => {
-                Ok(State::Undetermined)
-            }
+            Event::Provider(
+                ProviderFact::Unanswered
+                | ProviderFact::HelperNotFound
+                | ProviderFact::HelperNotStarted,
+            ) => Ok(State::Undetermined),
             Event::KeyType(_) | Event::Native(_) => Err(undeclared),
         },
         State::Available | State::NoFidoProvider | State::Unsupported | State::Undetermined => {
@@ -355,8 +370,10 @@ pub enum CapabilityReason {
     KeyTypeUnanswered,
     /// The build has only an external FIDO provider.
     ProviderExternalOnly,
-    /// The provider helper does not load.
+    /// The provider helper does not answer as one.
     HelperBroken,
+    /// Windows could not start the provider helper.
+    HelperNotStarted,
     /// The sibling `ssh` is missing or answered neither way.
     ProviderUnanswered,
     /// No provider helper is under the installation.
@@ -372,6 +389,7 @@ impl CapabilityReason {
             Self::KeyTypeRefused | Self::KeyTypeUnanswered => ErrorLayer::Tool,
             Self::ProviderExternalOnly
             | Self::HelperBroken
+            | Self::HelperNotStarted
             | Self::ProviderUnanswered
             | Self::HelperNotFound
             | Self::NativeLibraryAbsent
@@ -408,6 +426,14 @@ impl CapabilityReason {
                      select an OpenSSH build with a built-in FIDO provider"
                 ),
             ),
+            Self::HelperNotStarted => (
+                PROVIDER_CAPABILITY,
+                format!(
+                    "the FIDO security key provider helper of {path} could not start because \
+                     Windows could not load its libraries; add the directory of that ssh-keygen \
+                     to PATH or select a complete OpenSSH installation"
+                ),
+            ),
             Self::ProviderUnanswered | Self::HelperNotFound => (
                 PROVIDER_CAPABILITY,
                 format!(
@@ -438,6 +464,16 @@ impl CapabilityReason {
 type Captured = (Option<i32>, Vec<u8>, Vec<u8>);
 /// Context value naming the missing provider.
 const PROVIDER_CAPABILITY: &str = "fido_security_key_provider";
+
+/// What one run of a found helper showed.
+enum HelperAnswer {
+    /// The expected usage: the program and its libraries load.
+    Usage,
+    /// Windows refused to start it.
+    NotStarted,
+    /// Anything else, a hang included.
+    Other,
+}
 
 #[derive(Debug)]
 enum Provider {
@@ -668,6 +704,7 @@ impl OpenSsh {
                         ProviderFact::BuiltIn => None,
                         ProviderFact::ExternalOnly => Some(CapabilityReason::ProviderExternalOnly),
                         ProviderFact::HelperBroken => Some(CapabilityReason::HelperBroken),
+                        ProviderFact::HelperNotStarted => Some(CapabilityReason::HelperNotStarted),
                         ProviderFact::Unanswered => Some(CapabilityReason::ProviderUnanswered),
                         ProviderFact::HelperNotFound => Some(CapabilityReason::HelperNotFound),
                     };
@@ -741,10 +778,11 @@ impl OpenSsh {
             ProviderAnswer::Unanswered => (ProviderFact::Unanswered, None),
             ProviderAnswer::BuiltIn => match find_helper(self.path()) {
                 None => (ProviderFact::HelperNotFound, None),
-                Some(helper) if self.helper_loads(&helper)? => {
-                    (ProviderFact::BuiltIn, Some(helper))
-                }
-                Some(_) => (ProviderFact::HelperBroken, None),
+                Some(helper) => match self.helper_answer(&helper)? {
+                    HelperAnswer::Usage => (ProviderFact::BuiltIn, Some(helper)),
+                    HelperAnswer::NotStarted => (ProviderFact::HelperNotStarted, None),
+                    HelperAnswer::Other => (ProviderFact::HelperBroken, None),
+                },
             },
         })
     }
@@ -758,8 +796,10 @@ impl OpenSsh {
         }
         Ok(match find_helper(self.path()) {
             None => (NativeFact::HelperNotFound, None),
-            Some(helper) if self.helper_loads(&helper)? => (NativeFact::Present, Some(helper)),
-            Some(_) => (NativeFact::Absent, None),
+            Some(helper) => match self.helper_answer(&helper)? {
+                HelperAnswer::Usage => (NativeFact::Present, Some(helper)),
+                HelperAnswer::NotStarted | HelperAnswer::Other => (NativeFact::Absent, None),
+            },
         })
     }
     /// A configuration dump: reads no file, resolves no name, connects to
@@ -773,12 +813,14 @@ impl OpenSsh {
     }
     /// Run the helper with an option it lacks, so it ends before reading a
     /// request or opening a provider.
-    fn helper_loads(&self, helper: &Path) -> Result<bool> {
+    fn helper_answer(&self, helper: &Path) -> Result<HelperAnswer> {
         let mut command = self.environment(Command::new(helper));
         command.arg(HELPER_PROBE_OPTION).stdin(Stdio::null());
-        Ok(self
-            .answer(command)?
-            .is_some_and(|(exit, _, stderr)| classify_helper(exit, &stderr)))
+        Ok(match self.answer(command)? {
+            Some((exit, _, stderr)) if classify_helper(exit, &stderr) => HelperAnswer::Usage,
+            Some((exit, ..)) if helper_not_started(exit) => HelperAnswer::NotStarted,
+            _ => HelperAnswer::Other,
+        })
     }
 }
 

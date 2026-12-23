@@ -228,13 +228,27 @@ pub fn check(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[implements("FR-018-AC-4")]
+/// Lock a directory by the sharing mode of the returned handle, until it closes.
+///
+/// Every lock asks for read access. A writer does not share it, so it excludes
+/// all other locks. A reader shares only it, so it excludes a writer.
+///
+/// A writer also shares write access. To rename a file into a directory,
+/// Windows opens that directory for writing, and without this share the
+/// writer's own durable replacement fails with a sharing violation. The share
+/// admits no other lock. Who may write here at all is decided by the private
+/// ACL that [`check`] enforces, not by this handle.
+#[implements("FR-018-AC-4", "FR-018-AC-20")]
 pub fn lock_dir(path: &Path, shared: bool) -> io::Result<File> {
-    // Read sharing permits other readers. Retain delete sharing for archive
-    // and publication renames while this handle pins the directory.
+    let others = if shared {
+        FILE_SHARE_READ
+    } else {
+        FILE_SHARE_WRITE
+    };
+    // Delete sharing lets archive and publication rename the locked directory.
     File::options()
         .read(true)
-        .share_mode(FILE_SHARE_DELETE | if shared { FILE_SHARE_READ } else { 0 })
+        .share_mode(FILE_SHARE_DELETE | others)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
 }

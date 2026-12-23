@@ -28,6 +28,10 @@ cargo build --locked -j 4
 
 The last command opens the guided interface on a local terminal.
 
+On Windows, the cryptography dependency assembles its code with
+[NASM](https://www.nasm.us/). Install NASM, or use the objects shipped with the
+dependency by setting `AWS_LC_SYS_PREBUILT_NASM=1` before the build.
+
 Choose **Set up signing** on a fresh home or press **M** and choose **Register a new key set**. Review the ordered keys and policy destination before continuing. Integrated registration needs a qualified Signet package and matching OpenSSH installation. The review shows an availability reason when that combination is unavailable.
 
 YubiKey setup refreshes USB status while you wait. On macOS and Linux the badge also appears during integrated registration and can show **YubiKey connected** when the OS identifies the product. During Windows setup, a Yubico vendor ID shows **YubiKey status unclear** because the inventory check can identify the vendor only. These observations are advisory.

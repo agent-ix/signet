@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use ix_signet::capability::{
-    classify_helper, classify_provider, classify_type, find_helper, observe, CapabilityEvent,
-    CapabilityReason, CapabilityState, KeyCapability, NativeFact, NotTerminal, ProviderAnswer,
-    ProviderFact, ToolFact, TypeRecognition,
+    classify_helper, classify_provider, classify_type, find_helper, helper_not_started, observe,
+    CapabilityEvent, CapabilityReason, CapabilityState, KeyCapability, NativeFact, NotTerminal,
+    ProviderAnswer, ProviderFact, ToolFact, TypeRecognition,
 };
 use ix_signet::keys::{KeyType, SignerMode};
 use ix_signet::openssh::OpenSsh;
@@ -48,6 +48,11 @@ fn every_state_and_event_pair_follows_the_machine_table() {
             Provider(ProviderFact::HelperNotFound),
             Undetermined,
         ),
+        (
+            Recognized,
+            Provider(ProviderFact::HelperNotStarted),
+            Undetermined,
+        ),
         (Unobserved, Native(NativeFact::Present), Available),
         (Unobserved, Native(NativeFact::Absent), NoFidoProvider),
         (Unobserved, Native(NativeFact::HelperNotFound), Undetermined),
@@ -62,6 +67,7 @@ fn every_state_and_event_pair_follows_the_machine_table() {
         Provider(ProviderFact::HelperBroken),
         Provider(ProviderFact::Unanswered),
         Provider(ProviderFact::HelperNotFound),
+        Provider(ProviderFact::HelperNotStarted),
         Native(NativeFact::Present),
         Native(NativeFact::Absent),
         Native(NativeFact::HelperNotFound),
@@ -154,6 +160,38 @@ fn a_helper_loads_only_when_it_answers_with_its_usage_and_exit_one() {
     }
 }
 
+/// PM-299: the exit statuses with which Windows reports that it could not
+/// start a program are no answer; every exit a started helper gives is one.
+#[test]
+#[trace("FR-005-AC-9", "FR-005-AC-10")]
+fn a_helper_windows_cannot_start_gave_no_answer_and_says_how_to_repair_it() {
+    // 0xC0000135, as measured with ssh-sk-helper.exe outside its PATH.
+    for exit in [
+        -1_073_741_515,
+        -1_073_741_701,
+        -1_073_741_511,
+        -1_073_741_502,
+    ] {
+        assert!(helper_not_started(Some(exit)), "{exit}");
+        assert!(!classify_helper(Some(exit), b""), "{exit}");
+    }
+    // An access violation happens in a program that did start.
+    for exit in [
+        None,
+        Some(0),
+        Some(1),
+        Some(127),
+        Some(255),
+        Some(-1_073_741_819),
+    ] {
+        assert!(!helper_not_started(exit), "{exit:?}");
+    }
+    let refusal = CapabilityReason::HelperNotStarted
+        .refusal(KeyType::Ed25519Sk, Path::new("/selected/bin/ssh-keygen"));
+    assert!(refusal.message.contains("could not start"));
+    assert!(refusal.message.contains("to PATH"));
+}
+
 #[test]
 #[trace("FR-005-AC-9")]
 fn the_helper_is_the_first_one_under_the_installation_prefix() {
@@ -220,6 +258,11 @@ fn each_refusal_names_what_is_missing_and_the_selected_tool() {
         ),
         (
             CapabilityReason::HelperBroken,
+            ErrorLayer::Provider,
+            "fido_security_key_provider",
+        ),
+        (
+            CapabilityReason::HelperNotStarted,
             ErrorLayer::Provider,
             "fido_security_key_provider",
         ),
