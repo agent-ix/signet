@@ -51,6 +51,11 @@ fields appear on a lower grade or with neither flag. The evidence does not
 affect signature grading, the receiver clock, the approval window or replay
 decisions. The Request, Response and signed bytes retain their existing form.
 
+A receiver may also state the purpose kind and subject digest it expects. Without
+an expected purpose, acceptance and re-evaluation refuse a CLI denial
+([FR-029](FR-029-signed-denial.md)), because its approved grade would read as
+an approval.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

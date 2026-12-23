@@ -24,7 +24,9 @@ The proposed [identity adapter contract](functional/FR-019-identity-adapters.md)
 
 ### 2.2 Out of Scope
 
-Grading by signing time, hardware attestation of a key's class, Unqualified OS prompt budgets and trusted-display helpers, automatic creation of an unrequested identity, destructive hardware cleanup, GitHub account changes, App Attest, network routing and physical hardware qualification. EA migration and Windows verification qualification remain tracked in EA-201; helper prompt measurements remain EA-199 work.
+Grading by signing time, hardware attestation of a key's class, Unqualified OS prompt budgets and trusted-display helpers, automatic creation of an unrequested identity, destructive hardware cleanup, GitHub account changes, App Attest, network transports of its own, routing of purposes other than CLI approval and physical hardware qualification. EA migration and Windows verification qualification remain tracked in EA-201; helper prompt measurements remain EA-199 work.
+
+[Approval routing](functional/FR-027-approval-link.md) carries CLI approval requests to a person's device through a command that person configures, with a [blocking command](functional/FR-028-blocking-approval.md) for the requester and a [signed denial](functional/FR-029-signed-denial.md). See the [routing decision](architecture/ADR-011-approval-routing.md).
 
 ## Requirements Architecture
 

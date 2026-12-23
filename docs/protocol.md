@@ -10,7 +10,7 @@ All objects reject unknown and duplicate fields, all enums reject unknown varian
 - Response: `{version, request, signatures}`, with one or two `{role, signature}`. A signature is OpenSSH ASCII SSHSIG text of at most 64 KiB that Signet never decodes. Every key signs the same bytes: RFC8785(Request).
 - Digests are `sha256:` and 64 lowercase hex digits. Fingerprints are canonical OpenSSH `SHA256:` and 43 base64 characters.
 - Statement text is nonempty printable ASCII of at most 256 bytes with no leading or trailing whitespace. Principal, audience, `request_id` and nonce use ASCII letters, digits and `@._:/+-` only.
-- `issued_at` and `expires_at` are Unix seconds up to 9007199254740991. An expiry exceeds `issued_at`. `relay_instruction` and `cli_approval` are single-use and need a nonce and an expiry.
+- `issued_at` and `expires_at` are Unix seconds up to 9007199254740991. An expiry exceeds `issued_at`. `relay_instruction`, `cli_approval` and `cli_denial` are single-use and need a nonce and an expiry.
 - PublicEnrollment: `{version, principal, keys}`, with `{role, mode, key_type, declared_class, fingerprint, allowed_signers_line}` per key. It holds no handle, file path or native identity reference.
 - A refusal carries a `code` and a `layer`.
 
@@ -24,12 +24,15 @@ The `kind` field selects the purpose object and its SSHSIG namespace. Signet der
 | `manual_attestation` | `criterion`, `record_id` | `signet.manual-attestation.v2` |
 | `relay_instruction` | `destination`, `instruction` | `signet.relay-instruction.v2` |
 | `cli_approval` | `command`, `working_directory` | `signet.cli-approval.v2` |
+| `cli_denial` | `command`, `working_directory` | `signet.cli-approval.v2` |
 | `release` | `tag`, `manifest_digest`, `subjects` | `signet.release.v2` |
 | `package` | `bundle`, `manifest_digest`, `subjects` | `signet.package.v2` |
 
+A `cli_denial` is derived from the `cli_approval` Request it refuses. It copies every statement field except the purpose kind and the subject digest, which is the SHA-256 digest of that Request's signing bytes. The two share a namespace, one nonce entry and one verifier policy rule. The kind is part of the signed bytes, so neither signature verifies as the other.
+
 A release names a literal Git ref under `refs/tags/`. A package names a bundle with a literal identifier. Each supplies a SHA-256 manifest digest and an ordered array of 1 to 1,024 `{name, digest}` objects. Subject names are distinct and follow the Statement text rules. Subject digests follow the same format as `manifest_digest`. The Statement also carries its own `subject_digest` field. Release and package requests support repeat verification and do not consume a nonce.
 
-New v2 enrollments write `git`, the six purpose namespaces in the table order and `engineering-assurance-second-signature` on each allowed-signers line. Engineering Assurance uses the last namespace for its second signature. Signet handles its requests under the purpose namespaces in the table.
+New v2 enrollments write `git`, the six distinct purpose namespaces in the table order and `engineering-assurance-second-signature` on each allowed-signers line. Engineering Assurance uses the last namespace for its second signature. Signet handles its requests under the purpose namespaces in the table.
 
 Existing v2 enrollments with the exact original allowed-signers line keep the first four purpose namespaces, `git` and `engineering-assurance-second-signature`. Their published lines stay byte-for-byte intact and still support the original purposes. For release or package signing, publish a new enrollment and have verifiers confirm and import the new public record.
 
@@ -47,13 +50,15 @@ RSA and DSA are `rejected`. A `macos_native` primary, and a key declared `macos_
 
 `full_v2` writes labelled fields, one `Signer:` line per key with its role, key type and fingerprint, and a final newline. A null nonce or expiry reads `none`. For release and package, it shows `Tag:` or `Bundle:`, then `Manifest digest:`, followed by an `Artifact: <JSON string name> <digest>` line for each subject in array order.
 
-`summary64_v2` quotes both purpose fields for the original four purposes. For a release or package, it shows `Release <JSON string tag>` or `Package <JSON string bundle>`. Each summary appends a code in brackets using the first eight hex digits of SHA-256(RFC8785(Statement)). The code covers the full Statement, including the manifest and ordered subjects for releases and packages. A summary over 64 characters is refused. Decoding a Request renders the display again and verifies the binding against the digest of those bytes.
+`summary64_v2` quotes both purpose fields for the original four purposes and the denial. For a release or package, it shows `Release <JSON string tag>` or `Package <JSON string bundle>`. Each summary appends a code in brackets using the first eight hex digits of SHA-256(RFC8785(Statement)). The code covers the full Statement, including the manifest and ordered subjects for releases and packages. A summary over 64 characters is refused. Decoding a Request renders the display again and verifies the binding against the digest of those bytes.
 
 The vectors in [golden-vectors-v2.json](../spec/assurance/golden-vectors-v2.json) give canonical bytes, rendered text and digests for every purpose.
 
 ## Acceptance
 
 The receiver supplies the audience, clock, enrollment, verifier policy, OpenSSH and replay store. Nothing in a Response chooses any of them.
+
+A `cli_denial` is refused unless the receiver states that it expects one, so `verify`, `reevaluate` and `evidence export` never report a denial as approved.
 
 1. The audience matches and the window `issued_at <= now < expires_at` is open.
 2. The signature roles are enrolled, unrepeated and in signing order, and the selected `ssh-keygen` recognizes every enrolled key type.
@@ -80,6 +85,10 @@ Saved session records and the evidence export carry version 2; no other version 
 `signet verify --response <file> --audience <name>` accepts a Response; `signet reevaluate` takes the same inputs and accepts and consumes nothing.
 
 `signet trust export --output <file>` writes the public form of a signer policy, with no local path. `signet trust import --file <file> --fingerprint <sha256> --mode <mode> --class <class>`, with `--companion-fingerprint` for a companion, shows what the file would trust, with the file's digest, and writes nothing; `--confirm <digest>` writes the verifier policy from exactly those bytes, into a new or empty directory. Obtain the expected values apart from the file. A verifier policy verifies and never signs.
+
+## Approval routing
+
+[Approval routing](approval-routing.md) covers `signet approval` and `signet inbox`. The link carries two JSON documents, each at most 1 MiB. The device sends `{version: 1, answer}` with one Response or no `answer`. The requester's machine replies `{version: 1, delivery, requests}`, with at most 16 open Requests. `delivery` is present exactly when an answer was sent: `stored`, `busy`, `not_waiting` or `mismatched`.
 
 ## Command line and terminal view
 

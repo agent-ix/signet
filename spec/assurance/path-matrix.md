@@ -311,6 +311,35 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-175 | - hostile, oversized, truncated or second request | closed, no grant | invalid/request | unchanged | run again | RequestGuard | FR-011-AC-3, FR-011-AC-4 | U |
 | PM-176 | - cancel or deadline after begin | unknown_interaction | cancelled/request or timeout/tool | record | reconcile, retry | GrantGuard | FR-011-AC-5 | U |
 
+### Approval routing
+
+`inbox` and `outbox` name the machines of the [inbox entry](../objects/signet-inbox-machine.md) and the [outbox request](../objects/signet-outbox-machine.md).
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-320 | + approval request creates one request | waiting | - | outbox record | wait | - | FR-028-AC-1 | U |
+| PM-321 | - no usable approver, long lifetime or 4 waiting | none | invalid/request, policy/policy or oversized/request | nothing | name an approver, or wait | - | FR-028-AC-5, FR-028-AC-7 | U |
+| PM-322 | + outbox.store | answered | - | outbox record | wait verifies | StoreGuard | FR-027-AC-2 | U |
+| PM-323 | - answer for another, closed or altered request | unchanged | - | nothing | none | StoreGuard | FR-028-AC-3 | U |
+| PM-324 | - outbox.refuse | waiting | - | outbox record names the refusal | wait for another answer | RefuseGuard | FR-028-AC-3 | U |
+| PM-325 | + outbox.accept of an approval | approved | - | nonce, then outbox record | none | AcceptGuard | FR-028-AC-1, FR-028-AC-4 | U |
+| PM-326 | + outbox.accept of a denial | denied | - | nonce, then outbox record | none | AcceptGuard | FR-028-AC-1, FR-029-AC-3 | U |
+| PM-327 | - death between the nonce and the record; outbox.find_consumed | consumed | replay/replay | outbox record | ask again | ConsumedGuard | FR-028-AC-4 | F |
+| PM-328 | - tool, policy, storage, lock or clock failure while verifying | answered | the failure's own | unchanged | approval wait | - | FR-028-AC-6 | F |
+| PM-329 | - outbox.expire | expired | - | outbox record | ask again | ExpireGuard | FR-029-AC-5 | U |
+| PM-330 | - outbox.withdraw on an interrupt | withdrawn | - | outbox record | ask again | - | FR-028-AC-8 | U |
+| PM-331 | - link command absent, failing, hanging, flooding or undecodable | unchanged | unavailable, timeout or oversized/tool; invalid/request | nothing | next poll | - | FR-027-AC-3 | U |
+| PM-332 | - request refused at admission | none | - | nothing | the requester corrects it, or the limit passes | - | FR-027-AC-4, FR-027-AC-5 | U |
+| PM-333 | + inbox.choose | signing | - | session and claim | sign | OfferGuard | FR-027-AC-9 | U |
+| PM-334 | - inbox.unlist | withdrawn | - | entry | the source lists it again | UnlistedGuard | FR-027-AC-8 | U |
+| PM-335 | + inbox.list_again | undecided | - | entry | choose | OfferGuard | FR-027-AC-8 | U |
+| PM-336 | + inbox.sign | signed | - | verified session | deliver | SignedGuard | FR-027-AC-2 | U |
+| PM-337 | + inbox.deliver | delivered | - | entry | none | DeliveredGuard | FR-027-AC-7 | U |
+| PM-338 | - inbox.dismiss | dismissed | - | entry | none | - | FR-029-AC-5 | U |
+| PM-339 | - inbox.expire | expired | - | nothing | none | ExpiredGuard | FR-029-AC-5 | U |
+| PM-340 | - second choice after a session exists | unchanged | interrupted/session | nothing | finish or dismiss | OfferGuard | FR-027-AC-9 | U |
+| PM-341 | + approve and deny with a security key over real ssh | delivered | - | both homes | none | - | FR-027-AC-2, FR-027-AC-10 | D |
+
 ### Platform diagnostics, signing and qualification model
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
