@@ -7,13 +7,11 @@ use ix_trace_rs::trace;
 
 use super::*;
 use crate::statement::ArtifactSubject;
+use crate::view_driver as view;
 use crate::workflow::git_approval::{
     assemble_purpose,
     tests::{enrollment, payload},
 };
-
-#[path = "../../../tests/common/view.rs"]
-mod view;
 
 const CHILD: &str = "signet-purpose-terminal-fixture";
 const ARMOR: &[u8] = b"-----BEGIN SSH SIGNATURE-----\nYWJj\n-----END SSH SIGNATURE-----\n";

@@ -9,8 +9,7 @@ use crate::session::private_dir;
 use ix_trace_rs::trace;
 
 #[cfg(unix)]
-#[path = "../../../tests/common/view.rs"]
-mod view;
+use crate::view_driver as view;
 
 // The child uses a checked-in public fixture and an inert handle. It never
 // confirms signing or probes for a connected device.

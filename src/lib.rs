@@ -49,5 +49,10 @@ pub mod tui;
 #[cfg(feature = "runtime")]
 pub mod workflow;
 
+/// The terminal driver of the integration tests, loaded once for the unit tests.
+#[cfg(all(test, unix, feature = "cli"))]
+#[path = "../tests/common/view.rs"]
+mod view_driver;
+
 #[cfg(feature = "runtime")]
 pub use error::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
