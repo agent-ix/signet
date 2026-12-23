@@ -23,6 +23,11 @@ name = "signet-fingerprint-broker"
 path = "helpers/linux/main.rs"
 required-features = ["fingerprint-broker"]
 
+[[bin]]
+name = "signet-ca"
+path = "src/bin/signet-ca.rs"
+required-features = ["ca"]
+
 [features]
 default = ["cli"]
 policy = ["dep:serde_json", "dep:serde_jcs", "dep:sha2"]
@@ -30,6 +35,13 @@ timestamp = ["policy", "dep:sigstore-trust-root", "dep:sigstore-tsa", "dep:sigst
 runtime = ["policy", "dep:thiserror", "dep:uuid", "dep:tempfile", "dep:rustix", "dep:sysinfo", "dep:windows", "dep:windows-future", "dep:signet-win32", "dep:base64", "dep:p256", "dep:ciborium"]
 registration-worker = ["cli"]
 fingerprint-broker = ["runtime", "dep:dbus"]
+# Tokens, key enrolment and push evidence. No network.
+identity = ["runtime", "dep:jsonwebtoken", "dep:zeroize"]
+# Discovery, key sets and the login of an identity provider.
+identity-http = ["identity", "dep:ureq", "dep:percent-encoding"]
+ca = ["identity-http", "dep:clap"]
+# The scripted provider. Never part of a release build.
+test-support = ["identity"]
 cli = ["runtime", "timestamp", "dep:ix-cli-kit", "dep:clap", "dep:ratatui", "dep:crossterm", "dep:signal-hook", "dep:libc", "dep:zeroize", "rustix/event"]
 
 [[test]]
@@ -108,6 +120,9 @@ sha2 = { version = "0.10.9", optional = true }
 sigstore-trust-root = { version = "0.16", default-features = false, optional = true }
 sigstore-tsa = { version = "0.16", default-features = false, features = ["aws-lc-rs"], optional = true }
 sigstore-types = { version = "0.16", optional = true }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"], optional = true }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"], optional = true }
+percent-encoding = { version = "2.3.1", optional = true }
 thiserror = { version = "2.0.20", optional = true }
 uuid = { version = "1.18", features = ["v4", "serde"], optional = true }
 tempfile = { version = "3.23", optional = true }
