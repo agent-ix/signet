@@ -13,11 +13,11 @@ use serde::Serialize;
 
 use crate::capability::Recognized;
 use crate::grading::{
-    AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind, RoleEvidence,
-    RoleInput, SignatureObservation, grade,
+    grade, AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind,
+    RoleEvidence, RoleInput, SignatureObservation,
 };
 use crate::identity::ReceiverEnrollment;
-use crate::keys::{KeyList, KeyRole, KeyType, SignerMode, Tier, required_flags};
+use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode, Tier};
 use crate::openssh::{CheckRecord, Flags, OpenSsh, Verification};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
@@ -734,7 +734,7 @@ fn inspect_with(
 mod tests {
     use ix_trace_rs::trace;
 
-    use super::{AcceptanceVerdict, SelectedPolicy, open_ssh_observation};
+    use super::{open_ssh_observation, AcceptanceVerdict, SelectedPolicy};
     use crate::authenticator::AuthenticatorClass;
     use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
     use crate::keys::{KeyRole, KeyType, SignerMode};
