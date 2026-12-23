@@ -40,7 +40,7 @@ pub(super) enum ApprovalCommand {
         /// The audience the person's device expects from this machine.
         #[arg(long)]
         audience: String,
-        /// Name of a directory under <home>/approvers; optional when there is one.
+        /// Name of a directory under `<home>/approvers`; optional when there is one.
         #[arg(long)]
         approver: Option<Name>,
         /// What is approved; the command and directory when absent.
