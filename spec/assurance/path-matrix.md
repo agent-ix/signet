@@ -23,9 +23,10 @@ Columns: **Path** starts with `+` for success and `-` for a refusal or failure, 
 | PM-004 | - tool answers neither way, hangs or floods | undetermined | unavailable/tool | nothing | select another build | TypeUnanswered | FR-005-AC-6, FR-003-AC-5 | U |
 | PM-005 | + capability.observe_provider internal, helper loads | available | - | nothing | - | ProviderBuiltIn | FR-005-AC-9 | U |
 | PM-006 | - provider is external only (Apple build) | no_fido_provider | unavailable/provider | nothing | select a build with a built-in provider | ProviderExternalOnly | FR-005-AC-9, FR-005-AC-10 | U |
-| PM-007 | - helper found but fails to load | no_fido_provider | unavailable/provider | nothing | repair the installation | HelperBroken | FR-005-AC-9 | U |
+| PM-007 | - helper starts but does not answer with its usage | no_fido_provider | unavailable/provider | nothing | repair the installation | HelperBroken | FR-005-AC-9 | U |
 | PM-008 | - no sibling ssh, or unexpected answer | undetermined | unavailable/provider | nothing | select a complete installation | ProviderUnanswered | FR-005-AC-9 | U |
 | PM-014 | - built-in provider named, helper found nowhere under the installation | undetermined | unavailable/provider | nothing | select a complete installation | HelperNotFound, NativeHelperNotFound | FR-005-AC-9 | U |
+| PM-299 | - helper found, Windows cannot start it | undetermined | unavailable/provider | nothing | add the tool's directory to PATH or select a complete installation | HelperNotStarted | FR-005-AC-9, FR-005-AC-10 | U |
 | PM-009 | + capability.observe_native_library present, helper loads | available | - | nothing | - | NativeLibraryPresent | FR-005-AC-11 | U |
 | PM-010 | - native library absent or not macOS | no_fido_provider | unavailable/provider | nothing | none on this host | NativeLibraryAbsent | FR-005-AC-11, FR-005-AC-10 | U |
 | PM-015 | + security-key child runs the checked helper | unchanged answer | - | nothing | - | command builder | FR-005-AC-11 | D |
@@ -322,6 +323,8 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-255 | - private host storage unavailable | no session | unqualified/session | nothing | use a supported host | - | FR-018-AC-19 | U |
 | PM-256 | + helper beside selected Windows tool | inspected | - | nothing | check usage | - | FR-018-AC-18 | U |
 | PM-257 | - unrelated helper outside the selected flat installation | undetermined | - | nothing | select complete build | - | FR-018-AC-18 | U |
+| PM-300 | + the writer replaces its record while it holds the Windows session lock | unchanged lock | - | record | - | session lock | FR-018-AC-20 | U |
+| PM-301 | - replacement in a session held by a Windows reader | unchanged | storage/session | unchanged | wait | session lock | FR-018-AC-20 | U |
 | PM-258 | + platform.dispatch | pending | - | model only | await reply | DispatchGuard | FR-018-AC-17 | U |
 | PM-259 | + platform.receive | checking | - | model only | verify | ReplyGuard | FR-018-AC-17 | U |
 | PM-260 | + platform.complete | closed | - | model only | none | CompleteGuard | FR-018-AC-17 | U |

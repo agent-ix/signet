@@ -62,6 +62,7 @@ evidence the receiver can verify.
 | FR-018-AC-17 | Every state, event and guard valuation of the platform attempt model either produces exactly its specified effect and destination or refuses without effect. A dispatch requires persisted Begin and a verified companion, cannot recur in one instance and can never follow closure. | Test |
 | FR-018-AC-18 | Windows uses the absolute user profile for default settings and state. The selected Windows OpenSSH installation may place ssh-sk-helper.exe beside ssh-keygen.exe. A flat installation never borrows a helper from another installation or the search path. Helper admission still requires the expected usage and exit status. | Test |
 | FR-018-AC-19 | On an unqualified storage host, setup distinguishes tool support from the local signing restriction. Enrollment reports the restriction before creating private directories or starting a generation step. Diagnostic checks remain available. No OpenSSH prompt asks for a Windows sign-in PIN. | Test |
+| FR-018-AC-20 | On Windows, the holder of a session's exclusive lock can durably create and replace files directly inside that session's directory and move the directory while it holds the lock. The lock still excludes every other exclusive or shared Signet lock on that session. A shared lock admits other shared locks, excludes an exclusive lock and permits no replacement inside the directory. | Test |
 
 ## Dependencies
 
