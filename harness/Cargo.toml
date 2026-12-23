@@ -36,6 +36,10 @@ name = "stories_tui"
 required-features = ["image-tests"]
 
 [[test]]
+name = "routing"
+required-features = ["image-tests"]
+
+[[test]]
 name = "ssh_keygen_askpass"
 required-features = ["image-tests"]
 

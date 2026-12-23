@@ -22,6 +22,12 @@ pub mod image {
     pub const KEYGEN: &str = "/opt/signet-harness/openssh/bin/ssh-keygen";
     /// The real `ssh` of the same build.
     pub const SSH: &str = "/opt/signet-harness/openssh/bin/ssh";
+    /// The real `sshd` of the same build, for a route without a network.
+    pub const SSHD: &str = "/opt/signet-harness/openssh/sbin/sshd";
+    /// The real `ssh-agent` of the same build.
+    pub const SSH_AGENT: &str = "/opt/signet-harness/openssh/bin/ssh-agent";
+    /// The real `ssh-add` of the same build.
+    pub const SSH_ADD: &str = "/opt/signet-harness/openssh/bin/ssh-add";
     /// The real provider helper of the same build.
     pub const SK_HELPER: &str = "/opt/signet-harness/openssh/libexec/ssh-sk-helper";
     /// The fake FIDO provider.
