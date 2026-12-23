@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use crate::keys::{KeyType, SignerMode};
-use crate::openssh::OpenSsh;
+use crate::openssh::{child_path, OpenSsh};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 /// What the selected `ssh-keygen` was observed to do with a key type.
@@ -535,11 +535,11 @@ impl SignerCapability {
         match &self.provider {
             Provider::NotNeeded => {}
             Provider::BuiltIn { helper } => {
-                command.env("SSH_SK_HELPER", helper);
+                command.env("SSH_SK_HELPER", child_path(helper).as_os_str());
             }
             Provider::NativeLibrary { helper } => {
                 command
-                    .env("SSH_SK_HELPER", helper)
+                    .env("SSH_SK_HELPER", child_path(helper).as_os_str())
                     .env("SSH_SK_PROVIDER", NATIVE_PROVIDER);
             }
         }

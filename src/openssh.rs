@@ -5,9 +5,11 @@
 //! from EA signature_verify / signature_verify_host; consumer migration is separate.
 #[cfg(feature = "runtime")]
 use std::{
+    borrow::Cow,
+    ffi::OsString,
     fs::File,
     io::{Read, Seek},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -27,6 +29,36 @@ use crate::statement::validate_atom;
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
 pub use crate::authenticator::AuthenticatorClass;
+
+/// The form of `path` that an OpenSSH child can open.
+///
+/// On Windows a resolved path starts with `\\?\`, which OpenSSH does not
+/// open. The ordinary form is used only where Windows reads it as the same
+/// path, which it does not for a device name or a name ending in a dot.
+#[cfg(feature = "runtime")]
+#[implements("FR-018-AC-21")]
+pub(crate) fn child_path(path: &Path) -> Cow<'_, Path> {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Cow::Borrowed(path);
+    };
+    let mut plain = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", char::from(drive))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut root = OsString::from(r"\\");
+            root.push(server);
+            root.push(r"\");
+            root.push(share);
+            PathBuf::from(root)
+        }
+        _ => return Cow::Borrowed(path),
+    };
+    plain.push(parts.as_path());
+    match std::path::absolute(&plain) {
+        Ok(read) if read == plain => Cow::Owned(plain),
+        _ => Cow::Borrowed(path),
+    }
+}
 /// The key one generation or signature uses.
 #[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug)]
@@ -368,7 +400,9 @@ impl OpenSsh {
     /// Fingerprint and type name of the one line `-l` prints for a public file.
     fn listing(&self, public: &Path) -> Result<Option<(String, String)>> {
         let mut command = self.command();
-        command.args(["-l", "-E", "sha256", "-f"]).arg(public);
+        command
+            .args(["-l", "-E", "sha256", "-f"])
+            .arg(child_path(public).as_os_str());
         let (exit, stdout, _) = self.capture(command)?;
         if exit != Some(0) {
             return Ok(None);
@@ -399,7 +433,9 @@ impl OpenSsh {
     #[implements("NFR-001-AC-2")]
     pub(crate) fn passphrase_protected(&self, handle: &Path) -> Result<bool> {
         let mut command = self.command();
-        command.args(["-y", "-P", "", "-f"]).arg(handle);
+        command
+            .args(["-y", "-P", "", "-f"])
+            .arg(child_path(handle).as_os_str());
         command.stdin(Stdio::null());
         let (exit, _, stderr) = self.capture(command)?;
         if exit == Some(0) {
@@ -483,7 +519,7 @@ impl OpenSsh {
             | SignerMode::LinuxFingerprint
             | SignerMode::WindowsHello => {}
         }
-        command.arg("-f").arg(key);
+        command.arg("-f").arg(child_path(key).as_os_str());
         command
     }
     /// The one command that signs immutable file bytes into a fresh `.sig`.
@@ -514,10 +550,10 @@ impl OpenSsh {
         let mut command = self.command();
         command
             .args(["-Y", "sign", "-f"])
-            .arg(key.handle)
+            .arg(child_path(key.handle).as_os_str())
             .args(["-n", namespace]);
         capability.provide(&mut command);
-        command.arg(payload);
+        command.arg(child_path(payload).as_os_str());
         Ok(command)
     }
     /// Raw reusable EA migration seam; no SSH key/signature/certificate parser.
@@ -947,5 +983,53 @@ impl CheckRecord {
     /// Observed key fingerprint.
     pub const fn fingerprint(&self) -> &Observed<String> {
         &self.fingerprint
+    }
+}
+
+#[cfg(all(test, windows, feature = "runtime"))]
+mod windows_tests {
+    use std::path::{Path, PathBuf};
+
+    use ix_trace_rs::trace;
+
+    use super::{child_path, OpenSsh};
+    use crate::keys::KeyType;
+
+    /// PM-302: the resolved form that `canonicalize` returns.
+    #[test]
+    #[trace("FR-018-AC-21")]
+    fn openssh_reads_a_generated_key_by_its_resolved_path() {
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let keygen = PathBuf::from(system).join(r"System32\OpenSSH\ssh-keygen.exe");
+        let tool = OpenSsh::new(&keygen).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("key");
+        let mut command = tool.command();
+        command
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key);
+        assert_eq!(tool.capture(command).unwrap().0, Some(0));
+        let [handle, public] = [key, directory.path().join("key.pub")]
+            .map(|path| std::fs::canonicalize(path).unwrap());
+        assert!(public.to_string_lossy().starts_with(r"\\?\"));
+        let (key_type, _) = tool.observe_public_key(&public).unwrap();
+        assert_eq!(*key_type.get(), KeyType::Ed25519);
+        assert!(!tool.passphrase_protected(&handle).unwrap());
+    }
+
+    #[test]
+    #[trace("FR-018-AC-21")]
+    fn only_a_path_with_an_equal_ordinary_form_is_changed() {
+        for (path, given) in [
+            (r"\\?\C:\a b\key", r"C:\a b\key"),
+            (r"\\?\UNC\host\share\key", r"\\host\share\key"),
+            (r"C:\a\key", r"C:\a\key"),
+            (r"a\key", r"a\key"),
+            (r"\\?\C:\a.\key", r"\\?\C:\a.\key"),
+            (r"\\?\C:\a\key ", r"\\?\C:\a\key "),
+            (r"\\.\pipe\key", r"\\.\pipe\key"),
+        ] {
+            assert_eq!(child_path(Path::new(path)).as_os_str(), given, "{path}");
+        }
     }
 }
