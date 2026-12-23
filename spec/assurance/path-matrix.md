@@ -279,6 +279,26 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | PM-240 | - enrollment, public enrollment or shared metadata in a policy directory of a version other than 2 | refused | policy/policy | unchanged | reset by hand | strict decoder | FR-003-AC-9, FR-005-AC-3 | U |
 | PM-241 | - legacy session reader receives a record of a version other than 2 | refused | invalid/session | unchanged | inspect the saved profile | strict legacy decoder | FR-003-AC-9, FR-004-AC-27 | U |
 
+### Identity evidence and certificates
+
+| ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
+|---|---|---|---|---|---|---|---|---|
+| PM-400 | + challenge, request, issue | enrollment recorded | - | ledger, intake record, certificates | - | - | FR-024-AC-1, FR-025-AC-1 | U |
+| PM-401 | - request binds another key, mode, class or role than the challenge | challenge stays open | identity/identity | nothing | agree the keys again | - | FR-024-AC-2 | U |
+| PM-402 | - token refused at intake | challenge stays open | policy/policy | nothing | log in again | - | FR-022-AC-1, FR-022-AC-3 | U |
+| PM-403 | - challenge used, ended or unknown | unchanged | policy/policy | nothing | new challenge | - | FR-024-AC-2 | U |
+| PM-404 | - stop between the ledger and the certificates | enrollment not completed; serials spent | the failure's own | ledger, intake record | new challenge | - | FR-025-AC-8 | F |
+| PM-405 | + revoke and publish | listed | - | ledger, list | install the list | - | FR-025-AC-3 | U |
+| PM-406 | + policy.write_certified_record | certified | - | certified record | - | CertifyGuard | FR-014-AC-6 | U |
+| PM-407 | + policy.replace_certified_record | certified | - | certified record | - | RenewGuard | FR-014-AC-7 | U |
+| PM-408 | - another identity, an earlier end or an interrupted replacement | unchanged | artifact/policy or storage/policy | the old or the new record, whole | new import | RenewGuard | FR-014-AC-7 | F |
+| PM-409 | - certificate expired, revoked or list late when resolved | certified | policy/policy | no change | renew, or install the list | - | FR-025-AC-3, FR-025-AC-4 | U |
+| PM-410 | - trust ended or a watched file changed before the commit | refused | policy/policy | no change | resolve again | - | FR-025-AC-7, FR-002-AC-5 | U |
+| PM-411 | - a revocation list numbered below the installed one | unchanged | policy/policy | no change | fetch the newest list | - | FR-025-AC-3 | U |
+| PM-412 | - phone approval through Keycloak | refused | unavailable/policy | nothing | approve with a key | - | FR-023-AC-1 | U |
+| PM-413 | + accept_recorded, then replay after certificates and keys changed | recorded | - | record, nonce, anchor | - | - | FR-019-AC-6 | U |
+| PM-414 | - record without its anchor, or changed | refused | artifact/policy | no change | - | - | FR-019-AC-6 | U |
+
 ### Terminal view and command line
 
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |

@@ -20,7 +20,7 @@ Strict statements, full/64-character renderers, OpenSSH software/YubiKey/existin
 
 [Platform signing](functional/FR-018-platform-signing.md) includes Windows Hello and Linux fingerprint adapters, OS diagnostics, legacy OpenSSH declarations and the [attempt model](objects/signet-platform-attempt-machine.md). See the [platform decision](architecture/ADR-007-linux-windows-signing.md) for the broker's trust boundary and remaining qualification work.
 
-The proposed [identity adapter contract](functional/FR-019-identity-adapters.md) defines ownership and phone approval evidence for receiver policy.
+The [identity adapter contract](functional/FR-019-identity-adapters.md) defines ownership and phone approval evidence for receiver policy. Signet checks [ID tokens](functional/FR-022-identity-tokens.md), binds [keys to one login](functional/FR-024-key-enrollment.md) and accepts [SSH certificates](functional/FR-025-ssh-certificates.md) from an authority the receiver names. [Phone approval through Keycloak](functional/FR-023-keycloak-push.md) refuses. See the [evidence decision](architecture/ADR-009-identity-evidence.md) and the [certificate authority decision](architecture/ADR-010-ssh-certificate-authority.md).
 
 ### 2.2 Out of Scope
 

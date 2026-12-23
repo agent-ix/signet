@@ -6,11 +6,12 @@ object: state_machine
 relationships:
   - {target: 'ix://agent-ix/signet/signet_type_publicenrollment', type: references}
   - {target: 'ix://agent-ix/signet/signet_session_contract', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_certifiedkeys', type: references}
   - {target: 'ix://agent-ix/signet/signet_path_matrix', type: references}
 ---
 # SignetLocalPolicy
 
-One policy directory holds at most one enrollment: one principal and its one or two keys, in one of two forms. A signer policy is `allowed-signers`, one line per key in key order, and the digest-bound `enrollment.json`, an Enrollment version 2 written by publication. A verifier policy is `allowed-signers` and the digest-bound `trusted-signer.json`, which holds the PublicEnrollment version 2 a receiver imported; it names no private path. A file of any other version is `damaged`. The state is read from the files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
+One policy directory holds at most one enrollment: one principal and its one or two keys, in one of three forms. A signer policy is `allowed-signers`, one line per key in key order, and the digest-bound `enrollment.json`, an Enrollment version 2 written by publication. A verifier policy is `allowed-signers` and the digest-bound `trusted-signer.json`, which holds the PublicEnrollment version 2 a receiver imported; it names no private path. A certified policy is the one file `certified-signer.json`: the [CertifiedKeys](type-certifiedkeys.md) a receiver imported and the path of its authority directory; every use resolves them again. A file of any other version is `damaged`. The state is read from the files, never from a session. Each file appears whole or not at all. Signet has no rotate, revoke or delete operation: a new identity needs a fresh directory, and a `damaged` directory is reset by hand.
 
 Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
 
@@ -23,6 +24,8 @@ Every path through these rows is listed in the [path matrix](../assurance/path-m
 | import_confirmed | Boolean | 1..1 | |
 | file_matches_intent | Boolean | 1..1 | |
 | pair_digest_bound | Boolean | 1..1 | |
+| certificates_resolved | Boolean | 1..1 | |
+| same_identity_later_end | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -44,6 +47,18 @@ self.directory_private and self.intent_durable and self.pair_digest_bound
 self.directory_private and self.import_confirmed and self.file_matches_intent and self.pair_digest_bound
 ```
 
+### CertifyGuard
+
+```quire
+self.directory_private and self.import_confirmed and self.certificates_resolved
+```
+
+### RenewGuard
+
+```quire
+self.directory_private and self.import_confirmed and self.certificates_resolved and self.same_identity_later_end
+```
+
 ## Operations
 
 ### write_first_file
@@ -58,6 +73,14 @@ Pre: BindGuard
 
 Pre: TrustGuard
 
+### write_certified_record
+
+Pre: CertifyGuard
+
+### replace_certified_record
+
+Pre: RenewGuard
+
 ### observe_damage
 
 ## States
@@ -68,6 +91,7 @@ Pre: TrustGuard
 | incomplete | Exactly an allowed-signers file exists; only the publication or the trust import whose intent it matches may finish it |
 | configured | A signer policy, digest-bound; authorizes signing, publication checks, verification and acceptance |
 | verifier | A verifier policy, digest-bound; authorizes verification and acceptance only |
+| certified | One certified record; authorizes verification and acceptance only, while its certificates resolve |
 | damaged | Mismatched, malformed, symlinked, mixed or non-private content; every authorizing operation refuses |
 
 ## Transitions
@@ -81,6 +105,9 @@ Pre: TrustGuard
 | incomplete | damaged | observe_damage | | |
 | configured | damaged | observe_damage | | |
 | verifier | damaged | observe_damage | | |
+| absent | certified | write_certified_record | CertifyGuard | |
+| certified | certified | replace_certified_record | RenewGuard | |
+| certified | damaged | observe_damage | | |
 
 ## Diagram
 
@@ -94,4 +121,7 @@ stateDiagram-v2
   incomplete --> damaged: observe_damage
   configured --> damaged: observe_damage
   verifier --> damaged: observe_damage
+  absent --> certified: write_certified_record
+  certified --> certified: replace_certified_record
+  certified --> damaged: observe_damage
 ```

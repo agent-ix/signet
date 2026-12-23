@@ -8,12 +8,17 @@ relationships:
   - {target: 'ix://agent-ix/signet/signet_type_publicenrollment', type: references}
   - {target: 'ix://agent-ix/signet/signet_type_publickey', type: references}
   - {target: 'ix://agent-ix/signet/signet_local_policy_machine', type: references}
+  - {target: 'ix://agent-ix/signet/signet_type_certifiedkeys', type: references}
 ---
 # FR-014: Public enrollment hand-over
 
 ## Description
 
 When an approver's identity is to be trusted by a receiver, Signet SHALL carry it as a public enrollment the receiver confirms into its own policy.
+
+A receiver that trusts a certificate authority imports
+[CertifiedKeys](../objects/type-certifiedkeys.md) instead. The command line
+offers this; the terminal view shows such a policy and does not create one.
 
 ## Acceptance Criteria
 
@@ -24,6 +29,8 @@ When an approver's identity is to be trusted by a receiver, Signet SHALL carry i
 | FR-014-AC-3 | A verifier policy authorizes verification and acceptance, with the required flags of its mode, and never signing, enrollment or publication. | Test |
 | FR-014-AC-4 | An interrupted import, a killed process included, leaves a state from which repeating it with the same file creates only the missing exact file; different content in an existing file refuses `artifact/policy` without overwriting. Repeating a finished import of identical content succeeds and writes nothing. | Test |
 | FR-014-AC-5 | Before confirming an import, either interface shows the principal and, for each key, its role, fingerprint, mode, key type, declared class, Tier and what that mode promises and does not promise. `trust import` without `--confirm` runs every check, shows this with the SHA-256 digest of the file's bytes and writes nothing; `--confirm <digest>` writes; it never prompts. Either interface writes only the bytes it previewed: a file whose digest differs from the confirmed one refuses `identity/identity` and writes nothing. The file carries no authority of its own: the receiver obtains every expected fingerprint separately from the file. | Test |
+| FR-014-AC-6 | `trust import-certificates` stores a CertifiedKeys file and the path of the receiver's authority directory as one record, only when the certificates resolve now for at least one purpose the policy gives the subject and the claimed enrollment equals the certified keys. It previews and confirms as AC-5 states, and also shows the authority, the subject, the device, the purposes and the end. The policy authorizes verification and acceptance only, and each use resolves the certificates again. A failure to resolve refuses at layer policy or tool, never with code signature or replay. | Test |
+| FR-014-AC-7 | An installed record is replaced only by certificates of the same authority, issuer, subject, principal, device and key set with a later end, resolved in full first. The replacement is one atomic write. Any other difference refuses `artifact/policy` and changes nothing. | Test |
 
 ## Dependencies
 
