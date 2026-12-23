@@ -1419,6 +1419,35 @@ fn stored(receiving: &Receiving) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(receiving.store()).unwrap()).unwrap()
 }
 
+/// A store outlives the program that wrote it. Another spelling of the key
+/// would let an answer that was already accepted count again.
+#[test]
+#[trace("FR-002-AC-2", "FR-001-AC-2")]
+fn a_stored_nonce_key_keeps_its_exact_bytes() {
+    const KEY_BYTES: &str =
+        r#"["signet.cli-approval.v2","local","operator","6f1c2b7e-0d4a-4c39-9a51-3e8d7b20c4f6"]"#;
+    const KEY: &str = "sha256:7bb1d61b8817acb4e8312e931928a11231bcef324f8f28db3e382458ff88f29d";
+    assert_eq!(ix_signet::statement::digest(KEY_BYTES.as_bytes()), KEY);
+
+    let receiving = Receiving::new();
+    let response = receiving.signed(
+        StatementFields {
+            nonce: Some("6f1c2b7e-0d4a-4c39-9a51-3e8d7b20c4f6".into()),
+            ..receiving.fixture.fields()
+        },
+        None,
+    );
+    assert!(receiving.accept(&response, NOW).unwrap().accepted());
+    assert_eq!(stored(&receiving)["entries"][0]["key"], KEY);
+
+    let earlier = format!(
+        r#"{{"version":1,"high_water":100,"entries":[{{"key":"{KEY}","expires_at":200}}]}}"#
+    );
+    session::atomic_write(&receiving.store(), earlier.as_bytes(), ErrorLayer::Replay).unwrap();
+    let error = receiving.accept(&response, NOW).unwrap_err();
+    assert_eq!(kind(&error), (ErrorCode::Replay, ErrorLayer::Replay));
+}
+
 #[test]
 #[trace("FR-002-AC-4")]
 fn pruning_keeps_the_high_water_and_never_evicts_a_live_nonce() {

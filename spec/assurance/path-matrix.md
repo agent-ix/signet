@@ -318,7 +318,7 @@ Grading vectors GV and policy vectors PV are listed in the [golden vectors](gold
 | ID | Path | After | Error | Disk | Way out | Guard | Criterion | Env |
 |---|---|---|---|---|---|---|---|---|
 | PM-320 | + approval request creates one request | waiting | - | outbox record | wait | - | FR-028-AC-1 | U |
-| PM-321 | - no usable approver, long lifetime or 4 waiting | none | invalid/request, policy/policy or oversized/request | nothing | name an approver, or wait | - | FR-028-AC-5, FR-028-AC-7 | U |
+| PM-321 | - no usable approver, long lifetime or 4 waiting | none | invalid/request, policy/policy or policy/session | nothing | name an approver, or wait | - | FR-028-AC-5, FR-028-AC-7 | U |
 | PM-322 | + outbox.store | answered | - | outbox record | wait verifies | StoreGuard | FR-027-AC-2 | U |
 | PM-323 | - answer for another, closed or altered request | unchanged | - | nothing | none | StoreGuard | FR-028-AC-3 | U |
 | PM-324 | - outbox.refuse | waiting | - | outbox record names the refusal | wait for another answer | RefuseGuard | FR-028-AC-3 | U |
