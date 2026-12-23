@@ -77,6 +77,26 @@ fn local_keygens() -> Vec<PathBuf> {
     found
 }
 
+/// A tool that answers nothing, beside the host's own `ssh`. `/usr/bin/false`
+/// may be a link into a directory that has none.
+fn silent_tool(directory: &Path) -> OpenSsh {
+    let path = directory.join("ssh-keygen");
+    // A child writes the file: a descriptor open for writing here could be
+    // inherited by another test's child, and the file would be busy.
+    let written = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\nexit 1\\n' > \"$1\" && chmod 700 \"$1\"",
+            "sh",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    std::os::unix::fs::symlink("/usr/bin/ssh", directory.join("ssh")).unwrap();
+    OpenSsh::new(&path).unwrap()
+}
+
 /// The types the prerequisite report names, with the algorithm each tool lists.
 const REPORTED: [(KeyType, &str); 5] = [
     (KeyType::Ed25519Sk, "sk-ssh-ed25519@openssh.com"),
@@ -132,7 +152,8 @@ fn the_setup_report_agrees_with_each_local_tool() {
         compared += 1;
     }
     assert!(compared > 0, "no ssh-keygen with a sibling ssh");
-    let silent = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let silent = silent_tool(directory.path());
     let report = workflow::setup(&silent).unwrap();
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["software"]["capability"], "undetermined");
@@ -245,7 +266,8 @@ fn the_signing_preflight_refuses_an_unavailable_capability_and_changes_nothing()
     let id = session.record().session_id;
     let path = session.directory().join("session.json");
     // A tool that answers nothing, with the same sibling ssh and so version.
-    let incapable = OpenSsh::new(Path::new("/usr/bin/false")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let incapable = silent_tool(directory.path());
     let mut record = session.record().clone();
     record.provenance.keygen = incapable.path().to_owned();
     drop(session);
