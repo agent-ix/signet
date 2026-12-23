@@ -288,7 +288,13 @@ fn grading_vectors_gv_01_to_16_and_23() {
 }
 
 #[test]
-#[trace("FR-016-AC-5", "FR-016-AC-7", "FR-016-AC-8", "FR-017-AC-7")]
+#[trace(
+    "FR-029-AC-4",
+    "FR-016-AC-5",
+    "FR-016-AC-7",
+    "FR-016-AC-8",
+    "FR-017-AC-7"
+)]
 fn grading_vectors_gv_17_18_20_21_22_and_26() {
     let cut_over = |default_rule: Value| -> VerifierPolicy {
         serde_json::from_value(
@@ -352,6 +358,12 @@ fn grading_vectors_gv_17_18_20_21_22_and_26() {
         (
             "GV-22",
             PurposeKind::CliApproval,
+            RuleName::Purpose(PurposeKind::CliApproval),
+            Grade::PostQuantumMissing,
+        ),
+        (
+            "a denial takes the approval's rule",
+            PurposeKind::CliDenial,
             RuleName::Purpose(PurposeKind::CliApproval),
             Grade::PostQuantumMissing,
         ),

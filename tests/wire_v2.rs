@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ix_signet::enrollment::{
     EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicEnrollment, PublicKey,
 };
+use ix_signet::grading::PurposeKind;
 use ix_signet::identity::{IdentityPolicy, IdentitySnapshot};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode};
 use ix_signet::openssh::{AuthenticatorClass, OpenSsh};
@@ -80,7 +81,8 @@ const INVALID_REQUEST: (ErrorCode, ErrorLayer) = (ErrorCode::Invalid, ErrorLayer
 )]
 fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
     let vectors = vectors();
-    assert_eq!(vectors.statements.len(), 6);
+    assert_eq!(vectors.statements.len(), 7);
+    let mut kinds = BTreeSet::new();
     let mut namespaces = BTreeSet::new();
     for vector in &vectors.statements {
         let statement = statement_of(&vector.statement);
@@ -119,9 +121,15 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
             assert_eq!(Request::decode(&signed).unwrap(), request);
         }
         assert!(vector.summary.len() <= 64);
-        let namespace = statement.fields().purpose.namespace();
+        let purpose = &statement.fields().purpose;
+        assert!(kinds.insert(purpose.kind().as_str()));
+        let namespace = purpose.namespace();
         assert!(namespace.ends_with(".v2") && statement::NAMESPACES.contains(&namespace));
-        assert!(namespaces.insert(namespace));
+        // A denial shares the namespace of the approval it refuses.
+        assert_eq!(
+            namespaces.insert(namespace),
+            purpose.kind() != PurposeKind::CliDenial
+        );
     }
     assert_eq!(namespaces.len(), 6);
     assert_eq!(
@@ -138,6 +146,91 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
         ]
     );
     assert!(!namespaces.contains("engineering-assurance-second-signature"));
+}
+
+/// The denial of the second vector is the last one, byte for byte.
+#[test]
+#[trace("FR-029-AC-1")]
+fn a_denial_is_derived_from_the_exact_approval_request() {
+    let vectors = vectors();
+    let approval = Request::decode(vectors.statements[1].request_full.as_bytes()).unwrap();
+    let denial = approval.denial().unwrap();
+    let expected = &vectors.statements[6];
+    assert_eq!(expected.id, "sv2-007");
+    assert_eq!(
+        denial.signing_bytes().unwrap(),
+        expected.request_full.as_bytes()
+    );
+    assert!(denial.statement().fields().purpose.single_use());
+
+    // The other rendering of the same statement is another Request.
+    let summary = Request::decode(vectors.statements[1].request_summary.as_bytes()).unwrap();
+    assert_ne!(summary.denial().unwrap(), denial);
+    let mut changed = fields(1);
+    changed.audience = "elsewhere".into();
+    let changed = Request::new(Statement::try_from(changed).unwrap(), Profile::FullV2).unwrap();
+    assert_ne!(
+        changed
+            .denial()
+            .unwrap()
+            .statement()
+            .fields()
+            .subject_digest,
+        denial.statement().fields().subject_digest
+    );
+
+    for vector in vectors.statements.iter().filter(|v| v.id != "sv2-002") {
+        let request = Request::decode(vector.request_full.as_bytes()).unwrap();
+        assert_eq!(
+            kind(&request.denial().unwrap_err()),
+            INVALID_REQUEST,
+            "{}",
+            vector.id
+        );
+    }
+}
+
+/// The strict purpose type of a consumer built before denials existed.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(dead_code)]
+enum EarlierPurpose {
+    EaApproval {
+        repository: String,
+        record_id: String,
+    },
+    ManualAttestation {
+        criterion: String,
+        record_id: String,
+    },
+    RelayInstruction {
+        destination: String,
+        instruction: String,
+    },
+    CliApproval {
+        command: String,
+        working_directory: String,
+    },
+    Release {
+        tag: String,
+        manifest_digest: String,
+        subjects: Value,
+    },
+    Package {
+        bundle: String,
+        manifest_digest: String,
+        subjects: Value,
+    },
+}
+
+#[test]
+#[trace("FR-029-AC-6")]
+fn an_earlier_consumer_refuses_a_denial_it_does_not_know() {
+    for vector in vectors().statements {
+        let purpose: Result<EarlierPurpose, _> =
+            serde_json::from_value(vector.statement["purpose"].clone());
+        assert_eq!(purpose.is_ok(), vector.id != "sv2-007", "{}", vector.id);
+    }
 }
 
 #[test]

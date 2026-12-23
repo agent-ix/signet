@@ -126,6 +126,7 @@ pub(crate) fn check_purpose(payload: &str, purpose: &Purpose, audience: &str) ->
         Purpose::ManualAttestation { .. }
         | Purpose::RelayInstruction { .. }
         | Purpose::CliApproval { .. }
+        | Purpose::CliDenial { .. }
         | Purpose::Package { .. } => false,
     };
     if !compatible {

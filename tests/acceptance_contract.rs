@@ -12,12 +12,14 @@ use std::time::Duration;
 
 use common::Fixture;
 use ix_signet::acceptance::{
-    self, accept, reevaluate, reevaluate_with, AcceptanceState, AcceptanceStep, AcceptanceVerdict,
-    ExpectedContext, PolicySources, ReceiverClock, SelectedPolicy, SignatureInput,
-    SignatureProvider,
+    self, accept, accept_expected, reevaluate, reevaluate_with, AcceptanceState, AcceptanceStep,
+    AcceptanceVerdict, ExpectedContext, PolicySources, ReceiverClock, SelectedPolicy,
+    SignatureInput, SignatureProvider,
 };
 use ix_signet::enrollment::{PublicEnrollment, PublicKey};
-use ix_signet::grading::{Grade, PolicySource, ProviderObservation, RuleName, VerifierPolicy};
+use ix_signet::grading::{
+    Grade, PolicySource, ProviderObservation, PurposeKind, RuleName, VerifierPolicy,
+};
 use ix_signet::identity::{LocalPolicy, ReceiverEnrollment};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode, Tier};
 use ix_signet::openssh::Flags;
@@ -1515,4 +1517,173 @@ fn the_evidence_export_carries_the_verdict_and_its_applied_policy() {
     let text = json.to_string();
     let handle = fixture.enrollment.primary().handle.display().to_string();
     assert!(!text.contains(&handle) && !text.contains("check_stderr"));
+}
+
+/// What the requester of `request` expects of an answer of `purpose`.
+fn expecting(request: &Request, purpose: PurposeKind) -> ExpectedContext<'_> {
+    ExpectedContext {
+        purpose,
+        audience: "local",
+        subject_digest: &request.statement().fields().subject_digest,
+    }
+}
+impl Receiving {
+    /// The denial of this fixture's request, signed by the same key.
+    fn denied(&self) -> Response {
+        let request = self.response.request().denial().unwrap();
+        let signature = sign(
+            &self.fixture,
+            &self.fixture.enrollment.primary().handle,
+            &request,
+            request.statement().fields().purpose.namespace(),
+        );
+        Response::new(request, vec![primary_entry(signature)]).unwrap()
+    }
+    fn accept_as(
+        &self,
+        response: &Response,
+        purpose: PurposeKind,
+    ) -> ix_signet::Result<AcceptanceVerdict> {
+        accept_expected(
+            response,
+            &self.receiver,
+            &self.policy,
+            expecting(response.request(), purpose),
+            &At(NOW),
+            &self.fixture.tool,
+            &self.replay,
+        )
+    }
+}
+const NOT_AN_APPROVAL: (ErrorCode, ErrorLayer) = (ErrorCode::Policy, ErrorLayer::Request);
+
+#[test]
+#[trace("FR-029-AC-2", "FR-001-AC-3")]
+fn a_signed_denial_is_never_taken_for_an_approval() {
+    let receiving = Receiving::new();
+    let denied = receiving.denied();
+    // Any run of this tool would fail with another code.
+    let no_tool = OpenSsh::new(Path::new("/bin/false")).unwrap();
+    let accepted = accept(
+        &denied,
+        &receiving.receiver,
+        &receiving.policy,
+        "local",
+        &At(NOW),
+        &no_tool,
+        &receiving.replay,
+    );
+    assert_eq!(kind(&accepted.unwrap_err()), NOT_AN_APPROVAL);
+    let again = reevaluate(
+        &denied,
+        &receiving.receiver,
+        &receiving.policy,
+        "local",
+        &At(NOW),
+        &no_tool,
+    );
+    assert_eq!(kind(&again.unwrap_err()), NOT_AN_APPROVAL);
+
+    // Expected as the other kind, each refuses before a nonce is consumed.
+    for (response, purpose) in [
+        (&denied, PurposeKind::CliApproval),
+        (&receiving.response, PurposeKind::CliDenial),
+    ] {
+        let refused = receiving.accept_as(response, purpose).unwrap_err();
+        assert_eq!(kind(&refused), NOT_AN_APPROVAL);
+    }
+    assert!(!receiving.store().exists());
+
+    // The shared namespace does not let one signature serve the other.
+    let swapped = Response::new(
+        receiving.response.request().clone(),
+        denied.signatures().to_vec(),
+    )
+    .unwrap();
+    let verdict = receiving
+        .accept_as(&swapped, PurposeKind::CliApproval)
+        .unwrap();
+    assert_eq!(verdict.grade(), Grade::InvalidSignature);
+    assert!(!verdict.accepted());
+
+    assert!(receiving
+        .accept_as(&denied, PurposeKind::CliDenial)
+        .unwrap()
+        .accepted());
+}
+
+#[test]
+#[trace("FR-029-AC-2", "FR-008-AC-2")]
+fn the_evidence_export_refuses_a_signed_denial() {
+    let fixture = Fixture::new();
+    let approval = Request::new(fixture.live(), Profile::FullV2).unwrap();
+    let mut session = workflow::import_request(
+        &fixture.root,
+        &fixture.tool,
+        &fixture.policy,
+        approval.denial().unwrap(),
+    )
+    .unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let id = session.record().session_id;
+    drop(session);
+    let session = session::SessionView::read(&fixture.root, id).unwrap();
+    workflow::response(&session).unwrap();
+    let refused = workflow::export(
+        &session,
+        &fixture.tool,
+        &fixture.policy,
+        &SelectedPolicy::built_in().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(kind(&refused), NOT_AN_APPROVAL);
+}
+
+#[test]
+#[trace("FR-029-AC-3", "FR-002-AC-2")]
+fn an_approval_and_its_denial_share_one_nonce() {
+    for denial_first in [false, true] {
+        let receiving = Receiving::new();
+        let denied = receiving.denied();
+        let mut answers = [
+            (&receiving.response, PurposeKind::CliApproval),
+            (&denied, PurposeKind::CliDenial),
+        ];
+        if denial_first {
+            answers.reverse();
+        }
+        let [first, second] = answers;
+        assert!(receiving.accept_as(first.0, first.1).unwrap().accepted());
+        assert_eq!(
+            kind(&receiving.accept_as(second.0, second.1).unwrap_err()),
+            (ErrorCode::Replay, ErrorLayer::Replay)
+        );
+    }
+    // Both at once: exactly one of them is accepted.
+    let receiving = Receiving::new();
+    let denied = receiving.denied();
+    let (receiver, policy) = (&receiving.receiver, &receiving.policy);
+    let (tool, replay) = (&receiving.fixture.tool, &receiving.replay);
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = [
+            (&receiving.response, PurposeKind::CliApproval),
+            (&denied, PurposeKind::CliDenial),
+        ]
+        .into_iter()
+        .map(|(response, purpose)| {
+            scope.spawn(move || {
+                let expected = expecting(response.request(), purpose);
+                accept_expected(response, receiver, policy, expected, &At(NOW), tool, replay)
+                    .map(|verdict| verdict.accepted())
+                    .map_err(|error| kind(&error))
+            })
+        })
+        .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    assert_eq!(outcomes.iter().filter(|o| **o == Ok(true)).count(), 1);
+    assert!(outcomes.contains(&Err((ErrorCode::Replay, ErrorLayer::Replay))));
 }
