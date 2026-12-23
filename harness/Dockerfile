@@ -5,7 +5,7 @@
 # `make fido-harness` from the repository root; it is never published.
 
 ARG SIGNET_REGISTRATION_PROVIDER=registration-provider-real
-FROM rust:1.98.1-bookworm AS base
+FROM rust:1.100.0-bookworm AS base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libfido2-dev libcbor-dev libssl-dev zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
