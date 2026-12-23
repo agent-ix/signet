@@ -570,6 +570,11 @@ fn timestamp_bounds_distinguish_policy_refusal_from_unverified_evidence() {
         assert_ne!(code, 0);
         assert!(verdict.is_none());
         assert_eq!(named(&diagnostic), pair("invalid", "policy"));
+        assert_eq!(
+            diagnostic.unwrap()["message"],
+            "timestamp trust root must be bounded Sigstore trusted-root JSON with valid TSA \
+             certificates"
+        );
     }
 }
 

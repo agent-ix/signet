@@ -12,12 +12,14 @@ use std::time::Duration;
 
 use common::Fixture;
 use ix_signet::acceptance::{
-    self, AcceptanceState, AcceptanceStep, AcceptanceVerdict, ExpectedContext, PolicySources,
-    ReceiverClock, SelectedPolicy, SignatureInput, SignatureProvider, accept, reevaluate,
-    reevaluate_with,
+    self, accept, accept_expected, reevaluate, reevaluate_with, AcceptanceState, AcceptanceStep,
+    AcceptanceVerdict, ExpectedContext, PolicySources, ReceiverClock, SelectedPolicy,
+    SignatureInput, SignatureProvider,
 };
 use ix_signet::enrollment::{PublicEnrollment, PublicKey};
-use ix_signet::grading::{Grade, PolicySource, ProviderObservation, RuleName, VerifierPolicy};
+use ix_signet::grading::{
+    Grade, PolicySource, ProviderObservation, PurposeKind, RuleName, VerifierPolicy,
+};
 use ix_signet::identity::{LocalPolicy, ReceiverEnrollment};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode, Tier};
 use ix_signet::openssh::Flags;
@@ -26,7 +28,7 @@ use ix_signet::replay::{self, NonceState, NonceStep, ReplayStore};
 use ix_signet::statement::{
     Profile, Request, Response, SignatureEntry, Statement, StatementFields,
 };
-use ix_signet::{Error, ErrorCode, ErrorLayer, Machine, session, workflow};
+use ix_signet::{session, workflow, Error, ErrorCode, ErrorLayer, Machine};
 use ix_trace_rs::trace;
 
 /// The verdict file of the golden vectors: built-in policy digest and PD-01.
@@ -423,12 +425,10 @@ fn in_process_provider_reuses_signet_grading_without_accepting_or_launching_a_to
 #[trace("FR-020-AC-5")]
 fn in_process_provider_re_evaluation_leaves_existing_replay_bytes_unchanged() {
     let receiving = Receiving::new();
-    assert!(
-        receiving
-            .accept(&receiving.response, NOW)
-            .unwrap()
-            .accepted()
-    );
+    assert!(receiving
+        .accept(&receiving.response, NOW)
+        .unwrap()
+        .accepted());
     let store_bytes = std::fs::read(receiving.store()).unwrap();
     let fields = receiving.response.request().statement().fields();
     let context = ExpectedContext {
@@ -489,17 +489,15 @@ fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
         subject_digest: &fields.subject_digest,
     };
     let unsupported = UnsupportedProvider(Cell::new(0));
-    assert!(
-        reevaluate_with(
-            &complete,
-            &receiver,
-            &policy,
-            context,
-            &At(NOW),
-            &unsupported,
-        )
-        .is_err()
-    );
+    assert!(reevaluate_with(
+        &complete,
+        &receiver,
+        &policy,
+        context,
+        &At(NOW),
+        &unsupported,
+    )
+    .is_err());
     assert_eq!(unsupported.0.get(), 0);
     let provider = AcceptingProvider::default();
     let complete_verdict =
@@ -532,12 +530,10 @@ fn in_process_provider_preserves_dual_role_order_and_missing_companion_grade() {
     );
     assert!(!incomplete_verdict.signatures()[0].present);
     assert!(incomplete_verdict.signatures()[1].present);
-    assert!(
-        provider
-            .supported
-            .borrow()
-            .contains(&KeyType::Mldsa44Ed25519)
-    );
+    assert!(provider
+        .supported
+        .borrow()
+        .contains(&KeyType::Mldsa44Ed25519));
 }
 
 #[test]
@@ -692,17 +688,15 @@ fn in_process_provider_refuses_bad_observations_roles_and_late_unsupported_type(
             flags: Flags { raw: Some(1) },
         },
     };
-    assert!(
-        reevaluate_with(
-            &dual_response,
-            &dual_receiver,
-            &policy,
-            dual_context,
-            &At(NOW),
-            &later_unsupported,
-        )
-        .is_err()
-    );
+    assert!(reevaluate_with(
+        &dual_response,
+        &dual_receiver,
+        &policy,
+        dual_context,
+        &At(NOW),
+        &later_unsupported,
+    )
+    .is_err());
     assert_eq!(
         *later_unsupported.supported.borrow(),
         vec![KeyType::Mldsa44Ed25519, KeyType::Ed25519Sk]
@@ -759,17 +753,15 @@ fn in_process_provider_refuses_bad_observations_roles_and_late_unsupported_type(
                 flags: Flags::default(),
             },
         };
-        assert!(
-            reevaluate_with(
-                malformed,
-                malformed_receiver,
-                &policy,
-                dual_context,
-                &At(NOW),
-                &provider,
-            )
-            .is_err()
-        );
+        assert!(reevaluate_with(
+            malformed,
+            malformed_receiver,
+            &policy,
+            dual_context,
+            &At(NOW),
+            &provider,
+        )
+        .is_err());
         assert!(provider.supported.borrow().is_empty());
         assert_eq!(provider.observed.get(), 0);
     }
@@ -1099,14 +1091,12 @@ fn a_set_that_is_not_approved_names_its_grade_code_and_consumes_nothing() {
     // Enrolled ed25519, observed ecdsa. A line naming another type than the
     // enrolled one no longer reads as a policy at all.
     let ecdsa = fixture.directory.path().join("ecdsa");
-    assert!(
-        std::process::Command::new("/usr/bin/ssh-keygen")
-            .args(["-q", "-t", "ecdsa", "-N", "", "-C", "test", "-f"])
-            .arg(&ecdsa)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ecdsa", "-N", "", "-C", "test", "-f"])
+        .arg(&ecdsa)
+        .status()
+        .unwrap()
+        .success());
     let signature = sign(
         fixture,
         &ecdsa,
@@ -1159,12 +1149,10 @@ fn a_key_below_the_rule_is_refused_as_an_algorithm_error() {
 #[trace("FR-017-AC-6", "FR-017-AC-7", "FR-002-AC-3")]
 fn an_accepted_response_is_regraded_under_todays_rule_without_touching_replay() {
     let receiving = Receiving::new();
-    assert!(
-        receiving
-            .accept(&receiving.response, NOW)
-            .unwrap()
-            .accepted()
-    );
+    assert!(receiving
+        .accept(&receiving.response, NOW)
+        .unwrap()
+        .accepted());
     let stored = std::fs::read(receiving.store()).unwrap();
     // GV-19 and GV-20: long after the window closed, and under stricter rules.
     for (policy, grade) in [
@@ -1305,12 +1293,10 @@ fn verification_never_asks_for_a_fido_provider() {
     // The software signature is observed and graded, not refused as unavailable.
     let verdict = receiving.again(&security_key, &receiving.policy, NOW);
     assert_eq!(verdict.grade(), Grade::KeyTypeMismatch);
-    assert!(
-        receiving
-            .accept(&receiving.response, NOW)
-            .unwrap()
-            .accepted()
-    );
+    assert!(receiving
+        .accept(&receiving.response, NOW)
+        .unwrap()
+        .accepted());
 }
 
 #[test]
@@ -1433,6 +1419,35 @@ fn stored(receiving: &Receiving) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(receiving.store()).unwrap()).unwrap()
 }
 
+/// A store outlives the program that wrote it. Another spelling of the key
+/// would let an answer that was already accepted count again.
+#[test]
+#[trace("FR-002-AC-2", "FR-001-AC-2")]
+fn a_stored_nonce_key_keeps_its_exact_bytes() {
+    const KEY_BYTES: &str =
+        r#"["signet.cli-approval.v2","local","operator","6f1c2b7e-0d4a-4c39-9a51-3e8d7b20c4f6"]"#;
+    const KEY: &str = "sha256:7bb1d61b8817acb4e8312e931928a11231bcef324f8f28db3e382458ff88f29d";
+    assert_eq!(ix_signet::statement::digest(KEY_BYTES.as_bytes()), KEY);
+
+    let receiving = Receiving::new();
+    let response = receiving.signed(
+        StatementFields {
+            nonce: Some("6f1c2b7e-0d4a-4c39-9a51-3e8d7b20c4f6".into()),
+            ..receiving.fixture.fields()
+        },
+        None,
+    );
+    assert!(receiving.accept(&response, NOW).unwrap().accepted());
+    assert_eq!(stored(&receiving)["entries"][0]["key"], KEY);
+
+    let earlier = format!(
+        r#"{{"version":1,"high_water":100,"entries":[{{"key":"{KEY}","expires_at":200}}]}}"#
+    );
+    session::atomic_write(&receiving.store(), earlier.as_bytes(), ErrorLayer::Replay).unwrap();
+    let error = receiving.accept(&response, NOW).unwrap_err();
+    assert_eq!(kind(&error), (ErrorCode::Replay, ErrorLayer::Replay));
+}
+
 #[test]
 #[trace("FR-002-AC-4")]
 fn pruning_keeps_the_high_water_and_never_evicts_a_live_nonce() {
@@ -1531,4 +1546,173 @@ fn the_evidence_export_carries_the_verdict_and_its_applied_policy() {
     let text = json.to_string();
     let handle = fixture.enrollment.primary().handle.display().to_string();
     assert!(!text.contains(&handle) && !text.contains("check_stderr"));
+}
+
+/// What the requester of `request` expects of an answer of `purpose`.
+fn expecting(request: &Request, purpose: PurposeKind) -> ExpectedContext<'_> {
+    ExpectedContext {
+        purpose,
+        audience: "local",
+        subject_digest: &request.statement().fields().subject_digest,
+    }
+}
+impl Receiving {
+    /// The denial of this fixture's request, signed by the same key.
+    fn denied(&self) -> Response {
+        let request = self.response.request().denial().unwrap();
+        let signature = sign(
+            &self.fixture,
+            &self.fixture.enrollment.primary().handle,
+            &request,
+            request.statement().fields().purpose.namespace(),
+        );
+        Response::new(request, vec![primary_entry(signature)]).unwrap()
+    }
+    fn accept_as(
+        &self,
+        response: &Response,
+        purpose: PurposeKind,
+    ) -> ix_signet::Result<AcceptanceVerdict> {
+        accept_expected(
+            response,
+            &self.receiver,
+            &self.policy,
+            expecting(response.request(), purpose),
+            &At(NOW),
+            &self.fixture.tool,
+            &self.replay,
+        )
+    }
+}
+const NOT_AN_APPROVAL: (ErrorCode, ErrorLayer) = (ErrorCode::Policy, ErrorLayer::Request);
+
+#[test]
+#[trace("FR-029-AC-2", "FR-001-AC-3")]
+fn a_signed_denial_is_never_taken_for_an_approval() {
+    let receiving = Receiving::new();
+    let denied = receiving.denied();
+    // Any run of this tool would fail with another code.
+    let no_tool = OpenSsh::new(Path::new("/bin/false")).unwrap();
+    let accepted = accept(
+        &denied,
+        &receiving.receiver,
+        &receiving.policy,
+        "local",
+        &At(NOW),
+        &no_tool,
+        &receiving.replay,
+    );
+    assert_eq!(kind(&accepted.unwrap_err()), NOT_AN_APPROVAL);
+    let again = reevaluate(
+        &denied,
+        &receiving.receiver,
+        &receiving.policy,
+        "local",
+        &At(NOW),
+        &no_tool,
+    );
+    assert_eq!(kind(&again.unwrap_err()), NOT_AN_APPROVAL);
+
+    // Expected as the other kind, each refuses before a nonce is consumed.
+    for (response, purpose) in [
+        (&denied, PurposeKind::CliApproval),
+        (&receiving.response, PurposeKind::CliDenial),
+    ] {
+        let refused = receiving.accept_as(response, purpose).unwrap_err();
+        assert_eq!(kind(&refused), NOT_AN_APPROVAL);
+    }
+    assert!(!receiving.store().exists());
+
+    // The shared namespace does not let one signature serve the other.
+    let swapped = Response::new(
+        receiving.response.request().clone(),
+        denied.signatures().to_vec(),
+    )
+    .unwrap();
+    let verdict = receiving
+        .accept_as(&swapped, PurposeKind::CliApproval)
+        .unwrap();
+    assert_eq!(verdict.grade(), Grade::InvalidSignature);
+    assert!(!verdict.accepted());
+
+    assert!(receiving
+        .accept_as(&denied, PurposeKind::CliDenial)
+        .unwrap()
+        .accepted());
+}
+
+#[test]
+#[trace("FR-029-AC-2", "FR-008-AC-2")]
+fn the_evidence_export_refuses_a_signed_denial() {
+    let fixture = Fixture::new();
+    let approval = Request::new(fixture.live(), Profile::FullV2).unwrap();
+    let mut session = workflow::import_request(
+        &fixture.root,
+        &fixture.tool,
+        &fixture.policy,
+        approval.denial().unwrap(),
+    )
+    .unwrap();
+    fixture.sign_session(&mut session).unwrap();
+    let id = session.record().session_id;
+    drop(session);
+    let session = session::SessionView::read(&fixture.root, id).unwrap();
+    workflow::response(&session).unwrap();
+    let refused = workflow::export(
+        &session,
+        &fixture.tool,
+        &fixture.policy,
+        &SelectedPolicy::built_in().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(kind(&refused), NOT_AN_APPROVAL);
+}
+
+#[test]
+#[trace("FR-029-AC-3", "FR-002-AC-2")]
+fn an_approval_and_its_denial_share_one_nonce() {
+    for denial_first in [false, true] {
+        let receiving = Receiving::new();
+        let denied = receiving.denied();
+        let mut answers = [
+            (&receiving.response, PurposeKind::CliApproval),
+            (&denied, PurposeKind::CliDenial),
+        ];
+        if denial_first {
+            answers.reverse();
+        }
+        let [first, second] = answers;
+        assert!(receiving.accept_as(first.0, first.1).unwrap().accepted());
+        assert_eq!(
+            kind(&receiving.accept_as(second.0, second.1).unwrap_err()),
+            (ErrorCode::Replay, ErrorLayer::Replay)
+        );
+    }
+    // Both at once: exactly one of them is accepted.
+    let receiving = Receiving::new();
+    let denied = receiving.denied();
+    let (receiver, policy) = (&receiving.receiver, &receiving.policy);
+    let (tool, replay) = (&receiving.fixture.tool, &receiving.replay);
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = [
+            (&receiving.response, PurposeKind::CliApproval),
+            (&denied, PurposeKind::CliDenial),
+        ]
+        .into_iter()
+        .map(|(response, purpose)| {
+            scope.spawn(move || {
+                let expected = expecting(response.request(), purpose);
+                accept_expected(response, receiver, policy, expected, &At(NOW), tool, replay)
+                    .map(|verdict| verdict.accepted())
+                    .map_err(|error| kind(&error))
+            })
+        })
+        .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    assert_eq!(outcomes.iter().filter(|o| **o == Ok(true)).count(), 1);
+    assert!(outcomes.contains(&Err((ErrorCode::Replay, ErrorLayer::Replay))));
 }

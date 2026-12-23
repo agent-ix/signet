@@ -9,6 +9,8 @@
 !spec/assurance/golden-vectors-v2.json
 !spec/objects
 !harness
+!schemas
+!docs/approval-routing.md
 !helpers/macos/bridge
 !helpers/linux
 !helpers/windows/Cargo.toml

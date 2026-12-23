@@ -34,6 +34,7 @@ struct GitTagPurposeProof {
     protocol: String,
     response: Response,
 }
+statement::canonical_records!(GitTagPurposeProof);
 
 fn invalid(message: &str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorLayer::Request, message)
@@ -126,6 +127,7 @@ pub(crate) fn check_purpose(payload: &str, purpose: &Purpose, audience: &str) ->
         Purpose::ManualAttestation { .. }
         | Purpose::RelayInstruction { .. }
         | Purpose::CliApproval { .. }
+        | Purpose::CliDenial { .. }
         | Purpose::Package { .. } => false,
     };
     if !compatible {

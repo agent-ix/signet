@@ -613,6 +613,14 @@ pub(super) fn request_summary(statement: &Statement) -> Vec<Section> {
             field("Command", command),
             field("Directory", working_directory),
         ),
+        Purpose::CliDenial {
+            command,
+            working_directory,
+        } => (
+            "Denial of a CLI command",
+            field("Command", command),
+            field("Directory", working_directory),
+        ),
         Purpose::RelayInstruction {
             destination,
             instruction,

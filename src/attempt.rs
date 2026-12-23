@@ -3,7 +3,7 @@
 
 //! The one interactive generation or signing child: its terminal, its stderr
 //! relay and failure class, its wait limit and its end.
-use std::io::{ErrorKind, IsTerminal, Read, Write};
+use std::io::{ErrorKind, IsTerminal, Read, Seek, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -357,6 +357,92 @@ fn forward(mut pipe: impl Read, mut relay: impl Write, class: &Mutex<Classifier>
     }
 }
 
+/// What bounds a noninteractive child.
+pub(crate) struct Bounds<'a> {
+    /// Most bytes of stdout, and of stderr.
+    pub(crate) output: u64,
+    /// Whether a child started at this instant has run too long.
+    pub(crate) expired: &'a dyn Fn(Instant) -> bool,
+    /// Give the child its own process group and end the whole group with it.
+    /// It then neither reads the terminal nor receives its interrupt.
+    pub(crate) group: bool,
+}
+/// Run one noninteractive child to its end and return its exit code and output.
+/// Every other end stops and reaps it.
+#[implements(
+    "FR-003-AC-5",
+    "FR-011-AC-5",
+    "FR-018-AC-5",
+    "NFR-001-AC-3",
+    "FR-027-AC-3"
+)]
+pub(crate) fn capture(
+    mut command: Command,
+    bounds: Bounds<'_>,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    let refused = |code, message| Error::new(code, ErrorLayer::Tool, message);
+    if (bounds.expired)(Instant::now()) {
+        return Err(refused(
+            ErrorCode::Timeout,
+            "the operation deadline expired before the command started",
+        ));
+    }
+    let storage = Error::io_at(ErrorLayer::Tool);
+    let mut stdout = tempfile::tempfile().map_err(&storage)?;
+    let mut stderr = tempfile::tempfile().map_err(&storage)?;
+    command
+        .stdout(stdout.try_clone().map_err(&storage)?)
+        .stderr(stderr.try_clone().map_err(&storage)?);
+    let oversized = || -> Result<bool> {
+        Ok(stdout.metadata().map_err(&storage)?.len() > bounds.output
+            || stderr.metadata().map_err(&storage)?.len() > bounds.output)
+    };
+    #[cfg(unix)]
+    if bounds.group {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    #[cfg(windows)]
+    let (child, _job) = signet_win32::console::spawn(&mut command).map_err(&storage)?;
+    #[cfg(not(windows))]
+    let child = command
+        .spawn()
+        .map_err(|_| refused(ErrorCode::Unavailable, "the command could not start"))?;
+    let _group = platform::Group::of(&child, bounds.group);
+    let mut child = Guarded(child);
+    let started = Instant::now();
+    let status = loop {
+        if oversized()? {
+            return Err(refused(
+                ErrorCode::Oversized,
+                "the command exceeded its output bound",
+            ));
+        }
+        if (bounds.expired)(started) {
+            return Err(refused(
+                ErrorCode::Timeout,
+                "the command exceeded its time limit",
+            ));
+        }
+        if let Some(status) = child.0.try_wait().map_err(&storage)? {
+            break status;
+        }
+        std::thread::sleep(POLL);
+    };
+    if oversized()? {
+        return Err(refused(
+            ErrorCode::Oversized,
+            "the command exceeded its output bound",
+        ));
+    }
+    let read = |file: &mut std::fs::File| -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.rewind().map_err(&storage)?;
+        file.read_to_end(&mut bytes).map_err(&storage)?;
+        Ok(bytes)
+    };
+    Ok((status.code(), read(&mut stdout)?, read(&mut stderr)?))
+}
+
 /// Every path out kills what still runs and reaps it.
 struct Guarded(Child);
 impl Drop for Guarded {
@@ -374,7 +460,7 @@ mod platform {
     use std::os::unix::process::ExitStatusExt;
 
     use ix_trace_rs::implements;
-    use rustix::process::{kill_process, Pid, Signal};
+    use rustix::process::{kill_process, kill_process_group, Pid, Signal};
     use rustix::termios::{tcgetattr, tcsetattr, OptionalActions, Termios};
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -402,6 +488,29 @@ mod platform {
         if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
             // The process may already have ended.
             let _ = kill_process(pid, signal);
+        }
+    }
+
+    /// A child's own process group, ended when dropped.
+    pub(super) struct Group(Option<Pid>);
+    impl Group {
+        pub(super) fn of(child: &Child, own: bool) -> Self {
+            Self(
+                i32::try_from(child.id())
+                    .ok()
+                    .and_then(Pid::from_raw)
+                    .filter(|_| own),
+            )
+        }
+    }
+    impl Drop for Group {
+        #[implements("FR-027-AC-3")]
+        fn drop(&mut self) {
+            if let Some(group) = self.0 {
+                // The group usually ended with its leader. Its number stays
+                // taken while any member lives.
+                let _ = kill_process_group(group, Signal::KILL);
+            }
         }
     }
 
@@ -467,6 +576,13 @@ mod platform {
     }
     pub(super) fn signal_of(_: ExitStatus) -> Option<i32> {
         None
+    }
+    /// The job object of the child ends its descendants on Windows.
+    pub(super) struct Group;
+    impl Group {
+        pub(super) const fn of(_: &Child, _: bool) -> Self {
+            Self
+        }
     }
     pub(super) fn kill_tree(child: &mut Child) {
         let _ = child.kill();

@@ -150,3 +150,18 @@ fn every_policy_vector_refuses_with_its_defect() {
         Err(PolicyDefect::Oversized)
     );
 }
+
+#[test]
+#[trace("FR-029-AC-4", "FR-016-AC-2")]
+fn a_policy_file_cannot_give_a_denial_its_own_rule() {
+    let strict = rule(&["ed25519"], "classical_256", false);
+    let naming = |purpose: &str| {
+        json!({
+            "version": 1,
+            "default_rule": strict,
+            "purpose_rules": [{"purpose": purpose, "rule": strict}],
+        })
+    };
+    assert!(decode(&naming("cli_approval")).is_ok());
+    assert!(decode(&naming("cli_denial")).is_err());
+}

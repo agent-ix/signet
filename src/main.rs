@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ix_cli_kit::{
-    exit::Outcome,
+    exit::{caller_exit_code, Outcome},
     streams::{self, ColorChoice, Diagnostics, DiagnosticsFormat, Record},
 };
 use ix_signet::interrupt::SurviveInterrupt;
@@ -19,6 +19,10 @@ use ix_signet::{
     identity::{LocalPolicy, NativeImport},
     keys::{KeyType, SignerMode},
     openssh::{AuthenticatorClass, OpenSsh},
+    routing::{
+        inbox::{InboxReport, Source},
+        ApprovalResult, ExchangeReply,
+    },
     session::{self, OperatorAction, Session, SessionView},
     settings::{resolve, Overrides},
     statement::{Profile, Request, Response, Statement},
@@ -33,6 +37,8 @@ use ix_signet::{
 use ix_trace_rs::implements;
 use serde::Serialize;
 use uuid::Uuid;
+
+mod approval_cli;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
@@ -151,6 +157,16 @@ enum Commands {
     Trust {
         #[command(subcommand)]
         command: TrustCommand,
+    },
+    /// Ask a person on another device to approve one exact command.
+    Approval {
+        #[command(subcommand)]
+        command: approval_cli::ApprovalCommand,
+    },
+    /// Answer approval requests from your configured sources.
+    Inbox {
+        #[command(subcommand)]
+        command: approval_cli::InboxCommand,
     },
 }
 #[derive(clap::Args)]
@@ -286,17 +302,24 @@ enum Output {
     Evidence(Box<EvidenceExport>),
     PublicEnrollment(Box<PublicEnrollment>),
     Trust(TrustPreview),
+    Approval(Box<ApprovalResult>),
+    Exchange(Box<ExchangeReply>),
+    Sources(Vec<Source>),
+    Inbox(InboxReport),
 }
 /// A command's complete payload, with why it falls short when it does.
 struct Done {
     output: Output,
     shortfall: Option<Refusal>,
+    /// Exit code of a complete payload; only a wait for approval sets one.
+    status: u8,
 }
 impl From<Output> for Done {
     fn from(output: Output) -> Self {
         Self {
             output,
             shortfall: None,
+            status: 0,
         }
     }
 }
@@ -351,6 +374,16 @@ fn diagnose(
         },
         DiagnosticsFormat::Human => eprintln!("{human}"),
     }
+}
+fn diagnose_failure(format: DiagnosticsFormat, failure: Failure) {
+    let Failure { error, attempt } = failure;
+    diagnose(
+        format,
+        error.code.as_str(),
+        error.layer.as_str(),
+        &error.message,
+        attempt.map(|attempt| *attempt),
+    );
 }
 /// The refusal of the command line's own arguments.
 fn invalid(message: &'static str) -> Error {
@@ -454,6 +487,7 @@ fn execute_command(
     cli: &Cli,
     command: &Commands,
     settings: &Settings,
+    diagnostics: DiagnosticsFormat,
 ) -> std::result::Result<Done, Failure> {
     let root = settings.sessions();
     let policy = settings.policy();
@@ -532,7 +566,7 @@ fn execute_command(
             let reconciled = workflow::reconcile(&mut session, &settings.tool()?, &policy)?;
             Done {
                 shortfall: reconciled.shortfall(),
-                output: Output::Reconciled(Box::new(reconciled)),
+                ..Output::Reconciled(Box::new(reconciled)).into()
             }
         }
         Commands::Evidence {
@@ -556,6 +590,10 @@ fn execute_command(
             Output::Evidence(Box::new(evidence)).into()
         }
         Commands::Trust { command } => trust(settings, command)?.into(),
+        Commands::Approval { command } => approval_cli::approval(settings, diagnostics, command)?,
+        Commands::Inbox { command } => {
+            approval_cli::inbox(cli, settings, diagnostics, command)?.into()
+        }
     };
     Ok(done)
 }
@@ -578,13 +616,7 @@ fn receive(
         .as_deref()
         .zip(timestamp.timestamp_trusted_root.as_deref());
     let evidence = evidence
-        .map(|(proof, root)| {
-            TimestampTrust::read(root)
-                .map(|trust| (proof, trust))
-                .map_err(|error| {
-                    Error::new(ErrorCode::Invalid, ErrorLayer::Policy, error.to_string())
-                })
-        })
+        .map(|(proof, root)| TimestampTrust::read(root).map(|trust| (proof, trust)))
         .transpose()?;
     let bytes = read_request_file(path)?;
     let response = Response::decode(&bytes)?;
@@ -608,7 +640,7 @@ fn receive(
         });
     Ok(Done {
         shortfall,
-        output: Output::Verification(Box::new(VerificationOutput { verdict, timestamp })),
+        ..Output::Verification(Box::new(VerificationOutput { verdict, timestamp })).into()
     })
 }
 #[implements("FR-006-AC-1", "FR-014-AC-1", "FR-014-AC-5")]
@@ -723,16 +755,11 @@ fn main() -> std::process::ExitCode {
     };
     let diagnostics = format(cli.json);
     match run(&cli, diagnostics) {
-        Ok(outcome) => outcome.code().into(),
-        Err(Failure { error, attempt }) => {
-            diagnose(
-                diagnostics,
-                error.code.as_str(),
-                error.layer.as_str(),
-                &error.message,
-                attempt.map(|attempt| *attempt),
-            );
-            error.code.outcome().code().into()
+        Ok(code) => code,
+        Err(failure) => {
+            let outcome = failure.error.code.outcome();
+            diagnose_failure(diagnostics, failure);
+            outcome.code().into()
         }
     }
 }
@@ -746,7 +773,10 @@ fn format(json: bool) -> DiagnosticsFormat {
     Diagnostics::resolved(format, ColorChoice::Never).format
 }
 #[implements("FR-006-AC-1", "FR-006-AC-2", "FR-006-AC-10")]
-fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome, Failure> {
+fn run(
+    cli: &Cli,
+    diagnostics: DiagnosticsFormat,
+) -> std::result::Result<std::process::ExitCode, Failure> {
     let settings = settings(cli)?;
     let Some(command) = &cli.command else {
         if cli.json {
@@ -764,15 +794,15 @@ fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome
                 &settings.policy,
                 &settings.verifier,
             )?;
-            return Ok(Outcome::Ok);
+            return Ok(Outcome::Ok.code().into());
         }
         let mut help = Vec::new();
         let storage = Error::io_at(ErrorLayer::Output);
         Cli::command().write_help(&mut help).map_err(&storage)?;
         streams::write_primary_stdout(&help).map_err(&storage)?;
-        return Ok(Outcome::Ok);
+        return Ok(Outcome::Ok.code().into());
     };
-    let done = execute_command(cli, command, &settings)?;
+    let done = execute_command(cli, command, &settings, diagnostics)?;
     let text = ix_cli_kit::json::encode(&done.output, !cli.json)
         .map_err(|_| unencodable("result encoding failed"))?;
     streams::write_primary_stdout(format!("{text}\n").as_bytes())
@@ -786,9 +816,11 @@ fn run(cli: &Cli, diagnostics: DiagnosticsFormat) -> std::result::Result<Outcome
                 &refusal.message,
                 None,
             );
-            Ok(Outcome::Partial)
+            Ok(Outcome::Partial.code().into())
         }
-        None => Ok(Outcome::Ok),
+        None => {
+            Ok(caller_exit_code(done.status).unwrap_or_else(|_| Outcome::Internal.code().into()))
+        }
     }
 }
 

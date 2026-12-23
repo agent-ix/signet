@@ -88,6 +88,12 @@ impl EnrollmentPlan {
     pub const fn keys(&self) -> &KeyList<KeyChoice> {
         &self.keys
     }
+    /// Whether the primary key is still to be recorded, given the keys that are.
+    #[implements("FR-007-AC-29")]
+    pub fn awaits_primary(&self, recorded: &[PublicKey]) -> bool {
+        let primary = self.keys.primary().role();
+        !recorded.iter().any(|key| key.role == primary)
+    }
     /// What an operator is told before this plan is enrolled: each key's type
     /// and tier, and the limits of a platform P-256 primary.
     #[implements("FR-005-AC-17", "FR-018-AC-2")]

@@ -63,6 +63,11 @@ impl SurviveInterrupt {
         flag.store(false, Ordering::SeqCst);
         Ok(Self(flag))
     }
+    /// Whether an interrupt arrived since the first guard was taken.
+    #[implements("FR-028-AC-8")]
+    pub fn interrupted(&self) -> bool {
+        interrupted()
+    }
 }
 impl Drop for SurviveInterrupt {
     fn drop(&mut self) {

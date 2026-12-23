@@ -251,6 +251,14 @@ pub struct Error {
     /// Optional safe machine context.
     pub context: BTreeMap<String, String>,
 }
+#[cfg(feature = "timestamp")]
+impl From<crate::timestamp::InvalidTimestampTrust> for Error {
+    /// The receiver's own trust file is at fault, not the evidence.
+    #[implements("FR-017-AC-12")]
+    fn from(defect: crate::timestamp::InvalidTimestampTrust) -> Self {
+        Self::new(ErrorCode::Invalid, ErrorLayer::Policy, defect.to_string())
+    }
+}
 impl Error {
     /// Construct a recoverable failure.
     #[implements("FR-013-AC-5")]

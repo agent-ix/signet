@@ -851,3 +851,82 @@ fn simulated_registration_package_tui() {
         assert!(view.ended());
     }
 }
+
+#[path = "common/routing.rs"]
+mod routing;
+
+/// Configure the asking machine as the source of `pair`'s device. The link
+/// marks the terminal and then waits, so a test can type before the question.
+fn configure_source(pair: &routing::Pair) {
+    let link = pair
+        .link()
+        .iter()
+        .map(|argument| format!("'{argument}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = format!("printf LINK >/dev/tty; sleep 1; exec {link}");
+    pair.inbox()
+        .add_source(
+            "builder".parse().unwrap(),
+            "builder".into(),
+            ["/bin/sh", "-c", &script].map(String::from).to_vec(),
+        )
+        .unwrap();
+}
+const REVIEW: [&str; 3] = ["inbox", "review", "--once"];
+const QUESTION: &str = "Type approve, deny or dismiss: ";
+
+#[test]
+#[trace(
+    "FR-027-AC-2",
+    "FR-027-AC-6",
+    "FR-028-AC-1",
+    "FR-028-AC-2",
+    "FR-029-AC-5"
+)]
+fn a_person_answers_one_request_at_a_time_from_another_home() {
+    let pair = routing::Pair::new();
+    configure_source(&pair);
+    let home = pair.device_home();
+    for (word, code, outcome) in [("approve", 0, "approved"), ("deny", 10, "denied")] {
+        let (child, _) = pair.ask("300");
+        // Typed while the link runs: no answer to a question not yet asked.
+        let (success, text) = on_terminal(
+            signet(&home, &REVIEW),
+            &[
+                ("LINK", b"approve\r"),
+                (QUESTION, b"yes\r"),
+                (QUESTION, &typed(word)),
+            ],
+        );
+        assert!(success, "{text}");
+        assert_eq!(text.matches(QUESTION).count(), 2, "{text}");
+        let source = text
+            .find("Source: builder (your configured connection; ")
+            .unwrap();
+        let signed = text.find("SIGNET / v2").unwrap();
+        assert!(source < signed);
+        assert!(text.contains("has not authenticated the machine"));
+        assert!(text.contains("Also waiting: 0"));
+        assert!(text.contains(&format!("Command: {}", routing::COMMAND)));
+        assert_eq!(text.contains("Action: Deny"), word == "deny");
+        let end = routing::ended(child);
+        assert_eq!(end.code, code, "{}", end.stderr);
+        assert_eq!(end.payload.unwrap()["outcome"], outcome);
+        assert!(!end.stderr.contains("marker"));
+    }
+
+    // Dismissed: nothing is signed or sent, and the requester gets no answer.
+    let sessions = workflow::list(&home.join("sessions")).unwrap().len();
+    let (child, request) = pair.ask("8");
+    let (success, text) = on_terminal(signet(&home, &REVIEW), &[(QUESTION, b"dismiss\r")]);
+    assert!(success, "{text}");
+    assert_eq!(pair.listed(), [request]);
+    assert_eq!(
+        workflow::list(&home.join("sessions")).unwrap().len(),
+        sessions
+    );
+    let end = routing::ended(child);
+    assert_eq!(end.code, 11);
+    assert_eq!(end.payload.unwrap()["reason"], "expired");
+}

@@ -21,7 +21,10 @@ RUN mkdir /usr/src/openssh \
  && tar -xzf /usr/src/openssh.tar.gz -C /usr/src/openssh --strip-components=1
 WORKDIR /usr/src/openssh
 RUN ./configure --prefix=/opt/signet-harness/openssh --with-security-key-builtin \
- && make -j4 ssh ssh-keygen ssh-sk-helper \
+ && make -j4 ssh ssh-keygen ssh-sk-helper ssh-agent ssh-add sshd sshd-session sshd-auth \
+ && install -D -m 0755 -t /opt/signet-harness/openssh/sbin sshd \
+ && install -D -m 0755 -t /opt/signet-harness/openssh/libexec sshd-session sshd-auth \
+ && install -D -m 0755 -t /opt/signet-harness/openssh/bin ssh-agent ssh-add \
  && install -D -m 0755 ssh /opt/signet-harness/openssh/bin/ssh \
  && install -D -m 0755 ssh-keygen /opt/signet-harness/openssh/bin/ssh-keygen \
  && install -D -m 0755 ssh-sk-helper /opt/signet-harness/openssh/libexec/ssh-sk-helper
@@ -83,8 +86,9 @@ COPY --chown=harness helpers/linux /src/helpers/linux
 COPY --chown=harness assets /src/assets
 # The scenarios read the golden vectors.
 COPY --chown=harness spec/assurance/golden-vectors-v2.json /src/spec/assurance/
-# The unit tests compare their enums with the object types.
+# The unit tests read the object types and the Git tag proof schema.
 COPY --chown=harness spec/objects /src/spec/objects
+COPY --chown=harness schemas /src/schemas
 # Signet's manifest names its test targets, so cargo needs them present.
 COPY --chown=harness tests /src/tests
 # The helper boundary's ABI tests; its Swift tests need macOS.
@@ -101,6 +105,8 @@ RUN cargo test -j 4 --release --locked --no-run
 RUN cargo test -j 4 --release --locked --manifest-path helpers/macos/bridge/Cargo.toml \
      --test abi_contract --no-run
 COPY --chown=harness harness /src/harness
+# The routing scenario runs the ssh line this page documents.
+COPY --chown=harness docs/approval-routing.md /src/docs/
 RUN cargo build -j 4 --release --locked --manifest-path harness/Cargo.toml \
  && cargo test -j 4 --release --locked --manifest-path harness/Cargo.toml --features image-tests --no-run \
  && cp /home/harness/target/release/ssh-keygen-stand-in /opt/signet-harness/bin/ \

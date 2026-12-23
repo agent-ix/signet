@@ -77,6 +77,14 @@ pub enum Purpose {
         /// Directory where it may run.
         working_directory: String,
     },
+    /// The signed refusal of one [`Purpose::CliApproval`] request, only ever
+    /// derived by [`Request::denial`].
+    CliDenial {
+        /// Command of the refused request.
+        command: String,
+        /// Working directory of the refused request.
+        working_directory: String,
+    },
     /// One Git release and the subjects covered by its manifest.
     Release {
         /// Literal full ref under `refs/tags/`.
@@ -97,7 +105,8 @@ pub enum Purpose {
     },
 }
 impl Purpose {
-    /// Distinct standalone SSHSIG namespace.
+    /// Standalone SSHSIG namespace, distinct per purpose except that a denial
+    /// shares the one of the approval it refuses.
     #[implements("FR-001-AC-3")]
     pub const fn namespace(&self) -> &'static str {
         let [_git, ea, manual, relay, cli, release, package, _second_signature] = NAMESPACES;
@@ -105,7 +114,7 @@ impl Purpose {
             Self::EaApproval { .. } => ea,
             Self::ManualAttestation { .. } => manual,
             Self::RelayInstruction { .. } => relay,
-            Self::CliApproval { .. } => cli,
+            Self::CliApproval { .. } | Self::CliDenial { .. } => cli,
             Self::Release { .. } => release,
             Self::Package { .. } => package,
         }
@@ -118,6 +127,7 @@ impl Purpose {
             Self::ManualAttestation { .. } => PurposeKind::ManualAttestation,
             Self::RelayInstruction { .. } => PurposeKind::RelayInstruction,
             Self::CliApproval { .. } => PurposeKind::CliApproval,
+            Self::CliDenial { .. } => PurposeKind::CliDenial,
             Self::Release { .. } => PurposeKind::Release,
             Self::Package { .. } => PurposeKind::Package,
         }
@@ -126,7 +136,7 @@ impl Purpose {
     pub const fn single_use(&self) -> bool {
         matches!(
             self,
-            Self::RelayInstruction { .. } | Self::CliApproval { .. }
+            Self::RelayInstruction { .. } | Self::CliApproval { .. } | Self::CliDenial { .. }
         )
     }
     /// Action word, then the two field labels and values, in display order.
@@ -155,6 +165,10 @@ impl Purpose {
                 command,
                 working_directory,
             } => ("Run", "Command", command, "Directory", working_directory),
+            Self::CliDenial {
+                command,
+                working_directory,
+            } => ("Deny", "Command", command, "Directory", working_directory),
             Self::Release {
                 tag,
                 manifest_digest,
@@ -455,6 +469,33 @@ impl Request {
     pub const fn binding(&self) -> &DisplayBinding {
         &self.binding
     }
+    /// The one Request whose signature denies this CLI approval request. It
+    /// names the exact signing bytes it refuses and copies everything else, so
+    /// both sides derive the same bytes.
+    #[implements("FR-029-AC-1")]
+    pub fn denial(&self) -> Result<Self> {
+        let fields = self.statement.fields();
+        let Purpose::CliApproval {
+            command,
+            working_directory,
+        } = &fields.purpose
+        else {
+            return Err(Error::new(
+                ErrorCode::Invalid,
+                ErrorLayer::Request,
+                "only a CLI approval request has a denial",
+            ));
+        };
+        let denied = Statement::try_from(StatementFields {
+            purpose: Purpose::CliDenial {
+                command: command.clone(),
+                working_directory: working_directory.clone(),
+            },
+            subject_digest: digest(&self.signing_bytes()?),
+            ..fields.clone()
+        })?;
+        Self::new(denied, Profile::FullV2)
+    }
     /// Exact JCS payload for signing or verification.
     #[implements("FR-001-AC-2", "FR-001-AC-5")]
     pub fn signing_bytes(&self) -> Result<Vec<u8>> {
@@ -592,7 +633,9 @@ pub fn render(statement: &Statement, profile: Profile) -> Result<String> {
                     format!("{first} record {second}")
                 }
                 Purpose::RelayInstruction { .. } => format!("{second} on {first}"),
-                Purpose::CliApproval { .. } => format!("{first} in {second}"),
+                Purpose::CliApproval { .. } | Purpose::CliDenial { .. } => {
+                    format!("{first} in {second}")
+                }
                 Purpose::Release { .. } | Purpose::Package { .. } => first,
             };
             let hash = digest(&canonical(statement)?);
@@ -631,10 +674,34 @@ fn wire_name(value: &impl Serialize) -> Result<String> {
         )),
     }
 }
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+/// A record with one canonical form, for [`canonical`].
+///
+/// Sealed, and implemented only for types that hold no floating-point number:
+/// RFC 8785 has no form for NaN or an infinity, and the serializer writes a
+/// nested one as `null`, so two different values would get the same bytes.
+///
+/// ```compile_fail,E0277
+/// let _ = ix_signet::statement::canonical(&1.5_f64);
+/// ```
+///
+/// [`serde_json::Value`] holds only finite numbers. `serde_json` turns a NaN or
+/// an infinity into `null` when a caller builds the value, before Signet sees it.
+pub trait Canonical: Serialize + sealed::Sealed {}
+macro_rules! canonical_records {
+    ($($record:ty),+ $(,)?) => {$(
+        impl $crate::statement::sealed::Sealed for $record {}
+        impl $crate::statement::Canonical for $record {}
+    )+};
+}
+pub(crate) use canonical_records;
+canonical_records!(Statement, Request, Response, serde_json::Value);
 /// Verified RFC8785 implementation, distinct from CLI kit's sorted JSON.
 #[implements("FR-001-AC-2")]
-pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    serde_jcs::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
+pub fn canonical<T: Canonical>(value: &T) -> Result<Vec<u8>> {
+    serde_json_canonicalizer::to_vec(value).map_err(Error::json_at(ErrorLayer::Request))
 }
 /// Lowercase SHA-256 digest with algorithm prefix.
 pub fn digest(bytes: &[u8]) -> String {

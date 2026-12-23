@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{window_open, Approved, ReceiverClock};
 use crate::session::{atomic_write, lock_file_within, private_dir, read_private};
-use crate::statement::{canonical, decode, digest, is_digest, MAX_TIME};
+use crate::statement::{canonical, canonical_records, decode, digest, is_digest, MAX_TIME};
 use crate::{Error, ErrorCode, ErrorLayer, Machine, Result, UndeclaredTransition};
 
 /// Most live entries a store holds.
@@ -19,6 +19,11 @@ const MAX_ENTRIES: usize = 8192;
 const STORE_VERSION: u32 = 1;
 /// Longest wait for another commit before refusing as locked.
 const COMMIT_WAIT: Duration = Duration::from_secs(5);
+
+/// What makes a nonce unique: namespace, audience, principal and nonce.
+#[derive(Serialize)]
+struct NonceKey<'a>(&'a str, &'a str, &'a str, Option<&'a str>);
+canonical_records!(NonceKey<'_>);
 
 /// States of one nonce key in a store.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,11 +184,11 @@ impl ReplayStore {
             }
         }
         record.entries = live;
-        let key = digest(&canonical(&(
+        let key = digest(&canonical(&NonceKey(
             fields.purpose.namespace(),
             &fields.audience,
             &fields.principal,
-            &fields.nonce,
+            fields.nonce.as_deref(),
         ))?);
         if record.entries.iter().any(|entry| entry.key == key) {
             return Err(Error::new(

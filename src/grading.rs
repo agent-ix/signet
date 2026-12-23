@@ -277,6 +277,10 @@ pub enum PurposeKind {
     RelayInstruction,
     /// Command approval.
     CliApproval,
+    /// Refusal of a command approval. No policy file can name it, because the
+    /// command approval rule applies to it.
+    #[serde(skip_deserializing)]
+    CliDenial,
     /// Release artifacts and manifest.
     Release,
     /// Exported package and manifest.
@@ -291,8 +295,22 @@ impl PurposeKind {
             Self::ManualAttestation => "manual_attestation",
             Self::RelayInstruction => "relay_instruction",
             Self::CliApproval => "cli_approval",
+            Self::CliDenial => "cli_denial",
             Self::Release => "release",
             Self::Package => "package",
+        }
+    }
+    /// The kind whose purpose rule applies to this one.
+    #[implements("FR-029-AC-4")]
+    const fn ruled_as(self) -> Self {
+        match self {
+            Self::CliDenial => Self::CliApproval,
+            Self::EaApproval
+            | Self::ManualAttestation
+            | Self::RelayInstruction
+            | Self::CliApproval
+            | Self::Release
+            | Self::Package => self,
         }
     }
 }
@@ -400,8 +418,9 @@ impl VerifierPolicy {
         }
     }
     /// The rule for a purpose kind at an instant the caller supplies.
-    #[implements("FR-016-AC-5", "FR-016-AC-8")]
+    #[implements("FR-016-AC-5", "FR-016-AC-8", "FR-029-AC-4")]
     pub fn rule_in_force(&self, purpose: Option<PurposeKind>, evaluated_at: u64) -> AppliedRule {
+        let purpose = purpose.map(PurposeKind::ruled_as);
         let replacing = self
             .purpose_rules
             .iter()

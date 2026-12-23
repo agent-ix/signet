@@ -539,6 +539,47 @@ fn archive_root(root: &Path) -> Result<PathBuf> {
         .ok_or_else(|| changed("session root missing"))
 }
 
+/// The session that holds one exact request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Claimed {
+    /// In the listing.
+    Live(Uuid),
+    /// Moved out of the listing; its claim stays.
+    Archived(Uuid),
+}
+/// Who claims a request. A claim naming neither a live nor an archived session
+/// is none; one that cannot be read refuses.
+#[implements("FR-004-AC-12", "FR-027-AC-9")]
+pub(crate) fn claimed(root: &Path, digest: &str) -> Result<Option<Claimed>> {
+    let claim = claim_path(root, digest);
+    if fs::symlink_metadata(&claim).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let unreadable = || {
+        Error::new(
+            ErrorCode::Interrupted,
+            ErrorLayer::Session,
+            "the claim of this exact request cannot be read",
+        )
+    };
+    let owner = read_private(&claim, ErrorLayer::Session).map_err(|_| unreadable())?;
+    let owner = std::str::from_utf8(&owner)
+        .ok()
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .ok_or_else(unreadable)?;
+    for (place, found) in [
+        (root.to_owned(), Claimed::Live(owner)),
+        (archive_root(root)?, Claimed::Archived(owner)),
+    ] {
+        match fs::symlink_metadata(place.join(owner.to_string())) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Ok(Some(found)),
+        }
+    }
+    Ok(None)
+}
+
 /// Reserve one exact request for one session. The returned lock is held until
 /// that session exists, so no other import sees the claim without it. A claim
 /// naming neither a live nor an archived session is replaced.
@@ -552,26 +593,12 @@ pub(crate) fn claim_request(
     private_dir(root, ErrorLayer::Session)?;
     let lock = lock_file_within(&root.join(REQUESTS_LOCK), ErrorLayer::Session, CLAIM_WAIT)?;
     let claim = claim_path(root, digest);
-    let refused = || {
-        Error::new(
+    if claimed(root, digest)?.is_some() {
+        return Err(Error::new(
             ErrorCode::Interrupted,
             ErrorLayer::Session,
             "this exact request already has a session; use status instead of importing it again",
-        )
-    };
-    if fs::symlink_metadata(&claim).is_ok() {
-        let owner = read_private(&claim, ErrorLayer::Session).map_err(|_| refused())?;
-        let owner = std::str::from_utf8(&owner)
-            .ok()
-            .and_then(|text| Uuid::parse_str(text).ok())
-            .ok_or_else(refused)?
-            .to_string();
-        for place in [root.to_owned(), archive_root(root)?] {
-            match fs::symlink_metadata(place.join(&owner)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err(refused()),
-            }
-        }
+        ));
     }
     // Facts a wait for the lock may have changed.
     admit()?;
@@ -805,6 +832,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8], layer: ErrorLayer) -> Result<()> 
         })?;
         sync_directory(parent, layer)
     }
+}
+/// Remove one private record Signet wrote. An absent one is removed already.
+#[implements("FR-028-AC-7", "FR-027-AC-5")]
+pub(crate) fn remove_private(path: &Path, layer: ErrorLayer) -> Result<()> {
+    point(layer)?;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(Error::io_at(layer)(error))
+        }
+        _ => {}
+    }
+    #[cfg(not(windows))]
+    if let Some(parent) = path.parent() {
+        sync_directory(parent, layer)?;
+    }
+    Ok(())
 }
 /// Name prefix of a staged file; one remains only if its writer was killed.
 pub(crate) const STAGED_PREFIX: &str = ".signet-staged-";

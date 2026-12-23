@@ -24,6 +24,6 @@ pub use store::{
     write_new, ArchivedSession, Checkpoint, FileLock, Session, SessionView,
 };
 pub(crate) use store::{
-    claim_request, lock_file_shared, lock_file_within, read_artifact, require_private_storage,
-    session_ids, STAGED_PREFIX,
+    claim_request, claimed, lock_file_shared, lock_file_within, read_artifact, remove_private,
+    require_private_storage, session_ids, Claimed, STAGED_PREFIX,
 };

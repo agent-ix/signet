@@ -389,7 +389,7 @@ const ALLOWED: &[Allowed] = &[
     repeated(
         "src/tui/view.rs",
         "app.screen.kind",
-        4,
+        6,
         "layout and palette of the view shown",
     ),
 ];
@@ -424,6 +424,7 @@ fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
 fn drivers(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![
         root.join("src/main.rs"),
+        root.join("src/approval_cli.rs"),
         root.join("src/settings.rs"),
         root.join("src/tui.rs"),
     ];

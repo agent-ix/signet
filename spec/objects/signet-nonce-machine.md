@@ -8,7 +8,7 @@ relationships:
 ---
 # SignetReplayNonce
 
-One key of namespace, audience, principal and nonce in a receiver's replay store. The entry and the receiver-clock high-water persist in one atomic write. The store holds at most 8192 live entries and never evicts a live one. A high-water set by a wrong future clock refuses every later acceptance until the clock passes it; the only reset is manual.
+One key of namespace, audience, principal and nonce in a receiver's replay store. A CLI approval and its denial have the same key. The entry and the receiver-clock high-water persist in one atomic write. The store holds at most 8192 live entries and never evicts a live one. A high-water set by a wrong future clock refuses every later acceptance until the clock passes it; the only reset is manual.
 
 Every path through these rows is listed in the [path matrix](../assurance/path-matrix.md).
 

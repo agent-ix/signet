@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ix_signet::enrollment::{
     EnrolledKey, Enrollment, EnrollmentPlan, KeyRequest, PublicEnrollment, PublicKey,
 };
+use ix_signet::grading::PurposeKind;
 use ix_signet::identity::{IdentityPolicy, IdentitySnapshot};
 use ix_signet::keys::{KeyRole, KeyType, SignerMode};
 use ix_signet::openssh::{AuthenticatorClass, OpenSsh};
@@ -80,7 +81,8 @@ const INVALID_REQUEST: (ErrorCode, ErrorLayer) = (ErrorCode::Invalid, ErrorLayer
 )]
 fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
     let vectors = vectors();
-    assert_eq!(vectors.statements.len(), 6);
+    assert_eq!(vectors.statements.len(), 7);
+    let mut kinds = BTreeSet::new();
     let mut namespaces = BTreeSet::new();
     for vector in &vectors.statements {
         let statement = statement_of(&vector.statement);
@@ -119,9 +121,15 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
             assert_eq!(Request::decode(&signed).unwrap(), request);
         }
         assert!(vector.summary.len() <= 64);
-        let namespace = statement.fields().purpose.namespace();
+        let purpose = &statement.fields().purpose;
+        assert!(kinds.insert(purpose.kind().as_str()));
+        let namespace = purpose.namespace();
         assert!(namespace.ends_with(".v2") && statement::NAMESPACES.contains(&namespace));
-        assert!(namespaces.insert(namespace));
+        // A denial shares the namespace of the approval it refuses.
+        assert_eq!(
+            namespaces.insert(namespace),
+            purpose.kind() != PurposeKind::CliDenial
+        );
     }
     assert_eq!(namespaces.len(), 6);
     assert_eq!(
@@ -138,6 +146,91 @@ fn every_golden_statement_reproduces_its_bytes_renderings_and_digests() {
         ]
     );
     assert!(!namespaces.contains("engineering-assurance-second-signature"));
+}
+
+/// The denial of the second vector is the last one, byte for byte.
+#[test]
+#[trace("FR-029-AC-1")]
+fn a_denial_is_derived_from_the_exact_approval_request() {
+    let vectors = vectors();
+    let approval = Request::decode(vectors.statements[1].request_full.as_bytes()).unwrap();
+    let denial = approval.denial().unwrap();
+    let expected = &vectors.statements[6];
+    assert_eq!(expected.id, "sv2-007");
+    assert_eq!(
+        denial.signing_bytes().unwrap(),
+        expected.request_full.as_bytes()
+    );
+    assert!(denial.statement().fields().purpose.single_use());
+
+    // The other rendering of the same statement is another Request.
+    let summary = Request::decode(vectors.statements[1].request_summary.as_bytes()).unwrap();
+    assert_ne!(summary.denial().unwrap(), denial);
+    let mut changed = fields(1);
+    changed.audience = "elsewhere".into();
+    let changed = Request::new(Statement::try_from(changed).unwrap(), Profile::FullV2).unwrap();
+    assert_ne!(
+        changed
+            .denial()
+            .unwrap()
+            .statement()
+            .fields()
+            .subject_digest,
+        denial.statement().fields().subject_digest
+    );
+
+    for vector in vectors.statements.iter().filter(|v| v.id != "sv2-002") {
+        let request = Request::decode(vector.request_full.as_bytes()).unwrap();
+        assert_eq!(
+            kind(&request.denial().unwrap_err()),
+            INVALID_REQUEST,
+            "{}",
+            vector.id
+        );
+    }
+}
+
+/// The strict purpose type of a consumer built before denials existed.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(dead_code)]
+enum EarlierPurpose {
+    EaApproval {
+        repository: String,
+        record_id: String,
+    },
+    ManualAttestation {
+        criterion: String,
+        record_id: String,
+    },
+    RelayInstruction {
+        destination: String,
+        instruction: String,
+    },
+    CliApproval {
+        command: String,
+        working_directory: String,
+    },
+    Release {
+        tag: String,
+        manifest_digest: String,
+        subjects: Value,
+    },
+    Package {
+        bundle: String,
+        manifest_digest: String,
+        subjects: Value,
+    },
+}
+
+#[test]
+#[trace("FR-029-AC-6")]
+fn an_earlier_consumer_refuses_a_denial_it_does_not_know() {
+    for vector in vectors().statements {
+        let purpose: Result<EarlierPurpose, _> =
+            serde_json::from_value(vector.statement["purpose"].clone());
+        assert_eq!(purpose.is_ok(), vector.id != "sv2-007", "{}", vector.id);
+    }
 }
 
 #[test]
@@ -312,7 +405,7 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
         -0.0,
     ];
     assert_eq!(
-        String::from_utf8(statement::canonical(&values).unwrap()).unwrap(),
+        String::from_utf8(statement::canonical(&json!(values)).unwrap()).unwrap(),
         "[333333333.3333333,1e+30,4.5,0.002,1e-27,0]"
     );
     let map: BTreeMap<&str, u8> = [
@@ -327,9 +420,21 @@ fn rfc8785_numeric_and_utf16_vectors_are_jcs_not_rust_key_sorting() {
     .into_iter()
     .collect();
     assert_eq!(
-        String::from_utf8(statement::canonical(&map).unwrap()).unwrap(),
+        String::from_utf8(statement::canonical(&json!(map)).unwrap()).unwrap(),
         "{\"\\r\":2,\"1\":4,\"\u{80}\":6,\"ö\":7,\"€\":1,\"😀\":5,\"\u{fb33}\":3}"
     );
+}
+
+/// A JSON value never holds NaN or an infinity: `serde_json` makes it `null`
+/// first, so it has the bytes of the `null` it already is.
+#[test]
+#[trace("FR-001-AC-2")]
+fn a_json_value_holds_null_where_a_caller_put_a_non_finite_number() {
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let value = json!({ "number": number });
+        assert_eq!(value, json!({ "number": null }));
+        assert_eq!(statement::canonical(&value).unwrap(), b"{\"number\":null}");
+    }
 }
 
 /// Add an unknown field, then repeat an existing one, in the object at `pointer`.
@@ -762,6 +867,24 @@ fn earlier_v2_enrollments_keep_the_original_namespace_bytes() {
         .allowed_signers_line
         .replace(",signet.package.v2", "");
     assert!(PublicEnrollment::new("operator", partial).is_err());
+}
+
+#[test]
+#[trace("FR-007-AC-29")]
+fn a_plan_awaits_its_primary_key_until_that_key_is_recorded() {
+    let companion = KeyRequest {
+        role: KeyRole::Companion,
+        ..KeyRequest::primary(SignerMode::Software)
+    };
+    let plan = EnrollmentPlan::admit(
+        "operator",
+        [companion, KeyRequest::primary(SignerMode::YubikeyTouch)],
+    )
+    .unwrap();
+    let recorded = dual_keys();
+    assert!(plan.awaits_primary(&[]));
+    assert!(plan.awaits_primary(&recorded[..1]));
+    assert!(!plan.awaits_primary(&recorded));
 }
 
 #[test]

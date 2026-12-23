@@ -183,7 +183,7 @@ fn visible_evidence(page: &Page<'_>) -> Vec<Line<'static>> {
 #[implements("FR-007-AC-29")]
 pub(super) fn shows_yubikey(plan: &EnrollmentPlan, recorded: &[PublicKey], action: Action) -> bool {
     plan.keys().primary().declared_class() == AuthenticatorClass::YubikeyFido2
-        && !recorded.iter().any(|key| key.role == KeyRole::Primary)
+        && plan.awaits_primary(recorded)
         && matches!(
             action,
             Action::Review

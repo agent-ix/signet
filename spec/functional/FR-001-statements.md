@@ -32,13 +32,18 @@ JSON string quoting. `summary64_v2` renders the action followed by the
 complete JSON-quoted tag or bundle identifier and the statement code. Both
 purposes permit repeated verification.
 
+A CLI denial is derived from the CLI approval request it refuses
+([FR-029](FR-029-signed-denial.md)). It shares that purpose's namespace
+([ADR-011](../architecture/ADR-011-approval-routing.md)) and uses the action
+`Deny`.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-001-AC-1 | All six purposes serialize through one strict version-2 shared type; any other version refuses; unknown fields, invalid digests, control/non-ASCII action text, invalid exact-integer time values and missing purpose details refuse. | Test |
-| FR-001-AC-2 | RFC8785 UTF-16 property ordering and ECMAScript numeric vectors produce their published canonical bytes. | Test |
-| FR-001-AC-3 | Each purpose has a distinct standalone SSHSIG namespace, signet.ea-approval.v2, signet.manual-attestation.v2, signet.relay-instruction.v2, signet.cli-approval.v2, signet.release.v2 and signet.package.v2, used by every signature of a set. Release and package signatures refuse in each other's namespace even over the original Request bytes. Git tag verification retains git and original tag bytes. `engineering-assurance-second-signature`, which the signer line also permits (FR-015-AC-6), is no purpose's namespace: a signature of a Request made in it completes no signing step and no Response holding it is accepted. | Test |
+| FR-001-AC-1 | All seven purposes serialize through one strict version-2 shared type; any other version refuses; unknown fields, invalid digests, control/non-ASCII action text, invalid exact-integer time values and missing purpose details refuse. | Test |
+| FR-001-AC-2 | RFC8785 UTF-16 property ordering and ECMAScript numeric vectors produce their published canonical bytes. The public canonical function takes only Signet's record types, none of which holds a floating-point number, and an already built JSON value. A floating-point argument does not compile. | Test |
+| FR-001-AC-3 | Each purpose except cli_denial has a distinct standalone SSHSIG namespace, signet.ea-approval.v2, signet.manual-attestation.v2, signet.relay-instruction.v2, signet.cli-approval.v2, signet.release.v2 and signet.package.v2, used by every signature of a set. cli_denial uses signet.cli-approval.v2; its kind inside the signed bytes keeps it apart from cli_approval, so a signature over either Request refuses over the other. Release and package signatures refuse in each other's namespace even over the original Request bytes. Git tag verification retains git and original tag bytes. `engineering-assurance-second-signature`, which the signer line also permits (FR-015-AC-6), is no purpose's namespace: a signature of a Request made in it completes no signing step and no Response holding it is accepted. | Test |
 | FR-001-AC-4 | full_v2 includes every statement field, with one `Signer: <role> <key_type> <fingerprint>` line per signer in signer order; summary64_v2 names complete action, target and 8-hex statement code within 64 characters, refusing over-budget meaning. | Test |
 | FR-001-AC-5 | Renderer version 2, selected profile and SHA-256 of rendered UTF-8 text are signed; mutation of statement or binding refuses re-render verification. | Test |
 | FR-001-AC-6 | OS prompt profiles refuse until qualified measurements exist; no current result claims trusted display. | Test |

@@ -13,11 +13,11 @@ use serde::Serialize;
 
 use crate::capability::Recognized;
 use crate::grading::{
-    AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind, RoleEvidence,
-    RoleInput, SignatureObservation, grade,
+    grade, AppliedPolicy, EnrolledRole, Grade, Graded, ProviderObservation, PurposeKind,
+    RoleEvidence, RoleInput, SignatureObservation,
 };
 use crate::identity::ReceiverEnrollment;
-use crate::keys::{KeyList, KeyRole, KeyType, SignerMode, Tier, required_flags};
+use crate::keys::{required_flags, KeyList, KeyRole, KeyType, SignerMode, Tier};
 use crate::openssh::{CheckRecord, Flags, OpenSsh, Verification};
 use crate::replay::ReplayStore;
 use crate::statement::{Response, SignatureEntry, Statement};
@@ -492,7 +492,8 @@ fn entries<'a>(
     "FR-020-AC-2",
     "FR-020-AC-3",
     "FR-020-AC-4",
-    "FR-020-AC-7"
+    "FR-020-AC-7",
+    "FR-029-AC-2"
 )]
 fn observe_set(
     state: &mut AcceptanceState,
@@ -503,6 +504,15 @@ fn observe_set(
 ) -> Result<Observed> {
     let statement = response.request().statement();
     let fields = statement.fields();
+    // An approved grade on a denial would read as an approval to a caller that
+    // did not say what it expects.
+    if receiver.expected_context.is_none() && fields.purpose.kind() == PurposeKind::CliDenial {
+        return Err(Error::new(
+            ErrorCode::Policy,
+            ErrorLayer::Request,
+            "this response denies a request; it is not an approval",
+        ));
+    }
     let open = window_open(statement, now);
     let context_matches = receiver.expected_context.as_ref().is_none_or(|expected| {
         fields.purpose.kind() == expected.purpose
@@ -611,12 +621,53 @@ fn observe_set(
 ///
 /// A set that is not approved returns a verdict with `accepted` false; its
 /// [`AcceptanceVerdict::refusal`] names the code and layer.
-#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-017-AC-5", "FR-017-AC-9")]
+#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-017-AC-5")]
 pub fn accept(
     response: &Response,
     receiver: &ReceiverEnrollment,
     policy: &SelectedPolicy,
     audience: &str,
+    clock: &dyn ReceiverClock,
+    tool: &OpenSsh,
+    replay: &ReplayStore,
+) -> Result<AcceptanceVerdict> {
+    accept_with(
+        response, receiver, policy, audience, None, clock, tool, replay,
+    )
+}
+
+/// [`accept`] for a receiver that also states the purpose, subject and
+/// principal it expects. Only this accepts a denial, and only when the receiver
+/// expects one.
+#[implements("FR-028-AC-3", "FR-029-AC-2")]
+pub fn accept_expected(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    expected: ExpectedContext<'_>,
+    clock: &dyn ReceiverClock,
+    tool: &OpenSsh,
+    replay: &ReplayStore,
+) -> Result<AcceptanceVerdict> {
+    accept_with(
+        response,
+        receiver,
+        policy,
+        expected.audience,
+        Some(expected),
+        clock,
+        tool,
+        replay,
+    )
+}
+
+#[implements("FR-002-AC-1", "FR-002-AC-2", "FR-017-AC-5", "FR-017-AC-9")]
+fn accept_with(
+    response: &Response,
+    receiver: &ReceiverEnrollment,
+    policy: &SelectedPolicy,
+    audience: &str,
+    expected_context: Option<ExpectedContext<'_>>,
     clock: &dyn ReceiverClock,
     tool: &OpenSsh,
     replay: &ReplayStore,
@@ -630,7 +681,7 @@ pub fn accept(
         enrollment: receiver,
         policy,
         audience,
-        expected_context: None,
+        expected_context,
         provider: &provider,
     };
     let observed = observe_set(&mut state, response, &receiver, true, clock.now()?)?;
@@ -734,7 +785,7 @@ fn inspect_with(
 mod tests {
     use ix_trace_rs::trace;
 
-    use super::{AcceptanceVerdict, SelectedPolicy, open_ssh_observation};
+    use super::{open_ssh_observation, AcceptanceVerdict, SelectedPolicy};
     use crate::authenticator::AuthenticatorClass;
     use crate::grading::{AppliedPolicy, Grade, SignatureObservation};
     use crate::keys::{KeyRole, KeyType, SignerMode};

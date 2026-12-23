@@ -23,6 +23,9 @@ use crate::session::{
 use crate::statement::{digest, render, Profile, Response, SignatureEntry, MAX_SIGNATURE};
 use crate::{Error, ErrorCode, ErrorLayer, Result};
 
+mod approval;
+#[cfg(feature = "cli")]
+mod dialogue;
 mod enroll;
 #[cfg(feature = "cli")]
 pub(crate) mod git_approval;
@@ -50,6 +53,11 @@ mod sign;
 mod trust;
 
 pub use crate::session::{archive, ArchivedSession};
+pub use approval::{
+    answer_exchange, await_approval, request_approval, waiting_approval, ApprovalAsk,
+};
+#[cfg(feature = "cli")]
+pub use dialogue::{discard_typed_input, input_ended, show, unreadable_input};
 pub use enroll::{begin_enrollment, enroll_step};
 pub use offer::{
     admit_prompts, home_offers, next_step, policy_overview, published_enrollment, require_home,

@@ -3,9 +3,6 @@
 
 #![cfg(test)]
 
-#[path = "../../../tests/common/view.rs"]
-mod driver;
-
 use std::time::Instant;
 
 use ix_trace_rs::trace;
@@ -19,6 +16,7 @@ use super::*;
 use crate::enrollment::EnrollmentRoute;
 use crate::keys::{KeyRole, SignerMode};
 use crate::tui::host::{Usb, UsbMonitor};
+use crate::view_driver as driver;
 
 fn fixture() -> RegistrationSummary {
     let plan = EnrollmentRoute {

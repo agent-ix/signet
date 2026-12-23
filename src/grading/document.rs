@@ -36,7 +36,7 @@ impl VerifierPolicy {
     /// written, so it does not depend on how a file spelled absence.
     #[implements("FR-016-AC-10", "FR-010-AC-6")]
     pub fn digest(&self) -> Result<String, PolicyDefect> {
-        serde_jcs::to_vec(self)
+        serde_json_canonicalizer::to_vec(self)
             .map(|bytes| sha256_digest(&bytes))
             .map_err(|_| PolicyDefect::Document)
     }
