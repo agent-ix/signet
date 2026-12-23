@@ -82,7 +82,8 @@ show the command, because the person must read that on their own device.
 `--approver` names one of several approvers. `--lifetime` is 1 to 3600 seconds
 and 300 by default. If the command is killed or fails locally, the request stays
 open. Continue it with `signet approval wait --request <id>`. An interrupt
-withdraws it.
+withdraws it. If the clock was set back to before the request was made, correct
+it before you continue.
 
 At most 4 requests of one home can wait at the same time.
 

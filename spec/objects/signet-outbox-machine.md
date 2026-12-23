@@ -20,6 +20,7 @@ One request of `signet approval request`, in one private file under `<home>/outb
 | answer_accepted | Boolean | 1..1 | |
 | nonce_consumed_before | Boolean | 1..1 | |
 | window_open | Boolean | 1..1 | |
+| deadline_passed | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -50,7 +51,7 @@ self.nonce_consumed_before
 ### ExpireGuard
 
 ```quire
-not self.window_open
+self.deadline_passed
 ```
 
 ## Operations

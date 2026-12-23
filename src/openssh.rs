@@ -186,7 +186,8 @@ pub struct Verification {
     pub flags: Flags,
     /// Strict flags from successful trust-verification diagnostics, separately sourced.
     pub trust_flags: Flags,
-    /// OpenSSH check-novalidate exit, null if terminated by signal.
+    /// OpenSSH check-novalidate exit. A run without a verdict is an error and
+    /// has no observation.
     pub check_exit: Option<i32>,
     /// Raw check output, retained privately and never exported.
     pub check_stdout: String,
@@ -609,7 +610,7 @@ impl OpenSsh {
             .args(["-Y", "check-novalidate", "-vv", "-n", namespace, "-s"])
             .arg(&sig)
             .stdin(File::open(&message).map_err(Error::io_at(ErrorLayer::Tool))?);
-        let (check_exit, check_stdout, check_stderr) = self.capture(check)?;
+        let (check_exit, check_stdout, check_stderr) = self.judge(check)?;
         let mut verify = self.command();
         verify
             .args(["-Y", "verify", "-vv", "-f"])
@@ -617,7 +618,7 @@ impl OpenSsh {
             .args(["-I", principal, "-n", namespace, "-s"])
             .arg(sig)
             .stdin(File::open(message).map_err(Error::io_at(ErrorLayer::Tool))?);
-        let (verify_exit, stdout, stderr) = self.capture(verify)?;
+        let (verify_exit, stdout, stderr) = self.judge(verify)?;
         let fingerprint = if verify_exit == Some(0) {
             successful_fingerprint(&stdout, principal, namespace)
         } else {
@@ -645,6 +646,28 @@ impl OpenSsh {
             verify_stdout: String::from_utf8_lossy(&stdout).into_owned(),
             verify_stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+    /// Run one verification. A run that a signal ended, or that failed without
+    /// OpenSSH's own verdict line, judged nothing: that is no bad signature.
+    #[implements("FR-003-AC-5")]
+    fn judge(&self, command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+        const NOT_VERIFIED: &str = "Could not verify signature.";
+        let (exit, stdout, stderr) = self.capture(command)?;
+        let judged = match exit {
+            Some(0) => true,
+            Some(_) => String::from_utf8_lossy(&stdout)
+                .lines()
+                .any(|line| line == NOT_VERIFIED),
+            None => false,
+        };
+        if judged {
+            return Ok((exit, stdout, stderr));
+        }
+        Err(Error::new(
+            ErrorCode::AttemptFailed,
+            ErrorLayer::Tool,
+            "OpenSSH ended without a verification result",
+        ))
     }
     #[implements("FR-003-AC-5", "FR-011-AC-5", "FR-018-AC-5")]
     pub(crate) fn capture(&self, command: Command) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {

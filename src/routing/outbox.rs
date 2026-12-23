@@ -61,6 +61,12 @@ impl Record {
         let fields = self.request.statement().fields();
         fields.expires_at.unwrap_or(fields.issued_at)
     }
+    fn started(&self, now: u64) -> bool {
+        now >= self.request.statement().fields().issued_at
+    }
+    fn expired(&self, now: u64) -> bool {
+        now >= self.deadline()
+    }
     fn waiting(&self, now: u64) -> bool {
         self.closed.is_none() && window_open(self.request.statement(), now)
     }
@@ -273,8 +279,12 @@ impl<'a> Outbox<'a> {
         if Decision::of(&record.request, signed)?.is_none() {
             return Ok(Delivery::Mismatched);
         }
-        if !record.waiting(now) {
+        if record.closed.is_some() || record.expired(now) {
             return Ok(Delivery::NotWaiting);
+        }
+        // A final delivery would make the device drop an answer that still counts.
+        if !record.started(now) {
+            return Ok(Delivery::Busy);
         }
         match &record.answer {
             // The same answer again: its first delivery was not reported.
@@ -308,7 +318,7 @@ impl<'a> Outbox<'a> {
         let _lock = self.lock()?;
         let mut record = self.read(id)?;
         require_open(&record)?;
-        if !record.waiting(self.clock.now()?) {
+        if record.expired(self.now_for(&record)?) {
             return self
                 .close(id, record, Closed::Expired, NoAnswer::Expired)
                 .map(Some);
@@ -330,7 +340,11 @@ impl<'a> Outbox<'a> {
                 self.write(id, &record)?;
                 record.result(outcome, None, verdict).map(Some)
             }
-            Judged::Refused(error) => self.refuse(id, record, &error),
+            Judged::Refused(error) => {
+                // The clock may have stepped back while the answer was judged.
+                self.now_for(&record)?;
+                self.refuse(id, record, &error)
+            }
             Judged::Consumed(error) => {
                 record.closed = Some(Closed::Consumed);
                 self.write(id, &record)?;
@@ -338,6 +352,20 @@ impl<'a> Outbox<'a> {
             }
             Judged::Undecided(error) => Err(error),
         }
+    }
+    /// The time, unless the clock reads earlier than the request's start. That
+    /// clock was set back; it says nothing about the request or its answer.
+    #[implements("FR-028-AC-6")]
+    fn now_for(&self, record: &Record) -> Result<u64> {
+        let now = self.clock.now()?;
+        if record.started(now) {
+            return Ok(now);
+        }
+        Err(Error::new(
+            ErrorCode::Policy,
+            ErrorLayer::Session,
+            "this machine's clock is earlier than the approval request; the request stays open",
+        ))
     }
     /// Free the place of an answer that does not count.
     #[implements("FR-028-AC-3")]
@@ -369,10 +397,10 @@ impl<'a> Outbox<'a> {
         let _lock = self.lock()?;
         let record = self.read(id)?;
         require_open(&record)?;
-        if record.waiting(self.clock.now()?) {
-            self.close(id, record, Closed::Withdrawn, NoAnswer::Withdrawn)
-        } else {
+        if record.expired(self.clock.now()?) {
             self.close(id, record, Closed::Expired, NoAnswer::Expired)
+        } else {
+            self.close(id, record, Closed::Withdrawn, NoAnswer::Withdrawn)
         }
     }
 }

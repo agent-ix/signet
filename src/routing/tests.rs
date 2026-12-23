@@ -22,6 +22,14 @@ use crate::session::{fault, private_dir, write_new, OperatorAction, Session};
 use crate::statement::NAMESPACES;
 use crate::workflow::{self, ApprovalAsk, CompletionEvidence, Expectation};
 
+/// A clock the test moves.
+struct At(Cell<u64>);
+impl ReceiverClock for At {
+    fn now(&self) -> Result<u64> {
+        Ok(self.0.get())
+    }
+}
+
 /// The machine that asks and the person's device, in separate homes.
 struct Pair {
     directory: tempfile::TempDir,
@@ -155,16 +163,34 @@ impl Pair {
             .unwrap();
     }
     fn settle(&self, id: Uuid) -> Result<Option<ApprovalResult>> {
+        self.settle_with(id, &self.tool)
+    }
+    fn settle_with(&self, id: Uuid, tool: &OpenSsh) -> Result<Option<ApprovalResult>> {
         // One look: a request that still waits is withdrawn by the next.
         let looked = Cell::new(false);
-        workflow::await_approval(
-            &self.asker,
-            id,
-            &PolicySources::default(),
-            &self.tool,
-            &|| looked.replace(true),
-        )
+        workflow::await_approval(&self.asker, id, &PolicySources::default(), tool, &|| {
+            looked.replace(true)
+        })
         .map(|result| (result.reason() != Some(NoAnswer::Withdrawn)).then_some(result))
+    }
+    /// The host's `ssh-keygen`, except that a run with `-Y <operation>` does
+    /// `end` instead.
+    fn failing_tool(&self, operation: &str, end: &str) -> OpenSsh {
+        let path = self.directory.path().join("failing-keygen");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *'-Y {operation} '*) {end} ;; esac\nexec {} \"$@\"\n",
+            self.tool.path().display()
+        );
+        // A child writes the file: a descriptor open for writing here could be
+        // inherited by another test's child, and the file would be busy.
+        let written = Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"])
+            .arg(script)
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        OpenSsh::new(&path).unwrap()
     }
     /// The link: a file holding what the source replies, and what it was sent.
     fn wire(&self) -> (PathBuf, PathBuf) {
@@ -444,16 +470,110 @@ fn only_a_verdict_on_the_answer_frees_its_place() {
 }
 
 #[test]
+#[trace("FR-028-AC-6", "FR-003-AC-5")]
+fn a_tool_that_judged_nothing_is_no_bad_signature() {
+    let pair = Pair::new();
+    let id = pair.ask().unwrap().request_id;
+    let outbox = pair.outbox();
+    let request = outbox.exchange(&Exchange::new(None)).unwrap().requests()[0].clone();
+    let answer = Exchange::new(Some(pair.answer(&request, Decision::Approve)));
+    assert_eq!(
+        outbox.exchange(&answer).unwrap().delivery(),
+        Some(Delivery::Stored)
+    );
+    for (operation, end) in [
+        ("check-novalidate", "kill -KILL $$"),
+        ("verify", "kill -KILL $$"),
+        ("check-novalidate", "exit 127"),
+        ("verify", "exit 255"),
+    ] {
+        let error = pair
+            .settle_with(id, &pair.failing_tool(operation, end))
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.layer),
+            (ErrorCode::AttemptFailed, ErrorLayer::Tool),
+            "{operation}: {end}"
+        );
+        assert!(
+            outbox
+                .exchange(&Exchange::new(None))
+                .unwrap()
+                .requests()
+                .is_empty(),
+            "{operation}: {end} lost the answer"
+        );
+    }
+    let result = pair.settle(id).unwrap().unwrap();
+    assert_eq!(result.outcome(), Outcome::Approved);
+    let shown = serde_json::to_value(&result).unwrap();
+    assert!(shown["last_refusal"].is_null());
+}
+
+#[test]
+#[trace("FR-028-AC-6", "FR-028-AC-8")]
+fn a_clock_that_stepped_back_keeps_the_request_and_its_answer() {
+    let pair = Pair::new();
+    let id = pair.ask().unwrap().request_id;
+    let request = pair
+        .outbox()
+        .exchange(&Exchange::new(None))
+        .unwrap()
+        .requests()[0]
+        .clone();
+    let start = request.statement().fields().issued_at;
+    let answer = Exchange::new(Some(pair.answer(&request, Decision::Approve)));
+    let clock = At(Cell::new(start - 1));
+    let outbox = Outbox::new(&pair.asker, &clock);
+    let behind = (ErrorCode::Policy, ErrorLayer::Session);
+    let unjudged = |outbox: &Outbox<'_>| {
+        let error = outbox
+            .settle(id, &|_, _, _| panic!("judged by a clock that is behind"))
+            .unwrap_err();
+        assert_eq!((error.code, error.layer), behind);
+    };
+
+    // Before an answer: the request stays, and the device keeps its answer.
+    unjudged(&outbox);
+    let early = outbox.exchange(&answer).unwrap();
+    assert_eq!(early.delivery(), Some(Delivery::Busy));
+    assert!(!Delivery::Busy.is_final());
+    clock.0.set(start);
+    let sent = outbox.exchange(&answer).unwrap();
+    assert_eq!(sent.delivery(), Some(Delivery::Stored));
+
+    // With an answer, and when the step comes while it is judged.
+    clock.0.set(start - 1);
+    unjudged(&outbox);
+    clock.0.set(start);
+    let error = outbox
+        .settle(id, &|_, _, _| {
+            clock.0.set(start - 1);
+            Err(Error::new(
+                ErrorCode::Policy,
+                ErrorLayer::Request,
+                "injected",
+            ))
+        })
+        .unwrap_err();
+    assert_eq!((error.code, error.layer), behind);
+    let result = pair.settle(id).unwrap().unwrap();
+    assert_eq!(result.outcome(), Outcome::Approved);
+
+    // An interrupt still withdraws, and says so; at the deadline it is expiry.
+    for (at, reason) in [(-1, NoAnswer::Withdrawn), (300, NoAnswer::Expired)] {
+        let id = pair.ask().unwrap().request_id;
+        let listed = pair.outbox().exchange(&Exchange::new(None)).unwrap();
+        let start = listed.requests()[0].statement().fields().issued_at;
+        clock.0.set(start.checked_add_signed(at).unwrap());
+        assert_eq!(outbox.withdraw(id).unwrap().reason(), Some(reason));
+    }
+}
+
+#[test]
 #[trace("FR-028-AC-7")]
 fn killed_requests_stop_counting_at_expiry_and_go_a_day_later() {
-    struct At(Cell<u64>);
-    impl ReceiverClock for At {
-        fn now(&self) -> Result<u64> {
-            Ok(self.0.get())
-        }
-    }
     let pair = Pair::new();
-    let started = SystemClock.now().unwrap();
     for _ in 0..outbox::MAX_WAITING {
         pair.ask().unwrap();
     }
@@ -462,6 +582,7 @@ fn killed_requests_stop_counting_at_expiry_and_go_a_day_later() {
         (refused.code, refused.layer),
         (ErrorCode::Policy, ErrorLayer::Session)
     );
+    let started = SystemClock.now().unwrap();
     let clock = At(Cell::new(started));
     let outbox = Outbox::new(&pair.asker, &clock);
     let count = || {

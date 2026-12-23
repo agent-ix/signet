@@ -112,7 +112,8 @@ impl Exchange {
 pub enum Delivery {
     /// Kept for the waiting process, or already kept.
     Stored,
-    /// Another answer is waiting to be judged; send it again.
+    /// Not kept now: another answer is waiting to be judged, or this machine's
+    /// clock is behind the request. Send it again.
     Busy,
     /// The request is closed, expired or unknown.
     NotWaiting,
