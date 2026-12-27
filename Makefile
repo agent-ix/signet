@@ -155,7 +155,7 @@ ci: fmt-check lint test deny audit-unsafe docs
 # come from ix-module-release of quire-cli. Put one built binary for each platform
 # in $(MODULE_BINARIES)/<target>/ first.
 
-IX_MODULE_RELEASE_REV ?= b9104a0b1f789e0452831a81945ed9b8580d51f8
+IX_MODULE_RELEASE_REV ?= d1fdda77cbed3b449ace09c0db282d60848cf353
 MODULE_BINARIES ?= dist/bin
 MODULE_OUT ?= dist/ix-module
 MODULE_TOOLS ?= $(CURDIR)/target/module-tools
