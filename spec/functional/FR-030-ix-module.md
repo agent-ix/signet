@@ -31,6 +31,11 @@ that binary.
   stay outside it.
 - `signet` has no command that replaces its own program. `ix` updates the module
   copy, and the standalone copy is updated as before.
+- The release workflow SHALL start by hand only. It builds each platform on a runner
+  of that platform, packages the module from the archives that it ran, and writes one
+  checksum file. It publishes only when `publish` is chosen and the ref is the
+  `v<X.Y.Z>` tag of the version in `Cargo.toml`. It SHALL first check that
+  nothing test-only is in the release.
 
 ## Acceptance Criteria
 
@@ -39,6 +44,7 @@ that binary.
 | FR-030-AC-1 | The checked-in manifest parses as a module manifest, claims `signet` with one passthrough route to `bin/signet` at the root, and names the three platforms. | Test |
 | FR-030-AC-2 | `make module-package` installs `ix-module-release` at a full commit and runs `package` with one binary for each platform of the manifest, and no other. It stops when no version is given. | Test |
 | FR-030-AC-3 | `ix signet <arguments>` and `signet <arguments>` give the same streams and exit status, except for a help flag before any subcommand. | Demonstration |
+| FR-030-AC-4 | The release workflow has the manual trigger alone, with `publish` off by default. It builds the three platforms of the manifest, packages the module from their archives before the checksums, and only its `publish` job can write to the repository, on a version tag. | Test |
 
 ## Dependencies
 
