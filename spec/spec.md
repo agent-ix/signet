@@ -28,6 +28,8 @@ Grading by signing time, hardware attestation of a key's class, Unqualified OS p
 
 [Approval routing](functional/FR-027-approval-link.md) carries CLI approval requests to a person's device through a command that person configures, with a [blocking command](functional/FR-028-blocking-approval.md) for the requester and a [signed denial](functional/FR-029-signed-denial.md). See the [routing decision](architecture/ADR-011-approval-routing.md).
 
+Each release can also ship `signet` as the [`ix signet` module](functional/FR-030-ix-module.md), beside its own install.
+
 ## Requirements Architecture
 
 [Operator need](usecase/US-001-signing.md) drives the functional requirements in functional/ and security policy in non-functional/.

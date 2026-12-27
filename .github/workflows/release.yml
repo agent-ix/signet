@@ -1,0 +1,178 @@
+name: Release
+
+# Manual only. Never on push, tag, pull request, commit, or merge.
+# Start it on a vX.Y.Z tag that equals the version in Cargo.toml. Without
+# `publish` it builds, checks and packages, and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create the GitHub Release. Leave false for a dry run. Needs a vX.Y.Z tag as the ref."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BINARY: signet
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  # One version for every job. A run on a tag stops here when the tag differs.
+  version:
+    name: Read the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(any(.targets[]; .name == env.BINARY and (.kind | index("bin")))) | .version')"
+          test -n "$version"
+          if [[ "$PUBLISH" == true || "$REF" == refs/tags/* ]]; then
+            test "$REF" = "refs/tags/v$version" || { echo "::error::$REF is not the tag v$version of Cargo.toml" >&2; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  release-check:
+    name: Nothing test-only in the release
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make release-check
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [version, release-check]
+    # A hung step otherwise blocks for GitHub's 6-hour default.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # The build reads its revision from Git, and the tags with it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # rustup installs the toolchain of rust-toolchain.toml.
+      - name: Build the program
+        run: |
+          set -euo pipefail
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          cargo build --release --locked -j 4 --bin "$BINARY"
+
+      - name: Archive the program
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          tar -czf "release/${BINARY}-v${VERSION}-${TARGET}.tar.gz" -C target/release "$BINARY" -C "$GITHUB_WORKSPACE" LICENSE
+
+      - name: Run the archived program
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/smoke"
+          tar -C "$RUNNER_TEMP/smoke" -xzf release/*.tar.gz
+          output="$("$RUNNER_TEMP/smoke/$BINARY" --version)"
+          echo "$output"
+          # Only a tagged commit has the version of Cargo.toml for certain.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            grep -qwF -- "$VERSION" <<< "$output"
+            if grep -q dirty <<< "$output"; then exit 1; fi
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: program-${{ matrix.target }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package the ix module
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: program-*
+          path: release
+          merge-multiple: true
+
+      - name: Package the archived programs and write the checksums
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+            mkdir -p "dist/bin/$target"
+            tar -C "dist/bin/$target" -xzf "release/${BINARY}-v${VERSION}-${target}.tar.gz" "$BINARY"
+          done
+          make module-package VERSION="$VERSION"
+          cp dist/ix-module/*.tar dist/ix-module/ix-index.json release/
+          cd release
+          sha256sum -- *.tar.gz *.tar ix-index.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the GitHub Release
+    needs: package
+    if: ${{ inputs.publish && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: release
+      # An existing release is never changed: this fails when the tag has one.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$BINARY $TAG" --generate-notes release/*

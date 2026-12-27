@@ -22,6 +22,7 @@ help:
 	@echo "  make test-ssh-keygen-askpass - Check the pinned OpenSSH askpass contract in local Docker"
 	@echo "  make fido-harness-check - Format, lint and unit-test the harness crate"
 	@echo "  make release-check    - Fail if anything test-only is in the Signet release"
+	@echo "  make module-package   - Package built binaries as the ix signet module (VERSION=X.Y.Z)"
 	@echo "  make docs             - cargo doc, denying missing/broken doc links"
 	@echo "  make ci               - All CI gates locally (fmt-check + lint + test + deny + audit-unsafe + docs)"
 
@@ -146,3 +147,26 @@ docs:
 
 .PHONY: ci
 ci: fmt-check lint test deny audit-unsafe docs
+
+# =============================================================================
+# ix module
+# =============================================================================
+# `ix signet` runs the released signet. The package format, digest and index
+# come from ix-module-release of quire-cli. Put one built binary for each platform
+# in $(MODULE_BINARIES)/<target>/ first.
+
+IX_MODULE_RELEASE_REV ?= d1fdda77cbed3b449ace09c0db282d60848cf353
+MODULE_BINARIES ?= dist/bin
+MODULE_OUT ?= dist/ix-module
+MODULE_TOOLS ?= $(CURDIR)/target/module-tools
+
+# make module-package VERSION=X.Y.Z
+.PHONY: module-package
+module-package:
+	@test -n "$(VERSION)" || { echo "name the version: make module-package VERSION=<X.Y.Z>"; exit 2; }
+	$(CARGO) install --locked --git https://github.com/agent-ix/quire-cli --rev $(IX_MODULE_RELEASE_REV) --root $(MODULE_TOOLS) ix-module-release
+	$(MODULE_TOOLS)/bin/ix-module-release package --version "$(VERSION)" --module module --out $(MODULE_OUT) \
+		linux/x86_64=$(MODULE_BINARIES)/x86_64-unknown-linux-gnu/signet \
+		linux/aarch64=$(MODULE_BINARIES)/aarch64-unknown-linux-gnu/signet \
+		macos/x86_64=$(MODULE_BINARIES)/x86_64-apple-darwin/signet \
+		macos/aarch64=$(MODULE_BINARIES)/aarch64-apple-darwin/signet
