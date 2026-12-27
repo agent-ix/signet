@@ -92,3 +92,45 @@ fn module_package_stops_without_a_version() {
     assert!(said.contains("name the version"), "{said}");
     assert!(!said.contains("ix-module-release"), "{said}");
 }
+
+#[trace("FR-030-AC-4")]
+#[test]
+fn the_release_starts_by_hand_and_publishes_only_when_asked() {
+    let workflow = include_str!("../.github/workflows/release.yml");
+    let (_, rest) = workflow.split_once("\non:\n").expect("triggers");
+    let (triggers, jobs) = rest.split_once("\npermissions:\n").expect("permissions");
+    let names: Vec<_> = triggers
+        .lines()
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .collect();
+    assert_eq!(names, ["  workflow_dispatch:"]);
+    assert!(triggers.contains("default: false"), "{triggers}");
+
+    let targets: Vec<_> = jobs
+        .lines()
+        .filter_map(|line| line.strip_prefix("            target: "))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+        ]
+    );
+    let packaged = jobs
+        .find("make module-package VERSION=\"$VERSION\"")
+        .expect("module packaged");
+    let sums = jobs
+        .find("sha256sum -- *.tar.gz *.tar ix-index.json > SHA256SUMS.txt")
+        .expect("checksums");
+    assert!(packaged < sums);
+
+    let (before, publish) = jobs.split_once("\n  publish:\n").expect("publish job");
+    assert!(!before.contains("contents: write"), "{before}");
+    assert!(publish.contains("contents: write"), "{publish}");
+    assert!(
+        publish.contains("if: ${{ inputs.publish && startsWith(github.ref, 'refs/tags/v') }}"),
+        "{publish}"
+    );
+}
