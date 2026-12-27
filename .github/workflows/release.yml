@@ -72,6 +72,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
@@ -138,7 +140,7 @@ jobs:
       - name: Package the archived programs and write the checksums
         run: |
           set -euo pipefail
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
             mkdir -p "dist/bin/$target"
             tar -C "dist/bin/$target" -xzf "release/${BINARY}-v${VERSION}-${target}.tar.gz" "$BINARY"
           done

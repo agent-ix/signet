@@ -32,7 +32,7 @@ fn the_manifest_claims_signet_and_passes_everything_through() {
         .collect();
     assert_eq!(
         platforms,
-        ["linux/x86_64", "linux/aarch64", "macos/aarch64"]
+        ["linux/x86_64", "linux/aarch64", "macos/x86_64", "macos/aarch64"]
     );
 }
 
@@ -78,6 +78,7 @@ fn module_package_packages_each_platform_with_the_pinned_tool() {
         "dist/ix-module",
         "linux/x86_64=dist/bin/x86_64-unknown-linux-gnu/signet",
         "linux/aarch64=dist/bin/aarch64-unknown-linux-gnu/signet",
+        "macos/x86_64=dist/bin/x86_64-apple-darwin/signet",
         "macos/aarch64=dist/bin/aarch64-apple-darwin/signet",
     ];
     assert_eq!(arguments, expected);
@@ -115,6 +116,7 @@ fn the_release_starts_by_hand_and_publishes_only_when_asked() {
         [
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
             "aarch64-apple-darwin",
         ]
     );
