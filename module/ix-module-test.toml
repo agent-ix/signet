@@ -1,0 +1,5 @@
+[[cases]]
+name = "signet reports its version"
+command = ["signet"]
+arguments = ["--version"]
+expect = { exit = 0 }

@@ -1,0 +1,16 @@
+manifest_version = 1
+id = "agent-ix/signet"
+# The release writer replaces this with the release version.
+version = "0.0.0"
+
+[compatibility]
+host = ">=0.1.0"
+platforms = ["linux/x86_64", "linux/aarch64", "macos/aarch64"]
+
+[[commands]]
+root = "signet"
+
+[[commands.routes]]
+path = []
+help = "Sign and verify statements with a key that needs a person"
+executable = { entrypoint = "bin/signet", mode = "passthrough" }
