@@ -8,6 +8,7 @@
 # closes that gap so a future target-q999/ doesn't sail past this
 # pattern the way q147-target/ sailed past the old anchored /target.
 target/
+dist/
 *-target/
 target-*/
 .worktrees/
