@@ -21,6 +21,8 @@ that binary.
 - `module/ix-module.toml` SHALL claim the `signet` root with one passthrough route,
   so that `ix` passes every argument, stream and the exit status through.
   `ix signet --help` shows the module's help, which is the rule of the host.
+- `ix` is a process between the caller and `signet`. A caller that kills only the `ix`
+  process with `SIGKILL` does not stop `signet`: no process can forward that signal.
 - The platforms are `linux/x86_64`, `linux/aarch64`, `macos/x86_64`
   and `macos/aarch64`.
 - `make module-package VERSION=<X.Y.Z>` SHALL write each package and
@@ -44,7 +46,7 @@ that binary.
 |----|----------|--------------|
 | FR-030-AC-1 | The checked-in manifest parses as a module manifest, claims `signet` with one passthrough route to `bin/signet` at the root, and names the four platforms. | Test |
 | FR-030-AC-2 | `make module-package` installs `ix-module-release` at a full commit and runs `package` with one binary for each platform of the manifest, and no other. It stops when no version is given. | Test |
-| FR-030-AC-3 | `ix signet <arguments>` and `signet <arguments>` give the same streams and exit status, except for a help flag before any subcommand. | Demonstration |
+| FR-030-AC-3 | `ix signet <arguments>` and `signet <arguments>` give the same streams and exit status, except for a help flag before any subcommand and a `SIGKILL` sent only to `ix`. | Demonstration |
 | FR-030-AC-4 | The release workflow has the manual trigger alone, with `publish` off by default. It builds the four platforms of the manifest, packages the module from their archives before the checksums, and only its `publish` job can write to the repository, on a version tag. | Test |
 
 ## Dependencies
